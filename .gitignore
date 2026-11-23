@@ -1,0 +1,35 @@
+# Rust (one Cargo workspace at the root).
+# Cargo.lock and .sqlx/ (sqlx offline query data) are committed.
+/target/
+
+# Frontend (frontend/spa). pnpm-lock.yaml is committed.
+node_modules/
+/frontend/spa/dist/
+/frontend/spa/coverage/
+/frontend/spa/test-results/
+/frontend/spa/playwright-report/
+/frontend/spa/blob-report/
+/frontend/spa/playwright/.cache/
+
+# Generated at build time, never hand-written (docs/spec/licensing.md).
+THIRD-PARTY-LICENSES
+
+# Local config, secrets and data. Examples are committed as kura.example.toml.
+kura.toml
+.env
+/secrets/
+/data/
+/deploy/*/secrets/
+/deploy/*/data/
+
+# SQLite databases, WAL files and snapshots, wherever a local run puts them.
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# Editors, OS and tools.
+__pycache__/
+.DS_Store
+*.swp
+.claude/settings.local.json
+/tmp/

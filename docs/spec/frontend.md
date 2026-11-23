@@ -8,7 +8,7 @@ The base every screen shares: technologies, navigation and routes, session, pref
 |---|---|
 | Base | Vite + React + TypeScript (pnpm) |
 | Routing | TanStack Router (typed routes and search params) |
-| Data | TanStack Query, invalidated by SSE events ([API](api.md#events-sse)) |
+| Data | TanStack Query, invalidated by SSE events ([events](events.md)) |
 | Timeline | TanStack Virtual + justified layout + *time buckets* endpoint ([layout](frontend-grid.md)) |
 | Forms | Native `<form>` + `FormData`, HTML validation attributes. `api` is the only source of validation rules and returns error codes |
 | Tables | Plain `<table>` styled with shadcn/ui |
@@ -21,36 +21,39 @@ The base every screen shares: technologies, navigation and routes, session, pref
 | Quality | Vitest, Playwright, Biome |
 
 **Added only when a screen needs them**:
-- TanStack Form, for large forms (v1 metadata editing, admin settings).
 - Zod, generated from the OpenAPI spec by @hey-api/openapi-ts, never hand-written, so validation rules are never duplicated.
-- TanStack Table, for screens that sort, filter or paginate many rows.
 
 **Navigation**:
-- Desktop: a flat sidebar (collapsing to a rail on medium widths) with **Photos** and **Albums**, then a **Library** group (Favorites, Recently added, Archive, Trash) and, from v1, a **Utilities** group for rarely used screens (Shared links; later, duplicates). A group with no screens yet is not shown.
+- Desktop: a flat sidebar (collapsing to a rail on medium widths) with **Photos** and **Albums**, then a **Library** group (Favorites, Recently added, Archive, Trash) and, from 1.0, a **Utilities** group for rarely used screens (Shared links; later, duplicates). A group with no screens yet is not shown.
 - Phones: a bottom bar with three destinations, **Photos**, **Albums** and **Library**. Library opens a page listing the Library and Utilities screens. Anything added later goes into Library or Utilities, so the bar stays at three (Material guidance: 3 to 5).
-- Top bar: upload button, search field (v1) and the avatar menu with Account, Administration (admins only) and Log out. Account and admin never take sidebar space.
+- Top bar: upload button, search field (1.0, `/` focuses it from anywhere), the [notifications](notifications.md) bell (1.0) and the avatar menu with Account, Administration (owner only), Keyboard shortcuts (1.0, the same dialog as `?`, [frontend-grid](frontend-grid.md)) and Log out. Account and admin never take sidebar space.
 - Upload is not a screen: the button and dropping files on a grid open a progress panel that stays visible while navigating.
 - There is no Explore page ([roadmap](roadmap.md)): people (planned) would be a Library screen and semantic search goes through the search field.
 
 | Route | Screen | Phase |
 |---|---|---|
-| `/login` | Login | MVP |
+| `/login`, `/setup` | Login, and the first-run setup that creates the owner ([accounts](accounts.md#owner-and-setup)) | MVP |
 | `/` | Photos (timeline) | MVP |
-| `/albums`, `/albums/<id>` | Album list and album. Albums shared with the user (v1) appear in the same list, marked with their owner | MVP |
+| `/albums`, `/albums/<id>` | Album list and album. Albums shared with the user (1.0) appear in the same list, marked with their owner | MVP |
 | `/library` | On phones, the list of Library and Utilities screens | MVP |
 | `/favorites`, `/recent`, `/archive`, `/trash` | Grids with their filter ([API](api.md#timeline)) | MVP |
 | `…/photos/<assetId>` | Viewer, nested under the grid it was opened from (for example `/albums/<id>/photos/<assetId>`), so arrows follow that grid's order and "back" returns to the same place | MVP |
 | `/account` | Password, language, theme, devices and keys | MVP |
-| `/admin/users`, `/admin/jobs`, `/admin/settings` | Admin panel ([screens](frontend-screens.md)) | MVP; settings v1 |
-| `/shared-links` | Shared links (Utilities) | v1 |
-| `/search?…` | Search results, in the same grid | v1 |
+| `/admin/users`, `/admin/jobs`, `/admin/integrity` | Admin panel ([screens](frontend-screens.md)) | MVP; integrity 1.0 |
+| `/shared-links` | Shared links (Utilities) | 1.0 |
+| `/s/<token>`, `/s/<token>/photos/<assetId>` | Public link page and its viewer, outside the session: no login, `/me`, `/server` or SSE, so no `401` redirect ([sharing](sharing.md#public-links-10)) | 1.0 |
+| `/search?…` | Search results, in the same grid; the viewer nests at `/search/photos/<assetId>?…` so arrows follow the results ([screens](frontend-screens.md)) | 1.0 |
 | `*` | Not found. Also shown when a route points to something that does not exist or the user cannot see (`404` or `403` from `api`), so the web never reveals whether it exists | MVP |
 
-**Preferences**: language and theme follow the browser and the system. A choice made in the UI is stored in `localStorage`, per device, with no DB table, the same reasoning as the time zone ([data model](data-model.md)).
+**Preferences**: language and theme follow the browser and the system; the language is matched by the browser's base tag (`es-MX` → `es`), with `en` when none matches. A choice made in the UI is stored in `localStorage`, per device, with no DB table, the same reasoning as the time zone ([data model](data-model.md#dates-and-time-zones)).
 
-**Session**: any `401` sends the user to the login page and back to the same route afterwards. `EventSource` cannot see status codes and retries forever, so when the SSE connection fails the web checks `GET /api/v1/me`; a `401` there sends the user to the login page, and a network error shows a "No connection, retrying" notice until it comes back (thumbnails already fall back to their ThumbHash, [deployment](deployment.md)). Logging out clears the TanStack Query cache and closes the SSE connection, so on a shared device the next user never glimpses the previous one's data. An error code without a translation shows a generic message with the code.
+**Forced password change** (1.0): when `GET /api/v1/me` reports `must_change_password`, a "Choose your password" screen gates the whole app before it opens SSE or fetches `/server`: current and new password, the rule, and Log out; then the user goes on to the route they were heading to. Public pages (`/s/*`) are outside the gate ([accounts](accounts.md#passwords-and-user-names)).
+
+**Session**: any `401` sends the user to the login page and back to the same route afterwards. A failed or idle event stream is handled as in [events](events.md#in-the-web). Logging out and any `401` clear the TanStack Query cache and close the SSE connection, and signing in starts from an empty cache, so on a shared device the next user never glimpses the previous one's data, even when the previous session expired or was ended from another device. Logging out, a `401` and signing in are also announced to the other tabs (`BroadcastChannel`), which drop their cache and reload, so a tab left hidden never shows the previous user's data to the next one; logging out or any `401` also aborts the uploads in progress and empties the upload queue, so queued files never land in the next account. An error code without a translation shows a generic message with the code.
 
 **Browser support**: current evergreen browsers and Safari 16.4 or later (AVIF previews need Safari 16+).
+
+**Without a secure context** ([Profile C](deployment.md), plain HTTP on a LAN or Tailscale IP): the web uses only APIs that exist there, or checks `isSecureContext` first. `crypto.getRandomValues` is used, never `crypto.randomUUID` or `crypto.subtle`. Values to copy (a public link URL, a new API key, a generated password) always sit in a read-only field; the copy button uses the clipboard when it exists, else `document.execCommand('copy')`, and if that fails it leaves the text selected with "Copy it manually". It never shows an error.
 
 **i18n**: every UI string comes from the message catalogs (`messages/es.json`, `messages/en.json`), never hardcoded. The backend returns error codes (`asset.duplicate`, `asset.unsupported_format`, format in [API](api.md#conventions)) and the frontend translates them. Dates and numbers are formatted with the user's locale. Plurals ("1 day" / "30 days", "1 item" / "47 items") use Paraglide variants over `Intl.PluralRules`, never concatenated text.
 

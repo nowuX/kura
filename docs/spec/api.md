@@ -1,77 +1,122 @@
 # Public API
 
-> Part of the [Kura spec](../spec.md). Related: [frontend](frontend.md), [frontend-grid](frontend-grid.md), [frontend-screens](frontend-screens.md), [cli](cli.md), [ingest](ingest.md), [security](security.md).
+> Part of the [Kura spec](../spec.md). Related: [accounts](accounts.md), [sharing](sharing.md), [frontend](frontend.md), [frontend-grid](frontend-grid.md), [frontend-screens](frontend-screens.md), [cli](cli.md), [ingest](ingest.md), [security](security.md).
 
 The contracts shared by the web and `kura-cli`. Upload and existence check are in [ingest](ingest.md); the worker API is in [pipeline](pipeline.md).
 
 ## Conventions
 
-- **Versioning**: everything lives under `/api/v1`. Changes within v1 are additive only. The OpenAPI spec (utoipa) is served at `/api/v1/openapi.json` and is the source of the TypeScript client. The only routes outside `/api/v1` are the API docs page at `/api/docs`, which renders that spec, and `/health` ([architecture](architecture.md)).
-- **Authentication**: one token, read from the session cookie or `Authorization: Bearer` ([data model](data-model.md)). Cookie-authenticated state-changing requests pass the CSRF `Origin` check ([security](security.md)).
+- **Versioning**: everything lives under `/api/v1`. Changes within `/api/v1` are additive only. The OpenAPI spec (utoipa) is served at `/api/v1/openapi.json` and is the source of the TypeScript client. The only routes outside `/api/v1` are the API docs page at `/api/docs`, which renders that spec, and `/health` ([architecture](architecture.md)). The spec and the docs page require authentication, like `GET /api/v1/server`, since the spec carries the exact version.
+- **Authentication**: one token, read from the session cookie or `Authorization: Bearer` ([accounts](accounts.md)). Every route needs it except the public list in [security](security.md). A session cookie that is no longer valid gets `401` with the cookie cleared and `Clear-Site-Data: "cache"` ([security](security.md#sessions-and-authentication)). Cookie-authenticated state-changing requests, the session login and setup pass the CSRF `Origin` check ([security](security.md)).
 - **Errors**: the HTTP status carries the class; the body says what went wrong:
   ```json
   { "errors": [{ "code": "user.name_taken", "field": "name", "message": "User name already exists" }] }
   ```
-  - `code` is a stable identifier `<area>.<reason>` that the web translates ([frontend](frontend.md)). It is the only part clients may branch on.
+  - `code` is a stable identifier `<area>.<reason>` that the web translates ([frontend](frontend.md)); every code, with its status, is listed in [errors](errors.md). It is the only part clients may branch on.
   - `field` is present only for form validation errors, so the web can mark that field. `api` is the only source of validation rules.
   - `message` is English text for logs and the CLI. The web never shows it.
-  - Some codes carry extra data in the same entry: `asset.duplicate` and `asset.duplicate_in_trash` include `asset_id`, the existing asset, so the web can restore it or show it.
+  - An unexpected error (`500`, a `panic` included) answers only `server.internal` with a generic message and a `request_id`; the details go to the log under that id. No `message` ever contains file paths, internal hosts or ports, SQL, stack traces or other users' data. The other `5xx` (`503`, `507`) keep their informative codes.
+  - **Length limits** on free text, checked by `api` (`400` with a code per field): file name 1024 bytes of UTF-8 (after decoding) (`asset.filename_too_long`; no real filesystem allows more than 255 units, and NTFS's 255 UTF-16 units are up to ~765 bytes), album name 200 characters (`album.name_too_long`), token or key name 255 characters (`token.name_too_long`; the CLI sends the hostname, up to 253), user name 64 and password 128 as in the [accounts](accounts.md#passwords-and-user-names). From 1.0: description 5000 characters, search query 500. Characters are counted as Unicode code points; the file name in bytes, since that is what limits the disk. User, album and token names containing control characters (C0, C1) or bidirectional override characters are refused (`<area>.name_invalid`); in file names they are replaced instead ([storage](storage.md#layout)).
+  - **Request body limit**: 256 KiB for every request except uploads (`413 request.body_too_large`). The largest real bodies are a bulk action (1000 UUIDs, ~40 KB) and the existence check (1000 hashes, ~70 KB); axum's default is 2 MB.
+  - Some codes carry extra data in the same entry: `server.internal` includes `request_id`; `asset.duplicate` and `asset.duplicate_in_trash` include `asset_id`, the existing asset, so the web can restore it or show it; `album.name_taken` includes `album_id` (1.0); `auth.too_many_attempts`, `auth.locked` and `auth.busy` include `retry_after`; `upload.offset_mismatch` includes `offset` (planned).
 
 ## Session and server
 
 - **`POST /api/v1/auth/login`** with `{ user, password, kind, name }`:
-  - `kind: "session"` (web): sets the session cookie and answers `204`. The server names the session from the `User-Agent` ("Firefox on Linux"), so it can be told apart under devices and keys.
-  - `kind: "api_key"` (CLI): answers `201` with `{ secret }`, shown once. `name` labels the key (the CLI sends its hostname).
-  - Wrong user name, wrong password and disabled user all answer the same `401 auth.invalid_credentials`, so the endpoint does not reveal which accounts exist. Rate limited at the proxy ([security](security.md)).
-- **`POST /api/v1/auth/logout`**: revokes the token that authenticated the request (session or key) and clears the cookie.
-- **`GET /api/v1/server`** (authenticated, so the exact version is not shown to anyone who asks): `{ version, max_upload_size, trash_retention_days }`. The web uses it to skip files above the limit before uploading and to show "deleted in N days" in the trash; the CLI also checks the version ([CLI](cli.md#upload)).
+  - `kind: "session"` (web): sets the session cookie and answers `204`; a user already at `sessions_per_user` loses the least recently used one ([accounts](accounts.md#tokens-and-sessions)). The server names the session from the `User-Agent` ("Firefox on Linux"), so it can be told apart under devices and keys.
+  - `kind: "api_key"` (CLI): answers `201` with `{ secret }`, shown once. `name` labels the key (the CLI sends its hostname). From 1.0 an optional `scope` (`full` by default, or `upload`, [accounts](accounts.md#tokens-and-sessions)); a session is always `full`.
+  - With valid credentials but a pending forced password change (1.0), a session is created restricted to changing it, and an API key is refused with `403 auth.password_change_required` ([accounts](accounts.md#passwords-and-user-names)).
+  - Wrong user name, wrong password and disabled user all answer the same `401 auth.invalid_credentials` in the same time, so the endpoint does not reveal which accounts exist.
+  - [Failed sign-ins](accounts.md#failed-sign-ins) answer `429 auth.too_many_attempts` or `429 auth.locked` before any password check, and a saturated password-hashing semaphore `429 auth.busy` ([security](security.md)); each carries `retry_after` (seconds) in the error entry and in `Retry-After`. The proxy's rate limit stays in front.
+- **`POST /api/v1/auth/logout`**: allowed with any scope; revokes the token that authenticated the request (session or key), clears the cookie and sends `Clear-Site-Data: "cache"` ([security](security.md)).
+- **OIDC** (1.0, [oidc](oidc.md)): `GET /api/v1/auth/providers` (public) → `[{ id, name }]` for the login buttons. `GET /api/v1/auth/oidc/<id>/start?next=…` sets the flow cookie and redirects to the provider; `GET /api/v1/auth/oidc/<id>/callback` finishes a login or a link and always answers with a redirect, never JSON: a login goes to `next` or `/`, or to `/login?error=oidc_no_account | oidc_failed`; a link goes to `/account?linked=<id>` or `/account?error=oidc_identity_taken | oidc_already_linked | oidc_failed`, and so does a failed callback that has no valid flow cookie but a valid session. Request logs show the callback without its query string.
+- **`GET /api/v1/setup`** (public): `{ needed }`, true only while the instance has no users. **`POST /api/v1/setup`** with `{ code, name, password }` creates the owner and signs it in; refused once any user exists, and passes the CSRF `Origin` check like the session login ([accounts](accounts.md#owner-and-setup)).
+- **`GET /api/v1/server`** (authenticated, so the exact version is not shown to anyone who asks): `{ version, max_upload_size, uploads_per_user, trash_retention_days }`. The web uses it to skip files above the limit before uploading, to keep its uploads in progress below `uploads_per_user` ([configuration](configuration.md#limits)) and to show "deleted in N days" in the trash; the CLI also checks the version ([CLI](cli.md#upload)).
 
 ## Account and tokens
 
-- `GET /api/v1/me`: user name, role, whether it is the bootstrap admin, and whether it has a password (OIDC users, v1, do not). The web uses it to decide which account sections and admin entries to show.
-- `POST /api/v1/me/password` with `{ current, new }`: ends the caller's other sessions; API keys keep working ([data model](data-model.md)). Refused for the bootstrap admin, whose password comes from `kura.toml`.
-- `GET /api/v1/tokens`: the caller's sessions and keys (name, kind, created, last used, and which one made the request). Expired sessions are not listed.
-- `POST /api/v1/tokens` with `{ name }`: creates an API key and returns its secret once.
-- `DELETE /api/v1/tokens/<id>`: revokes one token. Revoking the current session is a logout.
+- `GET /api/v1/me`: user name, whether it is the owner ([accounts](accounts.md#owner-and-setup)) and, from 1.0, `used_bytes`, `trash_bytes` and `quota_bytes` (null when unlimited, [data model](data-model.md#storage-use-10)), `must_change_password` and the scope of the token that made the request. The web uses it to decide which screens, account sections and admin entries to show.
+- `POST /api/v1/me/password` with `{ current_password, new, revoke_keys }`: ends the caller's other sessions, and their API keys too when `revoke_keys` is true ([accounts](accounts.md)).
+- `GET /api/v1/tokens`: the caller's sessions and keys (id, name, kind, scope (1.0), created, last used, and which one made the request). Expired sessions are not listed.
+- `POST /api/v1/tokens` with `{ name, current_password, scope }` (`scope` from 1.0, `full` by default): creates an API key and returns its secret once. The current password is required, so a stolen session cannot turn itself into a key that never expires. At `api_keys_per_user` keys it answers `409 token.limit_reached`, as does an `api_key` login ([accounts](accounts.md#tokens-and-sessions)).
+- OIDC links (1.0, [oidc](oidc.md)): `GET /api/v1/me` adds `oidc`, the caller's links (identity id, provider id, `label`, linked date and whether the provider is still configured). `POST /api/v1/me/oidc/<provider>/link` with `{ current_password }`, from a browser session only (`403 token.session_required` for an API key), answers `{ url }` and sets the flow cookie; `409 oidc.already_linked` when the caller already has a link for that provider, checked before the password; `404` for an unknown provider. `DELETE /api/v1/me/oidc/<identity id>` removes one link, with no password.
+- `DELETE /api/v1/me/sign-in-locks` (1.0) with `{ current_password }`: clears the [sign-in locks](accounts.md#failed-sign-ins) on the caller's name, from the [`sign_in_locked` notification](notifications.md#sign_in_locked).
+- [Notifications](notifications.md) (1.0): `GET /api/v1/notifications` → `{ items, unread_count }`, `POST /api/v1/notifications/<id>/dismiss` and `POST /api/v1/notifications/read` with `{ ids }`.
+- `DELETE /api/v1/tokens/<id>`: revokes one token. Revoking the current session is a logout (cookie cleared, `Clear-Site-Data` sent).
 - `POST /api/v1/tokens/revoke-sessions`: ends every session except the current one. Keys are not touched.
 
 ## Admin
 
-Admin only; the same endpoints back the admin panel and `kura-cli admin`.
+Owner only (`403 user.owner_only` for anyone else); they back the admin panel. None of them acts on the owner's own account.
 
-- `GET /api/v1/admin/users` → each user with name, role, state (`active | disabled | deleting`) and last use. `POST /api/v1/admin/users` with `{ name, password, role }`.
-- `PATCH /api/v1/admin/users/<id>` with `{ disabled }` or `{ role }`.
-- `POST /api/v1/admin/users/<id>/password` with `{ password }`: ends that user's sessions.
-- `DELETE /api/v1/admin/users/<id>`: deletes the user and everything of theirs permanently, in the background; answers `202`. With `?backup` the response includes the path of the server-side backup, which is written in the background before the purge starts ([data model](data-model.md)).
-- Refused with an error: any of these on the bootstrap admin or on a user in `deleting` (`user.deleting`), and disabling, deleting or demoting oneself ([data model](data-model.md)).
-- `GET /api/v1/admin/jobs`: counts per state (with the interactive share of the queue), workers (slots, in use, last contact), leased jobs (worker, running time) and failed jobs (file name, type, attempts, error). No asset ids or media links.
+- `GET /api/v1/admin/users` → each user with id, name, whether it is the owner, state (`active | disabled | deleting`), last use, `sign_in_locked` (any key of theirs is locked, [accounts](accounts.md#failed-sign-ins)) and, from 1.0, `must_change_password`, storage used, quota, photo and video counts (archived and trashed included, assets being purged not) and the providers of their OIDC links. Numbers only, never a photo. `POST /api/v1/admin/users` with `{ name, password, current_password }` (the owner's own password, [re-authentication](accounts.md#roles-and-re-authentication)).
+- `PATCH /api/v1/admin/users/<id>` with `{ disabled }`; enabling a user also needs `current_password`. From 1.0, `{ quota_bytes, current_password }` sets the user's quota (`null` removes it, and `0` or a negative value is `400 user.quota_invalid`). The owner has no quota. Lowering a quota below current use deletes nothing; it only blocks new uploads (`507 user.quota_exceeded`, [ingest](ingest.md#upload-gates)).
+- `POST /api/v1/admin/users/<id>/unlock`: clears every sign-in lock and wait on that user's name; `204` even when there was none, `409 user.deleting`; with `{ current_password }`.
+- `DELETE /api/v1/admin/users/<id>/oidc` (1.0): removes all of that user's OIDC links, with `{ current_password }`.
+- `POST /api/v1/admin/users/<id>/password` with `{ password, revoke_keys, current_password }`: ends that user's sessions, and their API keys too when `revoke_keys` is true.
+- `DELETE /api/v1/admin/users/<id>` with `{ current_password }`: deletes the user and everything of theirs permanently, in the background; answers `202`. With `?backup` the response includes the path of the server-side backup, which is written in the background before the purge starts ([deletion](deletion.md)).
+- Refused with an error: any action on a user in `deleting` (`409 user.deleting`, [deletion](deletion.md)).
+- `GET /api/v1/admin/jobs`: counts per state (with the interactive share of the queue), workers (each id with an open claim or leased jobs: the free slots of its claim and its jobs in progress), leased jobs (worker, running time) and failed jobs: their total and the 200 most recent (job id, file name, media type (photo or video), attempts, error), so a flood of failing files cannot make every poll heavy. No asset ids or media links.
 - `POST /api/v1/admin/jobs/retry` with `{ ids }` or `{ all_failed: true }`.
-- `POST /api/v1/admin/jobs/reprocess-all`: queues the `codec` stage again for every content at bulk priority (`kura-cli admin reprocess --all`, and from v1 the settings screen after a format change).
+- `POST /api/v1/admin/integrity` (1.0; read-only, so not re-authenticated) starts an [integrity check](maintenance.md#integrity-check-10) and answers `202`; `409 integrity.running` if one is running. `GET /api/v1/admin/integrity` → state (idle, running with files and bytes checked of the total, interrupted) and the last report.
+- `POST /api/v1/admin/jobs/reprocess-all` with `{ current_password }`: queues the `codec` stage again for every content at bulk priority ("Reprocess everything" in the jobs panel), following the re-queue rules in the [pipeline](pipeline.md).
 
 ## Assets
 
-- **Original**: `GET /api/v1/assets/<id>/original`, with Range support and the content hash as `ETag` ([deployment](deployment.md)). Served inline, which is what `<video>` playback uses. With `?download` it adds `Content-Disposition: attachment` with the original file name (RFC 6266, UTF-8 encoded), which is what the download button uses.
-- **Detail**: `GET /api/v1/assets/<id>` → what the viewer needs beyond the bucket item: preview `v`, file name, type, the favorite, archived and trashed flags for its buttons, and the local capture date-time, upload time and `trashed_at`, so a viewer opened from a link knows which month of its view to load. The v1 info panel extends this response.
-- **Thumbnail and preview**: `GET /api/v1/assets/<id>/thumb?v=<hash>` and `/preview?v=<hash>` ([deployment](deployment.md)).
+- **Original**: `GET /api/v1/assets/<id>/original`, served inline (what `<video>` playback uses) with Range support; `?download` makes it a download. `ETag`, `Content-Type` and the download name follow the [media](media.md) rules.
+- **Detail**: `GET /api/v1/assets/<id>` → what the viewer needs beyond the bucket item: preview `v`, file name, type, the favorite, archived and trashed flags for its buttons, and the local capture date-time, upload time (read from the id) and `trashed_at`, so a viewer opened from a link knows which month of its view to load. From 1.0 also the capture offset, `date_edited` and the description. The 1.0 info panel extends this response.
+- **Thumbnail and preview**: `GET /api/v1/assets/<id>/thumb?v=<hash>` and `/preview?v=<hash>` ([media](media.md)).
+- **Editing** (1.0, the asset's owner only, [data model](data-model.md#dates-and-time-zones), [description](data-model.md#contents-and-assets)): `PATCH /api/v1/assets/<id>` with `{ capture_date, description }`, either or both. `capture_date` is exactly `YYYY-MM-DDTHH:MM:SS`, optionally with `.sss`, then optionally `Z` or `±HH:MM` (`2024-06-15T14:30:00+02:00`, or `2024-06-15T14:30:00` when the zone is unknown); any other form, such as `+02`, is `400 asset.date_invalid`; `null` goes back to the file's date. `description` `""` or `null` removes it. Errors: `400 asset.date_invalid`, `asset.date_out_of_range`, `asset.description_too_long`, `asset.description_invalid`; someone else's asset or one in the trash is refused as for favorite and archive.
 - **Bulk actions**: `POST /api/v1/assets/bulk` with `{ ids, action, album }`:
-  - `action` is one of `favorite`, `unfavorite`, `archive`, `unarchive`, `trash`, `restore`, `purge` (only for assets already in the trash), `album_add`, `album_remove` (`album` only for the last two).
+  - `action` is one of `favorite`, `unfavorite`, `archive`, `unarchive`, `trash`, `restore`, `purge` (only for assets already in the trash), `album_add`, `album_remove` (`album` only for the last two) and, from 1.0, `set_date` with `date` (same format as `capture_date`) and `shift_date` with `minutes` (positive or negative).
   - Up to 1000 ids per request. All or nothing in one transaction: if any id is not allowed for that action, the request fails and nothing changes.
   - One request for any selection, so selecting 500 photos never means 500 requests.
-- **Whole trash**: `POST /api/v1/trash/empty` and `POST /api/v1/trash/restore` act on all of the caller's trashed assets, which can be more than the bulk limit.
+- **Whole trash**: `POST /api/v1/trash/empty` acts on all of the caller's trashed assets, which can be more than the bulk limit, and answers `202`: the assets disappear at once and are deleted in the background, in batches ([deletion](deletion.md#trash-and-purge)).
+- **ZIP download** (1.0): `GET /api/v1/albums/<id>/download` (every asset of the album the caller can see) and `POST /api/v1/downloads` with a form field `ids`, up to 1000 comma-separated ids, sent as a native form so the browser streams it to disk with its own progress (the cookie and `Origin` go along, so the CSRF check applies as to any cookie request). Any `full` token of the user works.
+  - Access is checked again before each entry, as SSE does for each event: a revoked token, a user no longer `active`, or an asset the caller can no longer see (unshared, left, trashed) drops the connection, so revoking access also stops a download in progress.
+  - All or nothing, checked before streaming: an asset the caller cannot see or one in the trash answers `404`; more than 1000 ids `400 download.too_many_assets`; no ids, or an album with no visible asset, `400 download.empty`. Repeated ids count once. Assets still processing or failed are included, since their originals exist.
+  - Contents: only originals, flat, ordered by capture date. Entry names use the library key's portable sanitization (NFC; control, bidirectional override, separator and reserved characters and `..` to `_`; leading dots and trailing dots and spaces removed; Windows reserved names suffixed), then the detected-format extension rule of single downloads, then `_<n>` deduplication ignoring case, with the stem cut at a character boundary so stem, suffix and extension fit in 255 bytes. Each entry's time is its local capture date-time, clamped to the 1980–2107 range ZIP can hold. The archive is named after the album, sanitized the same way, or `kura-<YYYY-MM-DD>.zip` (UTC).
+  - Format: no compression (photos and videos are already compressed), data descriptors so each CRC is computed while streaming and nothing is held in memory, ZIP64 per entry from the file's size and in the central directory when sizes, offsets or the entry count need it, and the UTF-8 name flag. Headers: `Content-Type: application/zip`, `Content-Disposition: attachment` (RFC 6266), `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Accel-Buffering: no` (nginx would otherwise buffer gigabytes to disk). No `Content-Length`.
+  - No ZIP is ever written on the server: it exists only while it streams, so there is nothing to expire or clean up, and an interrupted download starts over.
+  - At most `zip_downloads_per_user` ZIP downloads per user (2 by default, [configuration](configuration.md#limits)) stream at once; another answers `429 download.busy`. A stream that sends less than 256 KiB in any 60 s window (a client that stopped reading) is closed, as uploads are cut, so slow readers cannot pile up open files and tasks in `api`.
+  - A read error once streaming has started drops the connection instead of finishing a truncated archive. Never with an `upload` key or through public links.
 
 ## Albums
 
-- `GET /api/v1/albums` → each album with id, name, owner, item count, capture date range, cover (asset id and thumbnail `v`, or none when empty) and last change. Albums shared with the caller (v1) are included.
-- `POST /api/v1/albums` with `{ name }`; `PATCH /api/v1/albums/<id>` with `{ name }` (both fail with `album.name_taken` if the owner already uses it); `DELETE /api/v1/albums/<id>` (the assets stay).
-- `GET /api/v1/albums/<id>` → the album page header: name, owner, item count, date range. Its assets come from the timeline endpoints with `?album=<id>`.
-- Adding and removing assets go through the bulk actions (`album_add`, `album_remove`) or an upload with `album=<id>` ([ingest](ingest.md#ingest)).
+- `GET /api/v1/albums` → each album with id, name, owner, item count, capture date range, cover (the newest asset that has a thumbnail: asset id and thumbnail `v`; none when no asset has one yet), last change and `owned`. Albums shared with the caller (1.0) are included ([sharing](sharing.md#shared-albums-10)).
+- `POST /api/v1/albums` with `{ name }`; `PATCH /api/v1/albums/<id>` with `{ name }` (both fail with `409 album.name_taken` if the owner already uses it; from 1.0 the error carries that album's `album_id`, so `kura-cli upload --album` with an `upload` key finds it without listing albums); `DELETE /api/v1/albums/<id>` (the assets stay). Creating past `albums_per_user` albums, or adding past `album_entries_per_user` entries in total, answers `409 album.limit_reached` ([data model](data-model.md#albums)).
+- `GET /api/v1/albums/<id>` → the album page header: name, owner, item count, date range, `owned`. Its assets come from the timeline endpoints with `?album=<id>`.
+- Adding and removing assets go through the bulk actions (`album_add`, `album_remove`), uploads into an album included ([ingest](ingest.md#upload-request)). An album holds only its owner's assets: adding anyone else's fails like favoriting it ([sharing](sharing.md#access-rule)).
+- Only the owner renames, deletes, shares, adds to or removes from an album: a member (1.0) gets `403 album.not_owner`; someone who cannot see the album gets `404`.
+
+## Sharing
+
+1.0. The rules are in [sharing](sharing.md).
+
+- `GET /api/v1/users` → id and name of every active user except the caller, for the share dialog. Any authenticated user.
+- `GET /api/v1/albums/<id>/shares` (album owner) → each member with user id, name, state and the date shared.
+- `POST /api/v1/albums/<id>/shares` with `{ user_id, current_password }` (album owner, [re-authenticated](accounts.md#roles-and-re-authentication)): idempotent; refused for oneself and for users who are not `active`.
+- `DELETE /api/v1/albums/<id>/shares/<user_id>`: the owner removes a member, or a member removes themselves ("Leave album").
+- `POST /api/v1/links` with `{ album }` or `{ asset }`, `allow_original` and `current_password` ([re-authenticated](accounts.md#roles-and-re-authentication)) → `201 { id, url }`. The URL is returned only this once, since only the token's hash is stored. At `public_links_per_user` links it answers `409 link.limit_reached` ([sharing](sharing.md#public-links-10)).
+- `GET /api/v1/links` → the caller's links: id, target (album id and name, or asset id and thumbnail `v`; an asset in the trash is marked and has no thumbnail), `allow_original` and creation date. No URL.
+- `PATCH /api/v1/links/<id>` with `{ allow_original }`, plus `current_password` when it turns originals on. `DELETE /api/v1/links/<id>` revokes it.
+
+## Public links
+
+1.0, without an account: the token in the path is the only credential ([sharing](sharing.md#public-links-10)). Every route is a `GET` that sends no cookie, and invalid, revoked or out-of-scope requests all answer `404`.
+
+- `GET /api/v1/public/<token>` → `kind` (`album | asset`), `allow_original`, and the album name or the asset (as in the detail below).
+- `GET /api/v1/public/<token>/buckets` and `/buckets/<YYYY-MM>` (album links): like the [timeline](#timeline) endpoints, grouped by capture date; items carry no `favorite`, `archived` or file name.
+- `GET /api/v1/public/<token>/assets/<id>` → id, local capture date-time, display width and height, type, video duration, ThumbHash, thumbnail and preview `v`, state, and the file name only with `allow_original`.
+- `GET /api/v1/public/<token>/assets/<id>/thumb?v=<hash>`, `/preview?v=<hash>` and, with `allow_original`, `/original` (with `?download`): the link's access check, then the same media rules as the authenticated routes: stale `v` answers `302`, content-hash `ETag`, Range, detected `Content-Type`, `sandbox` and the download name rules ([media](media.md)).
 
 ## Timeline
 
 - `GET /api/v1/timeline/buckets` → every month with its asset count, so the full scrollbar can be drawn at once.
-- `GET /api/v1/timeline/buckets/<YYYY-MM>` → that month's assets, each with id, local capture date-time, display width and height, type, video duration, ThumbHash, thumbnail `v`, state (`processing | ready | failed`) and `favorite`.
-- Grouping uses the stored local capture date, so no time zone is sent. Archive and trash semantics are in the [data model](data-model.md).
-- Every view is ordered newest first, months and assets alike, albums included.
+- `GET /api/v1/timeline/buckets/<YYYY-MM>` → that month's assets, each with id, local capture date-time, display width and height, type, video duration, ThumbHash, thumbnail `v`, state (`processing | ready | failed`), `favorite` and `archived` (albums mix both, so the selection bar needs it, and from 1.0 search and the `a` key too; both `false` for a member of a shared album (1.0), [sharing](sharing.md#access-rule)).
+- Capture-date views group by the stored local capture date; Recently added and Trash group by the UTC month of the upload time (from the id) and of `trashed_at`. No time zone is sent. Archive and trash semantics are in the [data model](data-model.md#archive-and-trash).
+- Every view is ordered newest first, months and assets alike, albums included. Capture-date views sort by the local date-time, milliseconds included ([data model](data-model.md#dates-and-time-zones)). Ties (equal times, or equal `trashed_at` after a bulk trash) are ordered by id, newest first, so the order is stable; album covers and ZIP entries follow the same order.
+- **Recently added** is every asset not archived or trashed, ordered by upload time, newest first, read from the UUIDv7 ids: the order is the primary key's and each upload month is a range of ids, so nothing is stored for it.
 - **Every grid view uses these two endpoints** with one filter, so the web has a single grid component and layout:
 
   | Filter | Shows | Grouped by |
@@ -79,17 +124,37 @@ Admin only; the same endpoints back the admin panel and `kura-cli admin`.
   | none | Timeline: not archived, not trashed | Capture date |
   | `?view=favorites` | Favorites, not archived, not trashed | Capture date |
   | `?view=archive` | Archived, not trashed | Capture date |
-  | `?view=recent` | Not archived, not trashed | Upload date |
+  | `?view=recent` | Recently added: every upload, newest first; not archived, not trashed; items add `uploaded_at` (from the id) | Upload date |
   | `?view=trash` | Trashed; items add `trashed_at` | Deletion date, so what was deleted last comes first |
   | `?album=<id>` | The album's assets, not trashed | Capture date |
+  | `?view=search&…` | Search (1.0): the caller's own assets matching the [search filters](#search), not trashed | Capture date |
+
+## Search
+
+1.0. Search is one more timeline view, `?view=search` on both bucket endpoints, so results use the same grid, scrollbar and viewer. It cannot be combined with another `view` or with `album=` (`400`).
+
+- **Scope**: only the caller's own assets, not trashed or being purged. Assets seen through shared albums are not searched: they appear only inside albums ([sharing](sharing.md)).
+- **Filters**, combined with AND, each optional but at least one required (`400 search.empty_filter`):
+  - `q`: text found anywhere in the file name or the description, ignoring case and accents ([data model](data-model.md#search-columns)). Up to 500 characters; control and bidirectional override characters are refused.
+  - `type`: `photo` or `video`.
+  - `from`, `to`: `YYYY-MM-DD` on the effective local capture date, both inclusive; either can be given alone, and `from` must not be after `to`.
+  - `archived`: `true` only archived assets, `false` only those not archived; omitted, both.
+  - `in_album`: `true` only assets in at least one album, `false` only those in none; omitted, both. An asset can only be in its owner's albums.
+  - `favorite`: `true` or `false`, like `archived`.
+  - Advanced, from columns that already exist:
+    - `camera`: one camera name as returned by the cameras list, matched exactly (length-capped). An unknown camera finds nothing.
+    - `size_min`, `size_max`: the original's size in bytes.
+    - `format`: `jpeg`, `png`, `webp`, `mp4` or `mov`, the format detected at ingest.
+    - `orientation`: `landscape`, `portrait` or `square`, from the display width and height (square when they are equal).
+    - `duration_min`, `duration_max`: video duration in seconds; photos never match.
+    - `uploaded_from`, `uploaded_to`: `YYYY-MM-DD` in UTC on the upload time, both inclusive. Read from the UUIDv7 ids as a range on the primary key, with no extra column ([data model](data-model.md#dates-and-time-zones)).
+  - Every min/max or from/to pair accepts either bound alone, and the lower one must not exceed the upper one.
+- The month endpoint applies the same filters, so a month outside the date range is empty. The result count is the sum of the month counts; there is no separate count.
+- `GET /api/v1/search/cameras` → the distinct camera names among the caller's own non-trashed assets, for the camera picker (no counts). It goes through the caller's assets, never `contents` alone, which other users share.
+- Errors: `400 search.query_too_long`, `search.query_invalid`, `search.invalid_filter` (a value that is not valid for its filter, named in `field`), `search.invalid_range`, `search.empty_filter`.
+- Measured with 100,000 and 1,000,000 assets; extra indexes or FTS5 are added only if the measurement asks for them.
+- Semantic and combined search ([planned](roadmap.md)) will use the same field and `/search` route, with results ordered by relevance instead of by month.
 
 ## Events (SSE)
 
-- `GET /api/v1/events`, authenticated by the session cookie (`EventSource` cannot send headers; same origin, so the cookie goes along).
-- A user only receives events about assets they can see.
-- **Events are hints, not data**; the web refetches and never builds state from the payload:
-  - `asset.created`, `asset.updated` (ready, failed, new `v`, flags) and `asset.removed` (trashed, purged), each with the asset id and every bucket month it belongs to: `capture_month`, `upload_month` and, when trashed, `trashed_month`. Each view refetches the month its own grouping uses, so recent and trash stay correct. On created and removed the web also refetches the month list, since the counts change.
-  - `album.changed` with the album id, when assets are added or removed or the album is renamed (for example by `kura-cli upload --album` or another device), so an open album and the album list update.
-- During bulk imports `api` batches events (for example once per second), so 10,000 CLI uploads do not cause 10,000 refetches.
-- **No replay**: after a reconnect the web invalidates every query instead of asking for missed events, so `api` keeps no event buffer.
-- `api` sends a `:keepalive` comment every ~30 s, since proxies close idle connections, and `X-Accel-Buffering: no`, since nginx would otherwise buffer the stream.
+- `GET /api/v1/events`: the event stream for the web, authenticated by the session cookie. Who receives what, the events and the limits are in [events](events.md).

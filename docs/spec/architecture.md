@@ -31,16 +31,15 @@ flowchart LR
     ai -->|"claim jobs, post results<br/>(internal HTTP)"| api
 
     api -->|rw| lib
-    api -->|"rw (serve and purge)"| der
+    api -->|"rw (write results, serve, purge)"| der
     codec -.->|ro| lib
-    codec -->|rw| der
     ai -.->|ro| der
 ```
 
 | Service | `library/` | `derived/` | DB | Worker API |
 |---|---|---|---|---|
-| `api` | **rw** (ingest and purge) | rw (serve and purge) | ✅ only one | serves it (internal port) |
-| `codec` | ro | rw | ❌ | client |
+| `api` | **rw** (ingest and purge) | rw (writes the files workers send, serves, purges) | ✅ only one | serves it (internal port) |
+| `codec` | ro | — (sends derived files in its results) | ❌ | client |
 | `ai` (planned) | — | ro (reads previews) | ❌ | client |
 
 ## Instances and concurrency
@@ -54,29 +53,22 @@ flowchart LR
 `codec` details:
 - One pool for images and videos. Without transcoding, a video job is `ffprobe` (header only) plus one frame extracted by seeking through the file's index, then the same libvips work as a photo, so its cost does not grow with the video's length. To be confirmed by measuring 4K HEVC phone videos on the reference hardware when implementing.
 - Separate video slots arrive with transcoding (planned), whose jobs take minutes and do grow with length.
+- Before decoding, `codec` checks the dimensions against `max_image_pixels` (sent with the job) again, as a second barrier after the check at ingest, and decodes with the decoder of the detected format only ([security](security.md)).
 - Each job runs libvips with 1 thread and ffmpeg with `-threads 1`. N parallel jobs with N threads each would oversubscribe the CPU.
 - It claims only as many jobs as it has free slots.
 - A job is finished only when `api` accepts its result. If `codec` dies mid-job, the lease expires and the job is queued again.
 
-- Only `api` exposes `/health` (for the proxy and Docker). Workers have none; their liveness is shown in the jobs panel ([pipeline](pipeline.md)).
+- Only `api` exposes `/health` (for the proxy and Docker). It is unauthenticated and answers only `200` or `503`, with no version or details. Workers have none; their liveness is shown in the jobs panel ([pipeline](pipeline.md)).
 
-## Configuration (`kura.toml`)
+## Configuration
 
-Infrastructure only; application settings live in the DB and the admin panel. Each binary reads its own file:
-
-| Binary | Keys |
-|---|---|
-| `api` | `public_url`, `listen` (public HTTP address), `trusted_proxies`, `data_dir`, `max_upload_size`, `[workers] listen` and `token_file`, `[bootstrap_admin] user` and `password` / `password_file` |
-| `codec` | `api_url` (worker API), `token_file`, `data_dir`, `concurrency` |
-| `edge` (planned) | `[edge] api`, `dir`, `max_size` ([edge](edge.md)) |
-
-Defaults and limits not fixed here are set when implementing, from measurements.
+Every `kura.toml` key and the `[limits]` are in [configuration](configuration.md).
 
 ## Repository layout
 
 | Path | Kind | Responsibility |
 |---|---|---|
-| `backend/common` | lib | Domain types, public API request and response types (so `api` and `cli` compile against the same structs), signature-based format detection, metadata reader (EXIF and MP4/MOV dates, shared by `api` and `codec`), job and result types, worker API client, `Store` facade (local backend on `tokio::fs`), library key builder, config, errors, logging setup. No DB dependencies |
+| `backend/common` | lib | Domain types, public API request and response types (so `api` and `cli` compile against the same structs), signature-based format detection, metadata reader (EXIF and MP4/MOV atoms: capture date, display geometry and decoder dimensions at ingest in `api`, full metadata in `codec`), job and result types, worker API client, `Store` facade (local backend on `tokio::fs`), library key builder, config, errors, logging setup. No DB dependencies |
 | `backend/api` | bin | REST + OpenAPI, auth, ingest, repository module (all SQL), access control, job queue and worker API, orchestration, media serving, SSE, purge |
 | `backend/codec` | bin | Metadata (`common` reader + ffprobe), thumbnails and previews (from a frame for videos), ThumbHash. No transcoding |
 | `backend/ai` | bin | Planned: CLIP embeddings for semantic search and near-duplicates. Not in the skeleton: the crate is created when ML work starts. Until then nothing in the build, Compose or queue refers to it |
