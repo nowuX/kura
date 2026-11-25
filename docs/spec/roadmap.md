@@ -38,7 +38,7 @@ Every phase keeps the end-to-end tests of the earlier ones green: a phase is don
 
 **0.3 Organize**
 - Favorites, archive, trash (restore, empty, purge in batches and daily)
-- "Recently added" view: every asset not archived or trashed, by upload time, newest first; upload order and time come from the UUIDv7 ids ([API](api.md#timeline))
+- "Recently added" view: every asset not archived or trashed, by upload time, newest first ([API](api.md#timeline))
 - Multi-select, with Shift to select a range, and bulk actions
 - Basic keyboard shortcuts (arrows, Esc, select, delete)
 - Deleted data leaves the DB without pausing anything: `secure_delete`, incremental auto-vacuum and a daily checkpoint ([maintenance](maintenance.md))
@@ -68,7 +68,7 @@ Every phase keeps the end-to-end tests of the earlier ones green: a phase is don
 ## Beta: up to 1.0
 
 **0.7 HEIC/HEIF and AVIF**
-- HEIC/HEIF photos (iPhones save HEIC by default) and AVIF: detected by their `ftyp` brand, the pixel cap from the primary item's `ispe` (grid images included), display size from `ispe` with `irot` and `imir`, the capture date from the Exif item, decoded by libvips `heifload` (libheif, with libde265 for HEVC), and the metadata reader's fuzzing extended to them ([ingest](ingest.md#formats))
+- HEIC/HEIF photos (iPhones save HEIC by default) and AVIF: detected by their `ftyp` brands, compatible ones included, the pixel cap from the primary item's `ispe` (grid images included), display size from `ispe` with `irot` and `imir`, the capture date from the Exif item, decoded by libvips `heifload` (libheif, with libde265 for HEVC), and the metadata reader's fuzzing extended to them ([ingest](ingest.md#formats))
 - Exit tests: upload an iPhone HEIC and an AVIF → their thumbnails and EXIF dates; a HEIC whose grid exceeds the pixel cap is rejected
 
 **0.8 Benchmark against Immich**

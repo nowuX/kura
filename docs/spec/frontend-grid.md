@@ -7,7 +7,7 @@ The photo grid every grid screen uses (timeline, favorites, recent, archive, tra
 **Timeline API**: two bucket endpoints with one filter serve every grid view (timeline, favorites, archive, recent, trash, album, search (1.0)), so there is a single grid component ([API](api.md#timeline)).
 
 **Timeline layout** (the Immich-style grid):
-- Months are the loading unit (time buckets); inside a month, photos are grouped by day under a localized header ("Tue, Sep 22").
+- Months are the loading unit (time buckets): a month loads page by page as it scrolls into view (1000 assets per page, [API](api.md#timeline)), its unloaded part sized from its count in the month list; inside a month, photos are grouped by day under a localized header ("Tue, Sep 22").
 - Justified rows: every thumbnail keeps its aspect ratio, never cropped, and each row's height is adjusted so the row fills the width exactly. The last row of a group is not stretched.
 - Day groups flow inline: when consecutive days are small, several of them share one row, each with its own header, instead of starting a new row per day.
 - Videos show their duration and a play badge on the thumbnail.
@@ -15,14 +15,14 @@ The photo grid every grid screen uses (timeline, favorites, recent, archive, tra
 - Every grid is ordered newest first ([API](api.md#timeline)).
 - Selection actions (favorite, archive, trash, restore, add to or remove from an album) go through one bulk request ([API](api.md#assets)). "Edit date" (1.0) opens a dialog with two modes, "Set date and time" and "Shift by" days, hours and minutes; it is hidden in the trash and in an album shared with the user. "Download" appears only outside the trash: in the MVP when a single asset is selected, from 1.0 for any selection (one asset downloads its original, several a ZIP, [API](api.md#assets)).
 - **Touch**: a long press selects an asset and enters selection mode, where each tap adds or removes one. The viewer uses PhotoSwipe's own gestures: swipe to change photo, pinch to zoom, swipe down to close.
-- **Selection**: Shift selects a range. If the range spans months not loaded yet, the web loads them first. A selection above the bulk limit is sent in batches of 1000, so it is no longer all or nothing across batches. Downloads are never batched: above 1000 the web suggests downloading the album instead. The selection belongs to its view: it survives opening and closing the viewer and is cleared when going to another view.
+- **Selection**: Shift selects a range. If the range spans months or pages not loaded yet, the web loads them first. A selection above the bulk limit is sent in batches of 1000, so it is no longer all or nothing across batches. Downloads are never batched: above 1000 the web suggests downloading the album instead. The selection belongs to its view: it survives opening and closing the viewer and is cleared when going to another view.
 - **Keyboard (MVP)**: in a grid, arrows move a visible focus, `Enter` opens the viewer, `Space` selects or deselects the focused asset, `Esc` clears the selection and `Delete` moves the selection to the trash, so the grid works without a mouse. In the viewer, arrows move between assets, `Esc` closes it and `Delete` moves the asset to the trash and goes to the next one. Moving to the trash never asks for confirmation: the trash is the undo. In the trash itself, `Delete` means delete permanently and confirms with the count, like its button.
 - **Keyboard (1.0, full set)**:
 
   | Where | Keys |
   |---|---|
   | Anywhere in the app | `/` focuses search; `?` opens the keyboard shortcuts dialog |
-  | Grid | The MVP keys, plus `Shift` + `Space` (select the range from the last selected asset to the focused one, loading months as needed), `f` favorite, `a` archive or unarchive, `l` add to album, `d` download, `e` edit date, `r` restore (trash only) |
+  | Grid | The MVP keys, plus `Shift` + `Space` (select the range from the last selected asset to the focused one, loading months and pages as needed), `f` favorite, `a` archive or unarchive, `l` add to album, `d` download, `e` edit date, `r` restore (trash only) |
   | Viewer | The MVP keys, plus `f`, `a`, `l`, `d`, `i` (show or hide the info panel, where the date is edited), `Space` (play or pause a video), `r` restore (opened from the trash) |
   | Public link pages | Only arrows and `Esc` |
 
@@ -46,7 +46,7 @@ The photo grid every grid screen uses (timeline, favorites, recent, archive, tra
 
 **Viewer** (PhotoSwipe):
 - Shows the preview only. Zoom goes up to the preview's resolution and never loads the original: the original is downloaded only with the explicit download button.
-- Each asset has its own route, so "back" closes the viewer and a link opens it directly. Opened from a link, the web learns from the asset detail which month of that view to load, so the arrows work ([API](api.md#assets)).
+- Each asset has its own route, so "back" closes the viewer and a link opens it directly. Opened from a link, the web learns from the asset detail which month of that view to load, and loads its pages up to the asset, so the arrows work ([API](api.md#assets)).
 - Removing the open asset from the view (trash, archive, removal from the album, an `asset.removed` event) moves to the next asset, to the previous one when it was the last, and closes the viewer when none is left.
 - Actions: favorite, archive or unarchive, add to album, move to trash, download and, from 1.0, create public link (see Sharing in [frontend-screens](frontend-screens.md)); in an album shared with the user (1.0) only download ([sharing](sharing.md)). From the trash, only restore and delete permanently (see Trash in [frontend-screens](frontend-screens.md)).
 - An asset still processing shows the same "processing" placeholder as the grid (its ThumbHash only exists once `codec` is done); a failed one shows the generic placeholder and the download button.

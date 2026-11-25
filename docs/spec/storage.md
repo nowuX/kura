@@ -23,7 +23,8 @@ impl Store {
     /// An existing key counts as success (same bytes, same key).
     async fn put_derived(&self, kind: DerivedKind, ext: &str, bytes: Bytes) -> Result<Key>;
     /// Puts an original into a deleted user's backup under `exports/`.
-    /// Fails if the destination exists. Never overwrites.
+    /// An existing link to the same file counts as done (a resumed backup);
+    /// any other existing file fails. Never overwrites.
     async fn export(&self, key: &Key, dest: &Key) -> Result<()>;
     /// A local file for tools that need a path (libvips, ffmpeg).
     async fn local_file(&self, key: &Key) -> Result<LocalFile>;
@@ -41,11 +42,11 @@ impl Store {
 **`Store`** is about a hundred lines over `tokio::fs`, with no storage crate:
 - `commit`: `hard_link(staging, key)` then `remove_file(staging)`. The link fails with `EEXIST` if the key is taken, so a commit can never overwrite. Measured at **~0.3 ms, same inode, zero copy** (512 MiB file, NVMe). Parent folders are created first; on any error the staging file is deleted. After the link, `api` fsyncs the key's folder, and the parent of every folder it created, before inserting the row, so a power cut can never keep the row and lose the file's name.
 - `staging/` lives **inside the store root** and must be on the same filesystem as `library/` (hard links do not cross filesystems).
-- `put_derived`: writes the bytes to `staging/<uuid>`, fsyncs it, computes its BLAKE3, hard-links it to `derived/<kind>/<h[0..2]>/<h>.<ext>` (`EEXIST` = success), fsyncs that folder when the link is new, and removes the temp file. Only `api` writes `derived/`, so the files it serves are always regular files it wrote itself, never something a worker placed there.
+- `put_derived`: writes the bytes to `staging/<uuid>`, fsyncs it, computes its BLAKE3, hard-links it to `derived/<kind>/<h[0..2]>/<h>.<ext>` (`EEXIST` = success), fsyncs that folder when the link is new, and removes the temp file. The link and the commit that references it happen while `api` holds the writer connection, like a purge's deletes ([deletion](deletion.md#trash-and-purge)). Only `api` writes `derived/`, so the files it serves are always regular files it wrote itself, never something a worker placed there.
 - **Mounts.** `link()` fails with `EXDEV` across two mount points even when both are the same filesystem, so every link stays inside one mount:
   - `api` mounts the whole `/data` read-write: `staging/` → `library/` and `staging/` → `derived/` links stay inside it.
   - `codec` mounts only `/data/library`, read-only. It writes nothing to the disk.
-- `export`: `hard_link(key, dest)`, instant and with no extra space; `exports/` sits in `api`'s `/data` mount, so the link never leaves it. On S3 it would be a server-side copy.
+- `export`: `hard_link(key, dest)`, instant and with no extra space; `EEXIST` on a link to the same inode counts as done, so a backup cut by a restart resumes; `exports/` sits in `api`'s `/data` mount, so the link never leaves it. On S3 it would be a server-side copy.
 - `local_file`: `root.join(key)`, the real path, no copy.
 - `serve`: tower-http `ServeFile` on that path, which handles Range at plain `tokio::fs` speed (~6 GB/s). Its own `ETag` is derived from size and modification time (tower-http 0.7), not from the content, so media routes set the `ETag` themselves (see [media](media.md)).
 - Why not [`object_store`](https://crates.io/crates/object_store) for the local backend: Kura only needs its `rename_if_not_exists` (the two calls above), and `serve` and `local_file` had to bypass it anyway (its stream reads 8 KiB chunks at ~1.4 GB/s). It added 44 crates and 11 s of clean build (55 → 99 crates, 21 → 32 s on an axum stand-in for `api`). It comes in with the S3 backend, behind the facade, so callers do not change.

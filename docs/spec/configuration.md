@@ -29,7 +29,7 @@ Defaults not given here are set when implementing, from measurements.
 | `api_keys_per_user` | 50 | 1–1000 | API keys; one more answers `409 token.limit_reached` ([accounts](accounts.md#tokens-and-sessions)) |
 | `public_links_per_user` (1.0) | 500 | 1–10,000 | Public links; one more answers `409 link.limit_reached` ([sharing](sharing.md#public-links-10)) |
 | `uploads_per_user` | 16 | 1–64 | Uploads in progress at once ([ingest](ingest.md#upload-gates)); `GET /api/v1/server` returns it, so the web and the CLI stay below it |
-| `zip_downloads_per_user` (1.0) | 2 | 1–16 | ZIP downloads streaming at once ([API](api.md#assets)) |
+| `zip_downloads_per_user` (1.0) | 2 | 1–16 | ZIP downloads streaming at once, unused tickets included ([API](api.md#assets)) |
 | `sse_streams_per_user` | 20 | 1–100 | Open event streams; another closes the oldest ([events](events.md)) |
 | `job_deadline` | set by measuring | 1m–6h | Maximum run time of a `codec` job, sent with each job ([pipeline](pipeline.md)) |
 

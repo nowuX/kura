@@ -46,7 +46,7 @@ flowchart LR
 
 | Service | Instances | Concurrency |
 |---|---|---|
-| `api` | **Exactly one**: SQLite allows a single writer, and the job queue lives in it | Async, many requests at once. Writes results in batches, one transaction per batch |
+| `api` | **Exactly one**: SQLite allows a single writer, and the job queue lives in it | Async, many requests at once. One short transaction per accepted result ([pipeline](pipeline.md)) |
 | `codec` | **One**. Several instances (even on other machines, claiming from the same `api`) are planned | `concurrency` in `kura.toml` (default: physical cores, 4 on the reference hardware). Images and videos share the same slots |
 | `ai` (planned) | One | One job at a time. ONNX Runtime already spreads each inference over several cores; batching several images per inference comes before parallel jobs |
 
@@ -54,7 +54,7 @@ flowchart LR
 - One pool for images and videos. Without transcoding, a video job is `ffprobe` (header only) plus one frame extracted by seeking through the file's index, then the same libvips work as a photo, so its cost does not grow with the video's length. To be confirmed by measuring 4K HEVC phone videos on the reference hardware when implementing.
 - Separate video slots arrive with transcoding (planned), whose jobs take minutes and do grow with length.
 - Before decoding, `codec` checks the dimensions against `max_image_pixels` (sent with the job) again, as a second barrier after the check at ingest, and decodes with the decoder of the detected format only ([security](security.md)).
-- Each job runs libvips with 1 thread and ffmpeg with `-threads 1`. N parallel jobs with N threads each would oversubscribe the CPU.
+- Each job runs in child processes: libvips in a `codec decode` subprocess of the same binary, with 1 thread, and ffprobe and ffmpeg with `-threads 1`. N parallel jobs with N threads each would oversubscribe the CPU. A child has its own `TMPDIR` and can always be killed. Each child starts with a raised `oom_score_adj` (+500, which needs no capability), so the kernel's OOM killer never picks `codec` itself, and with an address-space limit (`RLIMIT_AS`, set by measuring), so a runaway decode fails with `ENOMEM` on its own before the container's memory limit is reached. If that limit is still hit, the OOM killer takes the largest child, usually the culprit; an innocent job killed that way loses an attempt and runs again.
 - It claims only as many jobs as it has free slots.
 - A job is finished only when `api` accepts its result. If `codec` dies mid-job, the lease expires and the job is queued again.
 

@@ -64,7 +64,7 @@ Owner only (`403 user.owner_only` for anyone else); they back the admin panel. N
 ## Assets
 
 - **Original**: `GET /api/v1/assets/<id>/original`, served inline (what `<video>` playback uses) with Range support; `?download` makes it a download. `ETag`, `Content-Type` and the download name follow the [media](media.md) rules.
-- **Detail**: `GET /api/v1/assets/<id>` → what the viewer needs beyond the bucket item: preview `v`, file name, type, the favorite, archived and trashed flags for its buttons, and the local capture date-time, upload time (read from the id) and `trashed_at`, so a viewer opened from a link knows which month of its view to load. From 1.0 also the capture offset, `date_edited` and the description. The 1.0 info panel extends this response.
+- **Detail**: `GET /api/v1/assets/<id>` → what the viewer needs beyond the bucket item: preview `v`, file name, type, the favorite, archived and trashed flags for its buttons, and the local capture date-time, upload time and `trashed_at`, so a viewer opened from a link knows which month of its view to load. From 1.0 also the capture offset, `date_edited` and the description. The 1.0 info panel extends this response.
 - **Thumbnail and preview**: `GET /api/v1/assets/<id>/thumb?v=<hash>` and `/preview?v=<hash>` ([media](media.md)).
 - **Editing** (1.0, the asset's owner only, [data model](data-model.md#dates-and-time-zones), [description](data-model.md#contents-and-assets)): `PATCH /api/v1/assets/<id>` with `{ capture_date, description }`, either or both. `capture_date` is exactly `YYYY-MM-DDTHH:MM:SS`, optionally with `.sss`, then optionally `Z` or `±HH:MM` (`2024-06-15T14:30:00+02:00`, or `2024-06-15T14:30:00` when the zone is unknown); any other form, such as `+02`, is `400 asset.date_invalid`; `null` goes back to the file's date. `description` `""` or `null` removes it. Errors: `400 asset.date_invalid`, `asset.date_out_of_range`, `asset.description_too_long`, `asset.description_invalid`; someone else's asset or one in the trash is refused as for favorite and archive.
 - **Bulk actions**: `POST /api/v1/assets/bulk` with `{ ids, action, album }`:
@@ -115,10 +115,10 @@ Owner only (`403 user.owner_only` for anyone else); they back the admin panel. N
 ## Timeline
 
 - `GET /api/v1/timeline/buckets` → every month with its asset count, so the full scrollbar can be drawn at once.
-- `GET /api/v1/timeline/buckets/<YYYY-MM>` → that month's assets, each with id, local capture date-time, display width and height, type, video duration, ThumbHash, thumbnail `v`, state (`processing | ready | failed`), `favorite` and `archived` (albums mix both, so the selection bar needs it, and from 1.0 search and the `a` key too; both `false` for a member of a shared album (1.0), [sharing](sharing.md#access-rule)).
-- Capture-date views group by the stored local capture date; Recently added and Trash group by the UTC month of the upload time (from the id) and of `trashed_at`. No time zone is sent. Archive and trash semantics are in the [data model](data-model.md#archive-and-trash).
+- `GET /api/v1/timeline/buckets/<YYYY-MM>` → that month's assets, each with id, local capture date-time, display width and height, type, video duration, ThumbHash, thumbnail `v`, state (`processing | ready | failed`), `favorite` and `archived` (albums mix both, so the selection bar needs it, and from 1.0 search and the `a` key too; both `false` for a member of a shared album (1.0), [sharing](sharing.md#access-rule)). The answer is `{ items, next_cursor }`: at most 1000 assets per page in the view's order, and `?cursor=<next_cursor>` returns the next page (`next_cursor` is null on the last one). The cursor is opaque to the web (the last item's sort value and id), so pages stay stable while assets arrive, and a month of thousands of uploads (a first import fills one upload month) never comes back as one huge response.
+- Capture-date views group by the stored local capture date; Recently added and Trash group by the UTC month of `uploaded_at` and of `trashed_at`. No time zone is sent. Archive and trash semantics are in the [data model](data-model.md#archive-and-trash).
 - Every view is ordered newest first, months and assets alike, albums included. Capture-date views sort by the local date-time, milliseconds included ([data model](data-model.md#dates-and-time-zones)). Ties (equal times, or equal `trashed_at` after a bulk trash) are ordered by id, newest first, so the order is stable; album covers and ZIP entries follow the same order.
-- **Recently added** is every asset not archived or trashed, ordered by upload time, newest first, read from the UUIDv7 ids: the order is the primary key's and each upload month is a range of ids, so nothing is stored for it.
+- **Recently added** is every asset not archived or trashed, ordered by `uploaded_at`, newest first, with ties ordered by id, which follows the same order.
 - **Every grid view uses these two endpoints** with one filter, so the web has a single grid component and layout:
 
   | Filter | Shows | Grouped by |
@@ -126,7 +126,7 @@ Owner only (`403 user.owner_only` for anyone else); they back the admin panel. N
   | none | Timeline: not archived, not trashed | Capture date |
   | `?view=favorites` | Favorites, not archived, not trashed | Capture date |
   | `?view=archive` | Archived, not trashed | Capture date |
-  | `?view=recent` | Recently added: every upload, newest first; not archived, not trashed; items add `uploaded_at` (from the id) | Upload date |
+  | `?view=recent` | Recently added: every upload, newest first; not archived, not trashed; items add `uploaded_at` | Upload date |
   | `?view=trash` | Trashed; items add `trashed_at` | Deletion date, so what was deleted last comes first |
   | `?album=<id>` | The album's assets, not trashed | Capture date |
   | `?view=search&…` | Search (1.0): the caller's own assets matching the [search filters](#search), not trashed | Capture date |
@@ -149,7 +149,7 @@ Owner only (`403 user.owner_only` for anyone else); they back the admin panel. N
     - `format`: `jpeg`, `png`, `webp`, `heic`, `avif`, `mp4` or `mov`, the format detected at ingest.
     - `orientation`: `landscape`, `portrait` or `square`, from the display width and height (square when they are equal).
     - `duration_min`, `duration_max`: video duration in seconds; photos never match.
-    - `uploaded_from`, `uploaded_to`: `YYYY-MM-DD` in UTC on the upload time, both inclusive. Read from the UUIDv7 ids as a range on the primary key, with no extra column ([data model](data-model.md#dates-and-time-zones)).
+    - `uploaded_from`, `uploaded_to`: `YYYY-MM-DD` in UTC on the upload time, both inclusive. A range on the indexed `uploaded_at` ([data model](data-model.md#dates-and-time-zones)).
   - Every min/max or from/to pair accepts either bound alone, and the lower one must not exceed the upper one.
 - The month endpoint applies the same filters, so a month outside the date range is empty. The result count is the sum of the month counts; there is no separate count.
 - `GET /api/v1/search/cameras` → the distinct camera names among the caller's own non-trashed assets, for the camera picker (no counts). It goes through the caller's assets, never `contents` alone, which other users share.

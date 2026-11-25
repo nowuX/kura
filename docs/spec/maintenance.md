@@ -16,10 +16,10 @@ SQLite keeps deleted data in free pages of the DB file, and earlier versions of 
 
 ## Daily DB copy
 
-- At the end of the daily pass, after the purge, the checkpoint and the vacuum steps, `api` runs `VACUUM INTO` a temp file in `db/backups/`, fsyncs it and renames it over `kura-latest.sqlite`. So `db/backups/kura-latest.sqlite` is always a whole, consistent copy of the DB, at most a day old, and a backup of `/data` taken while `api` runs holds one ([deployment](deployment.md)).
-- `VACUUM INTO` reads a snapshot, so writes go on meanwhile. A temp file left by a crash is deleted first.
+- At the end of the daily pass, after the purge, the checkpoint and the vacuum steps, `api` runs `VACUUM INTO` a temp file in `db/backups/`, fsyncs it and renames it over `kura-latest.sqlite`. So `db/backups/kura-latest.sqlite` is always a whole, consistent copy of the DB, at most a day old unless a pass skipped it (below), and a backup of `/data` taken while `api` runs holds one ([deployment](deployment.md)).
+- `VACUUM INTO` runs on a read connection, never the writer ([data model](data-model.md#connections)), and reads a snapshot, so writes go on meanwhile. A temp file left by a crash is deleted first.
 - One copy only: keeping older ones is the job of the owner's backup tool.
-- It is skipped, with a warning in the log, when it would leave less than `min_free_space` free on the data disk ([ingest](ingest.md#upload-gates)).
+- It is skipped, with a warning in the log, when it would leave less than `min_free_space` free on the data disk ([ingest](ingest.md#upload-gates)); the previous copy stays until a pass writes a new one.
 
 ## Integrity check (1.0)
 

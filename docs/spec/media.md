@@ -23,4 +23,4 @@ How `api` serves originals, thumbnails and previews: URLs, caching, `ETag`s, the
 
 ## Originals
 
-- Served inline, which is what `<video>` playback uses, with Range support and the content hash as `ETag`. With `?download` it adds `Content-Disposition: attachment` with the original file name (RFC 6266, UTF-8 encoded), which is what the download button uses. If the name's extension does not match the detected format, the detected one is appended (`.jpg`, `.png`, `.webp`, `.heic`, `.avif`, `.mp4`, `.mov`), so a name built to look like something else (`photo‮gpj.exe`) is never saved with an executable extension.
+- Served inline, which is what `<video>` playback uses, with Range support and the content hash as `ETag`. With `?download` it adds `Content-Disposition: attachment` with the original file name (RFC 6266, UTF-8 encoded), which is what the download button uses. If the name's extension does not match the detected format, the detected one is appended (`.jpg`, `.png`, `.webp`, `.mp4`, `.mov`, and from 1.0 `.heic` and `.avif`), so a name built to look like something else (`photo‮gpj.exe`) is never saved with an executable extension.

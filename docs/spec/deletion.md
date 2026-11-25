@@ -12,6 +12,7 @@ Trash and purge of single assets, deleting a user, the optional backup, and what
   - When the last asset of a content is purged, the `contents` row is deleted in the same purge, along with its derived files that no other content references.
   - If that happens while `codec` is processing the content, its job row goes with the content and the result gets `409`. `api` writes derived files only when it accepts a result, so nothing is left behind.
   - Derived files are named after the hash of their own bytes, so a regenerated file never overwrites the old one (the storage layer is write-once): `contents` switches to the new key and the old file goes through the same reference check.
+  - Linking and deleting derived files both happen while `api` holds the writer connection ([data model](data-model.md#connections)): an accepted result links its files and commits under it, and a purge or regeneration commits and deletes the files it freed before letting it go. So a result can never link to an existing file that a purge has just counted as unreferenced and is about to delete.
 
 ## Deleting a user
 
@@ -20,7 +21,7 @@ Deleting a user removes everything of theirs permanently: assets, originals in `
 - Contents other users also have stay; only contents left without any asset are deleted, with the usual purge rule ([purge](#trash-and-purge)).
 - It runs in the background: the user is disabled at once (tokens deleted) and `api` purges in batches; the user's state is `deleting` until it ends (the states are `active | disabled | deleting`). Every action on a `deleting` user is refused (`409 user.deleting`); when the purge ends the user row is gone.
 - An upload in progress when the user is deleted fails the token and user re-check before its insert (`401`, committed file deleted, [ingest](ingest.md#upload-flow)). One that passed the re-check just before the deletion may still commit, so the purge repeats until the library is empty and that asset is purged too (and included in the backup, if one is being written).
-- **Optional backup** (on by default in the web): before purging, `api` writes `/data/exports/<user id>-<date>/` with the contents below (`user.json` carries the name). The path is known in advance, so the delete request returns it at once; the backup is written in the background, and the purge starts only after it is complete. `user.json` is written last, through a temp file and a rename, so its presence marks a complete backup.
+- **Optional backup** (on by default in the web): before purging, `api` writes `/data/exports/<user id>-<date>/` with the contents below (`user.json` carries the name). The path is stored on the user's row when the deletion is requested, so the delete request returns it at once and a restart resumes into the same folder, even past midnight; the backup is written in the background, and the purge starts only after it is complete. `user.json` is written last, through a temp file and a rename, so its presence marks a complete backup.
   - `library/`: the user's originals as hard links, instant and with no extra space, since it sits in the same mount as `library/`. The space is freed only when the backup is deleted.
   - `user.json`, a versioned format: the user (name; never credentials: no password hash, sessions or API keys), every asset (file name, path inside the backup, content hash, capture date (effective and from the file), favorite, archived, `trashed_at`, description (1.0) and image edits (planned)) and their albums with name and assets. For albums shared with others (1.0) it also lists the recipients' names, for information only. Public links are not included.
   - Derived files are left out (they are regenerated).
@@ -35,7 +36,7 @@ What "permanently" covers is defined [below](#what-permanently-means).
 For user deletion and "delete forever" in the trash: nothing deleted is ever reachable through Kura again. What remains, and until when:
 - Earlier versions of DB pages in the WAL: until the next daily checkpoint; the DB file itself is overwritten with zeros as rows are deleted ([maintenance](maintenance.md)).
 - Migration snapshots (`db/backups/`, the last three): until they rotate out, or whoever runs the server deletes them from that folder.
-- The daily DB copy (`db/backups/kura-latest.sqlite`, [maintenance](maintenance.md#daily-db-copy)): until the next daily pass replaces it, at most a day later. Copies of `/data` in the owner's backups are out of Kura's scope.
+- The daily DB copy (`db/backups/kura-latest.sqlite`, [maintenance](maintenance.md#daily-db-copy)): until the next daily pass that writes it (at most a day later, unless low disk space skips the copy). Copies of `/data` in the owner's backups are out of Kura's scope.
 - The `edge` cache (planned): its copy is never served again (`api` answers `404`, and `edge` serves nothing without `api`'s approval); it stays on the VPS disk until LRU eviction removes it.
 - A backup the owner chose to write in `exports/`: kept by design.
 - Blocks on the physical disk: like any deleted file, until overwritten or trimmed. Out of Kura's scope.
