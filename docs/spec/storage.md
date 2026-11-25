@@ -39,9 +39,9 @@ impl Store {
 - Read-only rules: `ro` mounts (per-service credentials once S3 exists).
 
 **`Store`** is about a hundred lines over `tokio::fs`, with no storage crate:
-- `commit`: `hard_link(staging, key)` then `remove_file(staging)`. The link fails with `EEXIST` if the key is taken, so a commit can never overwrite. Measured at **~0.3 ms, same inode, zero copy** (512 MiB file, NVMe). Parent folders are created first; on any error the staging file is deleted.
+- `commit`: `hard_link(staging, key)` then `remove_file(staging)`. The link fails with `EEXIST` if the key is taken, so a commit can never overwrite. Measured at **~0.3 ms, same inode, zero copy** (512 MiB file, NVMe). Parent folders are created first; on any error the staging file is deleted. After the link, `api` fsyncs the key's folder, and the parent of every folder it created, before inserting the row, so a power cut can never keep the row and lose the file's name.
 - `staging/` lives **inside the store root** and must be on the same filesystem as `library/` (hard links do not cross filesystems).
-- `put_derived`: writes the bytes to `staging/<uuid>`, fsyncs it, computes its BLAKE3, hard-links it to `derived/<kind>/<h[0..2]>/<h>.<ext>` (`EEXIST` = success) and removes the temp file. Only `api` writes `derived/`, so the files it serves are always regular files it wrote itself, never something a worker placed there.
+- `put_derived`: writes the bytes to `staging/<uuid>`, fsyncs it, computes its BLAKE3, hard-links it to `derived/<kind>/<h[0..2]>/<h>.<ext>` (`EEXIST` = success), fsyncs that folder when the link is new, and removes the temp file. Only `api` writes `derived/`, so the files it serves are always regular files it wrote itself, never something a worker placed there.
 - **Mounts.** `link()` fails with `EXDEV` across two mount points even when both are the same filesystem, so every link stays inside one mount:
   - `api` mounts the whole `/data` read-write: `staging/` → `library/` and `staging/` → `derived/` links stay inside it.
   - `codec` mounts only `/data/library`, read-only. It writes nothing to the disk.
@@ -73,7 +73,7 @@ impl Store {
 ├── exports/<user id>-<date>/                             # backups of deleted users: library/ hard links + user.json (deletion.md)
 └── db/
     ├── kura.sqlite
-    └── backups/                                          # migration snapshots, the last three (data-model.md)
+    └── backups/                                          # migration snapshots, the last three (data-model.md), and kura-latest.sqlite (maintenance.md)
 ```
 
 - The layout is fixed, not configurable (a template is planned).

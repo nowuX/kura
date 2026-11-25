@@ -5,7 +5,7 @@
 | Phase | Meaning |
 |---|---|
 | **0.1 to 0.6** | Alpha: one release per phase, each a complete flow that ends in its exit end-to-end tests. 0.6 is the **MVP**, the first usable release: one person or a family can upload, browse and organize their photos and videos. Unmarked behavior in the fragments is MVP scope |
-| **0.7 to 0.12** | Beta: the same rule, up to the first complete release. Committed scope |
+| **0.7 to 0.13** | Beta: the same rule, up to the first complete release. Committed scope |
 | **1.0** | The first complete release: no new features, only closing what the beta left open. The fragments mark everything from 0.7 to 1.0 "(1.0)" |
 | **In the roadmap** | Will be built after 1.0, in the order of its groups, since each one builds on the ones before. The architecture must not block it. The fragments mark it "(planned)" |
 | **Not on the roadmap** | Ideas that could be reconsidered, but nothing is built for them. The architecture does not account for them |
@@ -42,6 +42,7 @@ Every phase keeps the end-to-end tests of the earlier ones green: a phase is don
 - Multi-select, with Shift to select a range, and bulk actions
 - Basic keyboard shortcuts (arrows, Esc, select, delete)
 - Deleted data leaves the DB without pausing anything: `secure_delete`, incremental auto-vacuum and a daily checkpoint ([maintenance](maintenance.md))
+- Daily consistent DB copy (`db/backups/kura-latest.sqlite`), so a backup of `/data` taken while `api` runs holds a usable DB ([maintenance](maintenance.md#daily-db-copy))
 - Exit tests: favorite → archive → trash → restore → empty the trash; a Shift range across months; browsing, selecting and trashing with the keyboard only
 
 **0.4 Albums**
@@ -61,38 +62,43 @@ Every phase keeps the end-to-end tests of the earlier ones green: a phase is don
 - CLI ingest: `kura-cli` login, logout, upload (`--watch`, `--album`) and status ([CLI](cli.md))
 - Deployment profile C: one machine over plain HTTP, on a LAN and over Tailscale, with its limits ([deployment](deployment.md))
 - API docs page at `/api/docs`, generated from the OpenAPI spec served at `/api/v1/openapi.json`, both behind login. The docs viewer is bundled in the `api` image (the CSP allows no external origins)
-- Exit tests: `kura-cli upload` of a folder → the web shows it; running it again uploads nothing; `--watch` picks up a new file; a Profile C instance works over plain HTTP on the LAN
+- Images for amd64 and arm64, built on native arm64 runners in CI ([deployment](deployment.md))
+- Exit tests: `kura-cli upload` of a folder → the web shows it; running it again uploads nothing; `--watch` picks up a new file; a Profile C instance works over plain HTTP on the LAN; the end-to-end tests pass on the arm64 images too
 
 ## Beta: up to 1.0
 
-**0.7 Benchmark against Immich**
+**0.7 HEIC/HEIF and AVIF**
+- HEIC/HEIF photos (iPhones save HEIC by default) and AVIF: detected by their `ftyp` brand, the pixel cap from the primary item's `ispe` (grid images included), display size from `ispe` with `irot` and `imir`, the capture date from the Exif item, decoded by libvips `heifload` (libheif, with libde265 for HEVC), and the metadata reader's fuzzing extended to them ([ingest](ingest.md#formats))
+- Exit tests: upload an iPhone HEIC and an AVIF → their thumbnails and EXIF dates; a HEIC whose grid exceeds the pixel cap is rejected
+
+**0.8 Benchmark against Immich**
 - A script in `bench/` fills a folder with test photos, spins up isolated Kura and Immich environments, and measures the time until 1, 10, 100 and 1000 images are uploaded and processed on each.
 
-**0.8 Viewer and metadata**
+**0.9 Viewer and metadata**
 - Info panel in the viewer: date, file name, dimensions, file size, camera, lens and exposure ([frontend-grid](frontend-grid.md))
 - Editing the capture date and time (one asset or in bulk: set or shift) and a description, stored in the DB ([data model](data-model.md#dates-and-time-zones), [description](data-model.md#contents-and-assets))
-- Full set of keyboard shortcuts: favorite, archive, add to album, download, edit date, restore, info panel, video play, range selection and a `?` help dialog, each doing what its button does; can be turned off (`/` joins with search in 0.9) ([frontend-grid](frontend-grid.md))
+- Full set of keyboard shortcuts: favorite, archive, add to album, download, edit date, restore, info panel, video play, range selection and a `?` help dialog, each doing what its button does; can be turned off (`/` joins with search in 0.10) ([frontend-grid](frontend-grid.md))
 - Timeline density zoom: pinch, Ctrl + wheel or a slider changes how many photos fit per row ([frontend-grid](frontend-grid.md))
 - Album list sorting: last changed, name or item count, ascending or descending ([frontend-screens](frontend-screens.md))
 - Exit tests: shift the date of a selection and see it move in the timeline; "Use the file's date" restores it; a description survives a reload; every key in the `?` dialog does what its button does
 
-**0.9 Search and ZIP downloads**
+**0.10 Search and ZIP downloads**
 - Search filters: text in the file name and description, photo/video, capture date, favorite, archived, in an album; advanced: camera, file size, format, orientation, video duration, upload date ([API](api.md#search)); `/` focuses search
 - Download a selection or an album as a ZIP built while it streams (never held in memory) ([API](api.md#assets)). Entry names use the same portable sanitization as library keys (no `..`, separators or control characters), deduplicated with `_<n>` ignoring case, plus the detected-format extension rule of single downloads ([API](api.md#assets)), so the owner of a shared album cannot plant `../../.bashrc` or an executable extension in a member's ZIP
 - Exit tests: each filter narrows the results; a ZIP of an album holds every asset with safe, unique names
 
-**0.10 Account security**
+**0.11 Account security**
 - In-app notifications: a bell with events in a table (new sign-in, security changes) and the sign-in lock with "Was this you?" ([notifications](notifications.md))
 - Forced password change on the first login after the owner creates the user or resets their password, so the owner never keeps knowing anyone's password ([accounts](accounts.md#passwords-and-user-names))
 - API key scopes: `full` or `upload` (MVP keys stay `full`) ([accounts](accounts.md#tokens-and-sessions))
 - OIDC sign-in as an extra method next to the password: providers in `kura.toml`, identities bound to `issuer + sub` and linked by each user from their account, never creating users ([oidc](oidc.md))
 - Exit tests: a new session leaves a notice; a reset password must be changed on the next sign-in; an `upload` key cannot read the library; linking an OIDC identity and signing in with it
 
-**0.11 Sharing**
+**0.12 Sharing**
 - Shared albums, with their `album_shared` notification, and public links (thumbnails and previews only; originals only when the link allows it) ([sharing](sharing.md))
 - Exit tests: share an album with B → B gets the notice and sees it read-only; unsharing removes both; a public link works signed out and stops working once deleted
 
-**0.12 Instance operations**
+**0.13 Instance operations**
 - Per-user quotas, set by the owner; nothing is deleted when one is exceeded, new uploads are refused ([ingest](ingest.md#upload-gates))
 - Usage statistics: each user's storage use in their account, and per user (used, quota, photos, videos) with totals in the admin Users tab
 - Periodic integrity check, read-only, every 30 days and on demand by the owner (BLAKE3 re-hash, originals without a DB row or rows without their original, missing derived files; reports and deletes nothing, `exports/` is never touched) ([maintenance](maintenance.md#integrity-check-10))
@@ -110,9 +116,8 @@ Every phase keeps the end-to-end tests of the earlier ones green: a phase is don
 After 1.0, built group by group in this order.
 
 **1. Base**
-- Formats: HEIC/HEIF and AVIF
 - Resumable chunked uploads: Kura's own offset-based protocol, sessions in memory, the MVP ingest split so finalize is shared ([ingest](ingest.md#resumable-uploads-planned))
-- Automatic DB backup, and restore from the admin panel
+- Restoring the daily DB copy from the admin panel ([maintenance](maintenance.md#daily-db-copy))
 - Pausing and resuming jobs from the jobs panel
 - Full account export: each user downloads their own library ("Export my library" in the account page) as one ZIP streamed like a [ZIP download](api.md#assets), never written on the server, so there is nothing to expire or clean up and an interrupted export starts over. Only the user's own assets, not trashed ones nor those seen through shared albums.
   - Folders follow the library layout without the user id (`<YYYY>/<YYYY-MM-DD>/<name>.<ext>`), so the export looks like the server's `library/`.
@@ -133,7 +138,7 @@ After 1.0, built group by group in this order.
 - H.264 video version (hardware transcoding), on-the-fly HLS. Brings separate video slots in `codec`, since transcoding time grows with video length
 - MKV videos (rejected as unsupported until then)
 - Animated video thumbnails
-- Several `codec` instances, on the same or other machines, claiming from the same `api` (a remote one reaches the worker API over Tailscale)
+- Several `codec` instances, on the same or other machines, claiming from the same `api` (a remote one reaches the worker API over Tailscale, so the worker API also listens on TCP then)
 
 **4. Clients**
 - Installable PWA (needs HTTPS: not in Profile C)
@@ -158,7 +163,6 @@ After 1.0, built group by group in this order.
 - Postgres + pgvector adapter: the repository module becomes a trait or enum with a second implementation, with its own SQL and migrations
 - Storage extensions: extra read-only folders for the `local` backend
 - Configurable path template for `library/` (only affects new files). Until then the layout in [storage](storage.md#layout) is fixed
-- Multi-arch Docker images (amd64/arm64)
 - Observability beyond logs: OpenTelemetry traces and Prometheus metrics, sent only to endpoints configured in `kura.toml` (this is not telemetry, see the [principles](../spec.md#principles))
 - **Media cache on the frontend node (`edge`)**: an optional cache for thumbnails and previews on the VPS, chosen at deployment time. Design in [edge](edge.md).
 

@@ -35,6 +35,7 @@ What "permanently" covers is defined [below](#what-permanently-means).
 For user deletion and "delete forever" in the trash: nothing deleted is ever reachable through Kura again. What remains, and until when:
 - Earlier versions of DB pages in the WAL: until the next daily checkpoint; the DB file itself is overwritten with zeros as rows are deleted ([maintenance](maintenance.md)).
 - Migration snapshots (`db/backups/`, the last three): until they rotate out, or whoever runs the server deletes them from that folder.
+- The daily DB copy (`db/backups/kura-latest.sqlite`, [maintenance](maintenance.md#daily-db-copy)): until the next daily pass replaces it, at most a day later. Copies of `/data` in the owner's backups are out of Kura's scope.
 - The `edge` cache (planned): its copy is never served again (`api` answers `404`, and `edge` serves nothing without `api`'s approval); it stays on the VPS disk until LRU eviction removes it.
 - A backup the owner chose to write in `exports/`: kept by design.
 - Blocks on the physical disk: like any deleted file, until overwritten or trimmed. Out of Kura's scope.

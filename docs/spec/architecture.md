@@ -38,7 +38,7 @@ flowchart LR
 
 | Service | `library/` | `derived/` | DB | Worker API |
 |---|---|---|---|---|
-| `api` | **rw** (ingest and purge) | rw (writes the files workers send, serves, purges) | ✅ only one | serves it (internal port) |
+| `api` | **rw** (ingest and purge) | rw (writes the files workers send, serves, purges) | ✅ only one | serves it (Unix socket) |
 | `codec` | ro | — (sends derived files in its results) | ❌ | client |
 | `ai` (planned) | — | ro (reads previews) | ❌ | client |
 
@@ -68,7 +68,7 @@ Every `kura.toml` key and the `[limits]` are in [configuration](configuration.md
 
 | Path | Kind | Responsibility |
 |---|---|---|
-| `backend/common` | lib | Domain types, public API request and response types (so `api` and `cli` compile against the same structs), signature-based format detection, metadata reader (EXIF and MP4/MOV atoms: capture date, display geometry and decoder dimensions at ingest in `api`, full metadata in `codec`), job and result types, worker API client, `Store` facade (local backend on `tokio::fs`), library key builder, config, errors, logging setup. No DB dependencies |
+| `backend/common` | lib | Domain types, public API request and response types (so `api` and `cli` compile against the same structs), signature-based format detection, metadata reader (EXIF, MP4/MOV atoms and, from 1.0, HEIF/AVIF boxes: capture date, display geometry and decoder dimensions at ingest in `api`, full metadata in `codec`), job and result types, worker API client, `Store` facade (local backend on `tokio::fs`), library key builder, config, errors, logging setup. No DB dependencies |
 | `backend/api` | bin | REST + OpenAPI, auth, ingest, repository module (all SQL), access control, job queue and worker API, orchestration, media serving, SSE, purge |
 | `backend/codec` | bin | Metadata (`common` reader + ffprobe), thumbnails and previews (from a frame for videos), ThumbHash. No transcoding |
 | `backend/ai` | bin | Planned: CLIP embeddings for semantic search and near-duplicates. Not in the skeleton: the crate is created when ML work starts. Until then nothing in the build, Compose or queue refers to it |

@@ -11,7 +11,7 @@ License: **AGPL-3.0** (see [LICENSE](../LICENSE)).
 ## Principles
 
 - **Separate services**: `codec` and `ai` are workers that pull jobs from `api` over an internal HTTP API. `ai` (machine learning) is planned; until then the pipeline is `api` + `codec`.
-- **Single writer**: only the `api` binary writes the database: the service, plus its recovery subcommand ([accounts](spec/accounts.md#owner-and-setup)). Workers are stateless.
+- **Single writer**: only the `api` binary writes the database: the service, plus its recovery subcommand ([accounts](spec/accounts.md#owner-and-setup)). Inside `api`, every write goes through one connection ([data model](spec/data-model.md#connections)). Workers are stateless.
 - **No message broker**: the job queue is a table in the DB. Pipeline state has one source of truth, there is nothing to reconcile, and there is no Redis (see [pipeline](spec/pipeline.md)).
 - **Versioned contracts**: the public API lives under `/api/v1` and the worker API under `/internal/v1`.
 - **Immutable originals**: written on upload, deleted on purge, read-only the rest of the time.
@@ -36,7 +36,7 @@ License: **AGPL-3.0** (see [LICENSE](../LICENSE)).
 | [architecture](spec/architecture.md) | Services, who can read or write what, instance counts and concurrency, repository layout |
 | [configuration](spec/configuration.md) | Every `kura.toml` key, the `[limits]` (per-user caps, session lifetime, job deadline) with defaults and ranges, and what is fixed on purpose |
 | [pipeline](spec/pipeline.md) | The job queue in the DB: enqueue, claim, leases, retries, priority, worker API, why not Redis |
-| [deployment](spec/deployment.md) | Profiles A (one machine), B (VPS + homelab over Tailscale, 1.0) and C (one machine over plain HTTP, LAN and Tailscale), proxy examples, SPA serving, container images |
+| [deployment](spec/deployment.md) | Profiles A (one machine), B (VPS + homelab over Tailscale, 1.0) and C (one machine over plain HTTP, LAN and Tailscale), proxy examples, SPA serving, backups, container images |
 | [media](spec/media.md) | Serving originals, thumbnails and previews: URLs that never go stale, caching, content-hash `ETag`s, the order of checks, media headers, download names |
 | [security](spec/security.md) | MVP security baseline: authentication by default and the public routes, cookies, CSRF, failed sign-ins, headers, password-hashing limits, pinned decoders, panic handling, log redaction, pinned build inputs, published ports, accepted risks; Profile B's Tailscale ACL (1.0) |
 | [backend](spec/backend.md) | Backend technology choices (axum, sqlx, libvips, ffmpeg…) |
@@ -48,13 +48,13 @@ License: **AGPL-3.0** (see [LICENSE](../LICENSE)).
 | [storage](spec/storage.md) | `Store` facade over the local disk, container mounts, S3 notes, `/data` layout, filename rules |
 | [ingest](spec/ingest.md) | Upload request and flow, duplicates, processing placeholders, supported formats, upload gates and free-space reserve, metadata reader rules, resumable uploads (planned) |
 | [sharing](spec/sharing.md) | Access rule, shared albums, public links (1.0) |
-| [data-model](spec/data-model.md) | Contents vs assets, dates and time zones, libraries and ownership, search columns, storage use (1.0), archive and trash, albums, DB on local disk, migrations |
+| [data-model](spec/data-model.md) | Contents vs assets, dates and time zones, libraries and ownership, search columns, storage use (1.0), archive and trash, albums, DB on local disk, connections, migrations |
 | [accounts](spec/accounts.md) | Tokens and sessions, passwords and user names, failed sign-ins, roles, re-authentication, owner and first-run setup |
 | [oidc](spec/oidc.md) | OIDC sign-in (1.0): identities bound to issuer + sub, providers in `kura.toml`, provider call bounds, the flow cookie, signing in, linking and unlinking |
 | [events](spec/events.md) | SSE: the stream, per-event access checks, closing on revocation, limits, the event list, and how the web handles the connection |
 | [notifications](spec/notifications.md) | In-app notifications (1.0): the bell, its API and SSE event, the sign-in lock alert, the events and states |
 | [deletion](spec/deletion.md) | Trash, purge and derived-file deletion, deleting a user, the optional backup, what "permanently" means |
-| [maintenance](spec/maintenance.md) | How deleted data leaves the DB without a pause (`secure_delete`, incremental auto-vacuum, the daily checkpoint) and the integrity check (1.0) |
+| [maintenance](spec/maintenance.md) | How deleted data leaves the DB without a pause (`secure_delete`, incremental auto-vacuum, the daily checkpoint), the daily DB copy and the integrity check (1.0) |
 | [derived-images](spec/derived-images.md) | Thumbnail and preview sizes, formats and how they are generated |
 | [cli](spec/cli.md) | `kura-cli` commands, upload and watch rules, credentials, distribution, output escaping |
 | [roadmap](spec/roadmap.md) | Phases (alpha 0.1 to 0.6 with the MVP, beta 0.7 to 1.0, in the roadmap, not on the roadmap), each phase's exit tests and every feature's phase |

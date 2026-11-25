@@ -88,5 +88,10 @@ stateDiagram-v2
 - The DB must live on a local filesystem, never on a network share (NFS, SMB/CIFS, sshfs…): SQLite's locking and WAL are not reliable over a network filesystem and can corrupt the database.
 - `api` enforces it: on start it checks the filesystem type of the DB folder (`statfs`) and refuses to start on a network filesystem, naming the path and the detected type.
 
+## Connections
+- **One writer connection**: inside `api`, every write goes through a single connection (a pool of one) and every write transaction starts with `BEGIN IMMEDIATE`; reads use a separate read-only pool. Writes then queue in `api` instead of failing: with several writing connections, a transaction that reads and then writes gets `SQLITE_BUSY` at once when another one holds the write lock, since SQLite does not wait there.
+- `busy_timeout` is set on every connection, for the one writer outside the service, the recovery subcommand ([accounts](accounts.md#owner-and-setup)).
+- WAL with `synchronous = NORMAL`: a power cut can undo the last commits, never corrupt the DB. An upload undone that way counts as interrupted, and a token revoked just before the cut can work again until it is revoked once more.
+
 ## Migrations
 - DB migrations run automatically on `api` startup, after taking a DB snapshot with `VACUUM INTO db/backups/kura-<schema version>.sqlite` (a consistent copy even with the DB in WAL mode). The last three snapshots are kept. Downgrades are not supported.

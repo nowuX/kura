@@ -29,7 +29,7 @@ Who can see an asset besides its owner: albums shared between users and public l
   - With it, the page offers single-file downloads (never a ZIP) and plays videos.
   - Without it, file names are not exposed and a video shows its preview frame with a note, since playing it means serving the original.
   - Expiry, password and a custom slug are [planned](roadmap.md).
-- **Token**: like [the other tokens](accounts.md#tokens-and-sessions), 256 random bits stored only as a hash, valid only for its album or asset and revocable at any time. So the URL (`<public_url>/s/<token>`) is shown once, when the link is created, with a copy button, like an API key; sharing again later means creating a new link. In [Profile C](deployment.md) the dialog notes that only people who can reach the instance (the LAN or the tailnet) can open it, and that it travels unencrypted on the LAN. A stolen DB yields no working link.
+- **Token**: 256 random bits, valid only for its album or asset and revocable at any time. Unlike [the other tokens](accounts.md#tokens-and-sessions) it is stored as is, so the owner can copy the URL (`<public_url>/s/<token>`) again at any time from the share dialog or the shared links page instead of creating a new link; a stolen DB therefore yields working links, an [accepted risk](security.md#accepted-risks). In [Profile C](deployment.md) the dialog notes that only people who can reach the instance (the LAN or the tailnet) can open it, and that it travels unencrypted on the LAN.
 - **Public page** (`/s/<token>`, viewer at `/s/<token>/photos/<assetId>`): its own shell with no sidebar, login, session check or SSE; it loads fresh data on each visit. It shows the album name (never the owner's), the timeline's grid grouped by capture day, the viewer without the info panel, and the "Source code" link ([licensing](licensing.md)). No private data: no favorite, archived or trashed flags, EXIF or location. Asset ids are UUIDv7, so the upload time can be read from them ([accepted risks](security.md#accepted-risks)).
 - **Lifecycle**: deleting the album deletes its links, and purging an asset deletes links to it. A trashed asset answers `404` until it is restored. Links of a user who is not `active` answer `404`. Deleting a user deletes their links, which are not part of the backup ([deletion](deletion.md)).
 - Invalid, revoked and out-of-scope requests all answer the same `404`, so a link never reveals what exists. The public API only reads: it stores no last-use time.
@@ -38,4 +38,4 @@ Who can see an asset besides its owner: albums shared between users and public l
 ## Data
 
 - `album_shares(album_id, user_id, created_at)`, primary key `(album_id, user_id)`.
-- `public_links(id, user_id, album_id, asset_id, secret_hash, allow_original, created_at)`, with exactly one of `album_id` and `asset_id` set.
+- `public_links(id, user_id, album_id, asset_id, token, allow_original, created_at)`, with exactly one of `album_id` and `asset_id` set.
