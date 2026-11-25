@@ -51,7 +51,7 @@ The password for `login` is read from the terminal without echo. Scripts use an 
 
 - Stored in `config.toml` (server URL and key) in the platform's config directory (`~/.config/kura-cli/` on Linux), with mode `0600` on Unix. One server per config.
 - The environment variables `KURA_URL` and `KURA_API_KEY` override the file, for CI. There is no official CLI container image. For a permanent `--watch`, a user unit (`systemctl --user`) reading the config file is preferred: an environment variable in a unit is visible to anyone who runs `systemctl show`.
-- TLS uses rustls with the system's root certificates. `http://` URLs are allowed (Tailscale, LAN) with a warning.
+- TLS uses rustls with the system's root certificates. `http://` URLs are allowed (Tailscale, LAN) with a warning. The HTTP client follows no redirects: no endpoint the CLI uses redirects, so a redirect (for example a proxy sending `http://` to `https://`) stops the command and names its target, to fix the configured URL, and the key is never sent anywhere else.
 
 ## Distribution
 
