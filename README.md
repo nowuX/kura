@@ -1,6 +1,4 @@
-<img src="assets/favicon.svg" width="64" height="64" alt="">
-
-# kura
+<h1><img src="assets/lockup.svg" height="72" alt="kura"></h1>
 
 High performance self-hosted photo and video management solution, written in Rust.
 

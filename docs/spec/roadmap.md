@@ -53,7 +53,7 @@ Every phase keeps the end-to-end tests of the earlier ones green: a phase is don
 **0.5 Multi-user and administration**
 - Basic multi-user: the owner creates users
 - Admin panel: users and jobs screens ([frontend-screens](frontend-screens.md)); disabling a user, and deleting one with a backup ([deletion](deletion.md))
-- Failed sign-in protection: short growing waits and locks per user name and IP, a per-IP limit and unlock by the owner ([accounts](accounts.md#failed-sign-ins)); argon2id `standard` and `low_memory` profiles
+- Failed sign-in protection: short growing waits and locks per user name and IP, a per-IP limit and unlock by the owner ([accounts](accounts.md#failed-sign-ins))
 - Re-authentication ([accounts](accounts.md#roles-and-re-authentication))
 - Account page (password, preferences, devices) and API keys ([accounts](accounts.md#tokens-and-sessions))
 - Exit tests: the owner creates B, B signs in and sees only their library; three wrong passwords → locked → the owner unlocks; deleting B with a backup shows its path; each re-authenticated action asks for the password; disabling a user does not
@@ -61,7 +61,7 @@ Every phase keeps the end-to-end tests of the earlier ones green: a phase is don
 **0.6 CLI and deployment: the MVP**
 - CLI ingest: `kura-cli` login, logout, upload (`--watch`, `--album`) and status ([CLI](cli.md))
 - Deployment profile C: one machine over plain HTTP, on a LAN and over Tailscale, with its limits ([deployment](deployment.md))
-- API docs page at `/api/docs`, generated from the OpenAPI spec served at `/api/v1/openapi.json`, both behind login. The docs viewer is bundled in the `api` image (the CSP allows no external origins)
+- The OpenAPI spec served at `/api/v1/openapi.json`, behind login, for scripts; no docs viewer is bundled ([API](api.md#conventions))
 - Images for amd64 and arm64, built on native arm64 runners in CI ([deployment](deployment.md))
 - Exit tests: `kura-cli upload` of a folder → the web shows it; running it again uploads nothing; `--watch` picks up a new file; a Profile C instance works over plain HTTP on the LAN; the end-to-end tests pass on the arm64 images too
 

@@ -6,7 +6,7 @@ The contracts shared by the web and `kura-cli`. Upload and existence check are i
 
 ## Conventions
 
-- **Versioning**: everything lives under `/api/v1`. Changes within `/api/v1` are additive only. The OpenAPI spec (utoipa) is served at `/api/v1/openapi.json` and is the source of the TypeScript client. The only routes outside `/api/v1` are the API docs page at `/api/docs`, which renders that spec, and `/health` ([architecture](architecture.md)). The spec and the docs page require authentication, like `GET /api/v1/server`, since the spec carries the exact version.
+- **Versioning**: everything lives under `/api/v1`. Changes within `/api/v1` are additive only. The OpenAPI spec (utoipa) is served at `/api/v1/openapi.json` and is the source of the TypeScript client. The only route outside `/api/v1` is `/health` ([architecture](architecture.md)). The spec requires authentication, like `GET /api/v1/server`, since it carries the exact version. Kura bundles no docs viewer: whoever writes scripts opens the spec in any OpenAPI viewer.
 - **Authentication**: one token, read from the session cookie or `Authorization: Bearer` ([accounts](accounts.md)). Every route needs it except the public list in [security](security.md). A session cookie that is no longer valid gets `401` with the cookie cleared and `Clear-Site-Data: "cache"` ([security](security.md#sessions-and-authentication)). Cookie-authenticated state-changing requests, the session login and setup pass the CSRF `Origin` check ([security](security.md)).
 - **Errors**: the HTTP status carries the class; the body says what went wrong:
   ```json

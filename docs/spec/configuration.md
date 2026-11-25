@@ -10,7 +10,7 @@ Each binary reads its own file once, at start; a change takes a restart. A malfo
 
 | Binary | Keys |
 |---|---|
-| `api` | `public_url`, `lan_url` ([Profile C](deployment.md) only: the address on the home network), `listen` (public HTTP address, IPv4), `trusted_proxies`, `data_dir`, `max_upload_size`, `min_free_space`, `max_image_pixels`, `password_hashing` (`standard` or `low_memory`, [accounts](accounts.md#passwords-and-user-names)), `trash_retention_days` (30 by default, 1–3650, applied at the next daily purge to everything already in the trash, [deletion](deletion.md#trash-and-purge)), the [`[limits]`](#limits), `[workers] socket` (path of the worker API's Unix socket, in a volume shared with the workers, [deployment](deployment.md)) and a `token_file` per worker kind, and from 1.0 `[[oidc]]` providers (`id`, `name`, `issuer`, `client_id`, `client_secret_file`, [oidc](oidc.md)) |
+| `api` | `public_url`, `lan_url` ([Profile C](deployment.md) only: the address on the home network), `listen` (public HTTP address, IPv4), `trusted_proxies`, `data_dir`, `max_upload_size`, `min_free_space`, `max_image_pixels`, `trash_retention_days` (30 by default, 1–3650, applied at the next daily purge to everything already in the trash, [deletion](deletion.md#trash-and-purge)), the [`[limits]`](#limits), `[workers] socket` (path of the worker API's Unix socket, in a volume shared with the workers, [deployment](deployment.md)) and a `token_file` per worker kind, and from 1.0 `[[oidc]]` providers (`id`, `name`, `issuer`, `client_id`, `client_secret_file`, [oidc](oidc.md)) |
 | `codec` | `api_socket` (the worker API's Unix socket), `token_file`, `data_dir`, `concurrency` (`max_image_pixels` comes from `api` with each job) |
 | `edge` (planned) | `[edge] api`, `dir`, `max_size` ([edge](edge.md)) |
 
@@ -47,7 +47,7 @@ job_deadline = "20m"
 
 These values are documented where they apply and are not configurable:
 
-- **Security limits**: [failed sign-ins](accounts.md#failed-sign-ins) and [re-authentication](accounts.md#roles-and-re-authentication) waits and locks, password rules and the argon2id profiles (chosen with `password_hashing`), token and setup code sizes, OIDC call bounds ([oidc](oidc.md)), the worker claim limits and worker token rules ([pipeline](pipeline.md)), and the minimum progress of uploads and ZIP downloads. A setting to relax one of them would reopen what it closes.
+- **Security limits**: [failed sign-ins](accounts.md#failed-sign-ins) and [re-authentication](accounts.md#roles-and-re-authentication) waits and locks, password rules and the argon2id parameters, token and setup code sizes, OIDC call bounds ([oidc](oidc.md)), the worker claim limits and worker token rules ([pipeline](pipeline.md)), and the minimum progress of uploads and ZIP downloads. A setting to relax one of them would reopen what it closes.
 - **API contract**: the request body limit, ids and hashes per request and the length limits ([API conventions](api.md#conventions)). The web and the CLI rely on them.
 - **Derived images**: format, quality and size of thumbnails and previews ([derived-images](derived-images.md)). A release that improves them applies to new uploads, and "Reprocess everything" rebuilds the rest.
 - **Internal behaviour**: the notification cap ([notifications](notifications.md)), the jobs panel list, migration snapshots, the daily DB copy, the SSE keepalive and the admin screens' polling. Nothing gains from tuning them.
