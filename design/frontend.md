@@ -1,6 +1,6 @@
 # Frontend
 
-> Part of the [Kura spec](../spec.md). Related: [frontend-grid](frontend-grid.md), [frontend-screens](frontend-screens.md), [api](api.md), [backend](backend.md), [deployment](deployment.md).
+> Part of the [Kura spec](README.md). Related: [frontend-grid](frontend-grid.md), [frontend-screens](frontend-screens.md), [api](api.md), [backend](backend.md), [deployment](deployment.md).
 
 The base every screen shares: technologies, navigation and routes, session, preferences, i18n. The photo grid, upload and viewer are in [frontend-grid](frontend-grid.md); the other screens in [frontend-screens](frontend-screens.md).
 

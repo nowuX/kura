@@ -1,6 +1,6 @@
 # Derived images
 
-> Part of the [Kura spec](../spec.md). Related: [pipeline](pipeline.md), [storage](storage.md), [edge](edge.md).
+> Part of the [Kura spec](README.md). Related: [pipeline](pipeline.md), [storage](storage.md), [edge](edge.md).
 
 | | Thumb | Preview |
 |---|---|---|

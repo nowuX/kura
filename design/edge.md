@@ -1,6 +1,6 @@
 # Media cache on the frontend node (`edge`, planned)
 
-> Part of the [Kura spec](../spec.md). Related: [deployment](deployment.md), [derived-images](derived-images.md), [roadmap](roadmap.md).
+> Part of the [Kura spec](README.md). Related: [deployment](deployment.md), [derived-images](derived-images.md), [roadmap](roadmap.md).
 
 Not a runtime toggle but a deployment choice:
 

@@ -1,6 +1,6 @@
 # Frontend: screens
 
-> Part of the [Kura spec](../spec.md). Related: [frontend](frontend.md), [frontend-grid](frontend-grid.md), [api](api.md).
+> Part of the [Kura spec](README.md). Related: [frontend](frontend.md), [frontend-grid](frontend-grid.md), [api](api.md).
 
 Login and first-run setup, albums, sharing and shared links, search, library and trash, account and the admin panel. The grid they reuse is in [frontend-grid](frontend-grid.md); technologies and navigation are in [frontend](frontend.md).
 

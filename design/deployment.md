@@ -1,6 +1,6 @@
 # Deployment profiles
 
-> Part of the [Kura spec](../spec.md). Related: [security](security.md), [architecture](architecture.md), [edge](edge.md).
+> Part of the [Kura spec](README.md). Related: [security](security.md), [architecture](architecture.md), [edge](edge.md).
 
 There is one deployment stack, `deploy/backend`: `api` and `codec`, with `api` publishing its HTTP port. Kura ships no reverse proxy. `deploy/frontend` only appears with `edge` (planned).
 

@@ -11,7 +11,7 @@ node_modules/
 /frontend/spa/blob-report/
 /frontend/spa/playwright/.cache/
 
-# Generated at build time, never hand-written (docs/spec/licensing.md).
+# Generated at build time, never hand-written (design/licensing.md).
 THIRD-PARTY-LICENSES
 
 # Local config, secrets and data. Examples are committed as kura.example.toml.

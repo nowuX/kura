@@ -1,6 +1,6 @@
 # Public API
 
-> Part of the [Kura spec](../spec.md). Related: [accounts](accounts.md), [sharing](sharing.md), [frontend](frontend.md), [frontend-grid](frontend-grid.md), [frontend-screens](frontend-screens.md), [cli](cli.md), [ingest](ingest.md), [security](security.md).
+> Part of the [Kura spec](README.md). Related: [accounts](accounts.md), [sharing](sharing.md), [frontend](frontend.md), [frontend-grid](frontend-grid.md), [frontend-screens](frontend-screens.md), [cli](cli.md), [ingest](ingest.md), [security](security.md).
 
 The contracts shared by the web and `kura-cli`. Upload and existence check are in [ingest](ingest.md); the worker API is in [pipeline](pipeline.md).
 

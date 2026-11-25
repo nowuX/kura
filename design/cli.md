@@ -1,6 +1,6 @@
 # CLI (`kura-cli`)
 
-> Part of the [Kura spec](../spec.md). Related: [accounts](accounts.md), [ingest](ingest.md), [security](security.md), [data-model](data-model.md).
+> Part of the [Kura spec](README.md). Related: [accounts](accounts.md), [ingest](ingest.md), [security](security.md), [data-model](data-model.md).
 
 The binary is named `kura-cli`, so it is never confused with the project as a whole. One-shot client: each command talks to the API and exits (except `upload --watch`).
 

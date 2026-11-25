@@ -1,6 +1,6 @@
 # Configuration
 
-> Part of the [Kura spec](../spec.md). Related: [architecture](architecture.md), [accounts](accounts.md), [deployment](deployment.md), [derived-images](derived-images.md), [deletion](deletion.md).
+> Part of the [Kura spec](README.md). Related: [architecture](architecture.md), [accounts](accounts.md), [deployment](deployment.md), [derived-images](derived-images.md), [deletion](deletion.md).
 
 Where every tunable value lives. Each one lives in exactly one place, `kura.toml`, read at start. Everything else is [fixed on purpose](#fixed-on-purpose). Per-user quotas (1.0) are not in it: they are data, which the owner sets per user from the admin panel ([data model](data-model.md#storage-use-10)).
 
@@ -34,7 +34,7 @@ Defaults not given here are set when implementing, from measurements.
 | `job_deadline` | set by measuring | 1m–6h | Maximum run time of a `codec` job, sent with each job ([pipeline](pipeline.md)) |
 
 - Lowering a limit deletes nothing: it only refuses what would go past it. Sessions over a lower `sessions_per_user` end, least recently used first, at the user's next sign-in; a shorter `session_lifetime_days` applies to every session from its next use.
-- The `job_deadline` default is the measured worst real case on the [reference hardware](../spec.md), with the release's derived image settings; slower hardware (a single-board computer) raises it.
+- The `job_deadline` default is the measured worst real case on the [reference hardware](README.md), with the release's derived image settings; slower hardware (a single-board computer) raises it.
 
 ```toml
 [limits]

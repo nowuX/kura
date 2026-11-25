@@ -1,6 +1,6 @@
 # Deletion
 
-> Part of the [Kura spec](../spec.md). Related: [accounts](accounts.md), [data-model](data-model.md), [ingest](ingest.md), [maintenance](maintenance.md), [storage](storage.md), [security](security.md).
+> Part of the [Kura spec](README.md). Related: [accounts](accounts.md), [data-model](data-model.md), [ingest](ingest.md), [maintenance](maintenance.md), [storage](storage.md), [security](security.md).
 
 Trash and purge of single assets, deleting a user, the optional backup, and what "permanently" means. How deleted rows leave the DB file is in [maintenance](maintenance.md).
 

@@ -1,6 +1,6 @@
 # Data model
 
-> Part of the [Kura spec](../spec.md). Related: [accounts](accounts.md), [sharing](sharing.md), [deletion](deletion.md), [storage](storage.md), [ingest](ingest.md), [security](security.md).
+> Part of the [Kura spec](README.md). Related: [accounts](accounts.md), [sharing](sharing.md), [deletion](deletion.md), [storage](storage.md), [ingest](ingest.md), [security](security.md).
 
 ## Contents and assets
 

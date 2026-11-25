@@ -1,6 +1,6 @@
 # Architecture
 
-> Part of the [Kura spec](../spec.md). Related: [pipeline](pipeline.md), [deployment](deployment.md), [security](security.md).
+> Part of the [Kura spec](README.md). Related: [pipeline](pipeline.md), [deployment](deployment.md), [security](security.md).
 
 ## Components
 

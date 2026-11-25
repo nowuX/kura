@@ -1,6 +1,6 @@
 # Media serving
 
-> Part of the [Kura spec](../spec.md). Related: [api](api.md#assets), [security](security.md#http-headers-and-media), [derived-images](derived-images.md), [storage](storage.md), [edge](edge.md).
+> Part of the [Kura spec](README.md). Related: [api](api.md#assets), [security](security.md#http-headers-and-media), [derived-images](derived-images.md), [storage](storage.md), [edge](edge.md).
 
 How `api` serves originals, thumbnails and previews: URLs, caching, `ETag`s, the order of checks, headers and download names. The routes are in the [API](api.md#assets); public links use the same rules after their own access check ([API](api.md#public-links)).
 

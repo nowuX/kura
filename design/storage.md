@@ -1,6 +1,6 @@
 # Storage layer and layout
 
-> Part of the [Kura spec](../spec.md). Related: [ingest](ingest.md), [data-model](data-model.md), [derived-images](derived-images.md).
+> Part of the [Kura spec](README.md). Related: [ingest](ingest.md), [data-model](data-model.md), [derived-images](derived-images.md).
 
 ## Storage layer
 

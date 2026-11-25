@@ -1,6 +1,6 @@
 # Roadmap
 
-> Part of the [Kura spec](../spec.md). Related: [edge](edge.md), [architecture](architecture.md).
+> Part of the [Kura spec](README.md). Related: [edge](edge.md), [architecture](architecture.md).
 
 | Phase | Meaning |
 |---|---|
@@ -163,7 +163,7 @@ After 1.0, built group by group in this order.
 - Postgres + pgvector adapter: the repository module becomes a trait or enum with a second implementation, with its own SQL and migrations
 - Storage extensions: extra read-only folders for the `local` backend
 - Configurable path template for `library/` (only affects new files). Until then the layout in [storage](storage.md#layout) is fixed
-- Observability beyond logs: OpenTelemetry traces and Prometheus metrics, sent only to endpoints configured in `kura.toml` (this is not telemetry, see the [principles](../spec.md#principles))
+- Observability beyond logs: OpenTelemetry traces and Prometheus metrics, sent only to endpoints configured in `kura.toml` (this is not telemetry, see the [principles](README.md#principles))
 - **Media cache on the frontend node (`edge`)**: an optional cache for thumbnails and previews on the VPS, chosen at deployment time. Design in [edge](edge.md).
 
 **7. Sharing and editing**

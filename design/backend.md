@@ -1,6 +1,6 @@
 # Backend technologies
 
-> Part of the [Kura spec](../spec.md). Related: [architecture](architecture.md), [storage](storage.md), [pipeline](pipeline.md).
+> Part of the [Kura spec](README.md). Related: [architecture](architecture.md), [storage](storage.md), [pipeline](pipeline.md).
 
 | Area | Technology | Notes |
 |---|---|---|

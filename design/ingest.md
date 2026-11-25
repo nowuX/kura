@@ -1,6 +1,6 @@
 # Ingest and formats
 
-> Part of the [Kura spec](../spec.md). Related: [storage](storage.md), [data-model](data-model.md), [pipeline](pipeline.md), [deletion](deletion.md).
+> Part of the [Kura spec](README.md). Related: [storage](storage.md), [data-model](data-model.md), [pipeline](pipeline.md), [deletion](deletion.md).
 
 Getting a file into a library: the upload request and its gates, the flow from staging to the stored asset, duplicates, the metadata reader, resumable uploads (planned) and the supported formats. Trash and purge are in [deletion](deletion.md#trash-and-purge).
 

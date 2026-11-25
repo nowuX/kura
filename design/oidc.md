@@ -1,6 +1,6 @@
 # OIDC (1.0)
 
-> Part of the [Kura spec](../spec.md). Related: [accounts](accounts.md), [security](security.md), [api](api.md#session-and-server), [configuration](configuration.md#kuratoml), [frontend-screens](frontend-screens.md).
+> Part of the [Kura spec](README.md). Related: [accounts](accounts.md), [security](security.md), [api](api.md#session-and-server), [configuration](configuration.md#kuratoml), [frontend-screens](frontend-screens.md).
 
 Signing in through an external identity provider, 1.0: identities, providers, the flow cookie, signing in, linking and unlinking. Passwords, sessions and re-authentication are in [accounts](accounts.md); the routes are in the [API](api.md#session-and-server).
 

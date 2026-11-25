@@ -1,6 +1,6 @@
 # Pipeline and job queue
 
-> Part of the [Kura spec](../spec.md). Related: [architecture](architecture.md), [data-model](data-model.md), [security](security.md).
+> Part of the [Kura spec](README.md). Related: [architecture](architecture.md), [data-model](data-model.md), [security](security.md).
 
 ```mermaid
 sequenceDiagram

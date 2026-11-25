@@ -1,6 +1,6 @@
 # Security baseline (MVP)
 
-> Part of the [Kura spec](../spec.md). Related: [accounts](accounts.md), [deployment](deployment.md), [data-model](data-model.md).
+> Part of the [Kura spec](README.md). Related: [accounts](accounts.md), [deployment](deployment.md), [data-model](data-model.md).
 
 Everything except the last two sections applies to every deployment profile; Profile C's exceptions are in the last one.
 

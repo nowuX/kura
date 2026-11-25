@@ -1,6 +1,6 @@
 # Frontend: grid, upload and viewer
 
-> Part of the [Kura spec](../spec.md). Related: [frontend](frontend.md), [frontend-screens](frontend-screens.md), [api](api.md).
+> Part of the [Kura spec](README.md). Related: [frontend](frontend.md), [frontend-screens](frontend-screens.md), [api](api.md).
 
 The photo grid every grid screen uses (timeline, favorites, recent, archive, trash, album, search (1.0)), uploads and the viewer. Technologies and navigation are in [frontend](frontend.md).
 

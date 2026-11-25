@@ -1,6 +1,6 @@
 # Notifications (1.0)
 
-> Part of the [Kura spec](../spec.md). Related: [accounts](accounts.md), [api](api.md), [frontend](frontend.md).
+> Part of the [Kura spec](README.md). Related: [accounts](accounts.md), [api](api.md), [frontend](frontend.md).
 
 In-app notifications, from 1.0: a bell in the top bar for things a user should know or act on. No email ([not on the roadmap](roadmap.md#not-on-the-roadmap)) and no push (it would come with the Android app).
 

@@ -1,6 +1,6 @@
 # Maintenance
 
-> Part of the [Kura spec](../spec.md). Related: [deletion](deletion.md), [data-model](data-model.md), [storage](storage.md), [api](api.md#admin), [notifications](notifications.md).
+> Part of the [Kura spec](README.md). Related: [deletion](deletion.md), [data-model](data-model.md), [storage](storage.md), [api](api.md#admin), [notifications](notifications.md).
 
 How deleted data leaves the DB file without pausing anything, the daily DB copy, and the integrity check (1.0). What deleted data leaves behind meanwhile is in [what "permanently" means](deletion.md#what-permanently-means).
 

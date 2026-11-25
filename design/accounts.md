@@ -1,6 +1,6 @@
 # Accounts and access
 
-> Part of the [Kura spec](../spec.md). Related: [data-model](data-model.md), [security](security.md), [api](api.md), [deletion](deletion.md).
+> Part of the [Kura spec](README.md). Related: [data-model](data-model.md), [security](security.md), [api](api.md), [deletion](deletion.md).
 
 Users, credentials and who may do what: tokens and sessions, passwords, failed sign-ins, roles, re-authentication, and the owner and first-run setup. Signing in with OIDC (1.0) is in [oidc](oidc.md). The media data model (contents, assets, albums, dates) is in [data-model](data-model.md).
 

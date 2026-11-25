@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Check the spec (docs/spec.md and docs/spec/*.md): links and error codes.
+"""Check the spec (design/README.md and design/*.md): links and error codes.
 
-Usage: python3 docs/check_links.py   (from any directory)
+Usage: python3 design/check_links.py   (from any directory)
 
 - Links: every relative link points to an existing file and heading anchor.
 - Error codes: every code written in the spec (`area.reason`, optionally with
-  its status, as in `409 album.name_taken`) is listed in docs/spec/errors.md
+  its status, as in `409 album.name_taken`) is listed in design/errors.md
   with the same status, and every code listed there is used somewhere else.
 
 Exits 1 and lists each problem when any is found.
@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 DOCS = Path(__file__).resolve().parent
-ERRORS = DOCS / "spec" / "errors.md"
+ERRORS = DOCS / "errors.md"
 LINK = re.compile(r"\]\(([^)\s]+)\)")
 HEADING = re.compile(r"^#+\s+(.*)$", re.M)
 CATALOG_ROW = re.compile(r"^\| `([a-z]+\.[a-z_]+)` \| (\d{3}) \|", re.M)
@@ -77,7 +77,7 @@ def check_codes(files: list[Path]) -> list[str]:
 
 
 def main() -> int:
-    files = [DOCS / "spec.md", *sorted((DOCS / "spec").glob("*.md"))]
+    files = [DOCS / "README.md", *sorted(p for p in DOCS.glob("*.md") if p.name != "README.md")]
     broken = check_links(files)
     codes = check_codes(files)
     for line in broken + codes:

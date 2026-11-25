@@ -1,8 +1,8 @@
 # Error codes
 
-> Part of the [Kura spec](../spec.md). Related: [api](api.md#conventions), [frontend](frontend.md).
+> Part of the [Kura spec](README.md). Related: [api](api.md#conventions), [frontend](frontend.md).
 
-Every error code the API returns, with its status. The format (`code`, `field`, `message`) and the rules for codes are in the [API conventions](api.md#conventions); the web translates each code from the message catalogs ([frontend](frontend.md)). The rule that answers each one lives in the fragment linked from its row; this table is the index. `docs/check_links.py` checks that every code written in the spec is listed here, with the same status, and that every code listed here is used.
+Every error code the API returns, with its status. The format (`code`, `field`, `message`) and the rules for codes are in the [API conventions](api.md#conventions); the web translates each code from the message catalogs ([frontend](frontend.md)). The rule that answers each one lives in the fragment linked from its row; this table is the index. `design/check_links.py` checks that every code written in the spec is listed here, with the same status, and that every code listed here is used.
 
 ## Codes
 

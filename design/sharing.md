@@ -1,6 +1,6 @@
 # Sharing
 
-> Part of the [Kura spec](../spec.md). Related: [data-model](data-model.md), [accounts](accounts.md), [api](api.md#sharing), [frontend-screens](frontend-screens.md), [security](security.md).
+> Part of the [Kura spec](README.md). Related: [data-model](data-model.md), [accounts](accounts.md), [api](api.md#sharing), [frontend-screens](frontend-screens.md), [security](security.md).
 
 Who can see an asset besides its owner: albums shared between users and public links for people without an account, both 1.0. Albums themselves are in the [data model](data-model.md#albums).
 

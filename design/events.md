@@ -1,6 +1,6 @@
 # Events (SSE)
 
-> Part of the [Kura spec](../spec.md). Related: [api](api.md), [frontend](frontend.md), [sharing](sharing.md), [notifications](notifications.md).
+> Part of the [Kura spec](README.md). Related: [api](api.md), [frontend](frontend.md), [sharing](sharing.md), [notifications](notifications.md).
 
 Server-sent events that tell open web clients what to refetch: the stream, who receives what, the events, and how the web handles the connection.
 
