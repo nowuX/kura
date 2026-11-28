@@ -2,3 +2,8 @@
 # Never bypass it with CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE.
 [registry]
 global-min-publish-age = "1 day"
+
+# sqlx checks queries against the committed `.sqlx/` data, so a build never
+# needs a database; `cargo sqlx prepare` overrides it to regenerate that data.
+[env]
+SQLX_OFFLINE = "true"

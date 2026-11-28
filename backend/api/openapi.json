@@ -22,7 +22,7 @@
             "description": "The instance is serving"
           },
           "503": {
-            "description": "The instance is stopping"
+            "description": "The instance is stopping or its database does not answer"
           }
         }
       }

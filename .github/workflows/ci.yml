@@ -46,6 +46,24 @@ jobs:
                END { printf "## Rust tests\n\n| Passed | Failed | Ignored |\n|---|---|---|\n| %d | %d | %d |\n", p, f, i }' \
             "${RUNNER_TEMP}/test.log" >> "${GITHUB_STEP_SUMMARY}"
 
+  sqlx:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - name: Install sqlx-cli (pinned)
+        run: cargo install --locked sqlx-cli@0.9.1 --no-default-features --features sqlite
+      - name: The committed offline query data (.sqlx) matches the code and migrations
+        env:
+          DATABASE_URL: sqlite://${{ runner.temp }}/kura.sqlite
+        run: |
+          cargo sqlx database create
+          cargo sqlx migrate run --source backend/api/migrations
+          cargo sqlx prepare --workspace --check -- --locked
+
   fuzz:
     runs-on: ubuntu-24.04
     env:

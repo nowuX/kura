@@ -12,7 +12,7 @@ use axum::{Router, extract::DefaultBodyLimit, routing::get};
 use http::{HeaderValue, header};
 use tower_http::set_header::SetResponseHeaderLayer;
 
-use crate::{error::not_found, health, middleware};
+use crate::{error::not_found, health, middleware, repository::Repository};
 
 /// Largest request body outside uploads (design/api.md, conventions).
 pub const BODY_LIMIT: usize = 256 * 1024;
@@ -25,16 +25,25 @@ pub struct AppState(Arc<Inner>);
 struct Inner {
     ready: AtomicBool,
     trusted_proxies: Vec<IpAddr>,
+    repository: Repository,
 }
 
 impl AppState {
-    /// A ready state trusting `X-Forwarded-For` only from `trusted_proxies`.
+    /// A ready state over `repository`, trusting `X-Forwarded-For` only from
+    /// `trusted_proxies`.
     #[must_use]
-    pub fn new(trusted_proxies: Vec<IpAddr>) -> Self {
+    pub fn new(repository: Repository, trusted_proxies: Vec<IpAddr>) -> Self {
         Self(Arc::new(Inner {
             ready: AtomicBool::new(true),
             trusted_proxies,
+            repository,
         }))
+    }
+
+    /// The database.
+    #[must_use]
+    pub fn repository(&self) -> &Repository {
+        &self.0.repository
     }
 
     /// Whether `/health` answers `200`.

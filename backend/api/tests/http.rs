@@ -7,6 +7,7 @@ use api::{
     client_ip::ClientIp,
     extract::{Json, Path, Query},
     middleware::CONTENT_SECURITY_POLICY,
+    repository::Repository,
     server,
 };
 use axum::{
@@ -19,6 +20,14 @@ use http::{Request, Response, StatusCode, header};
 use http_body_util::BodyExt;
 use serde::Deserialize;
 use tower::ServiceExt;
+
+/// A ready state over a fresh database in cargo's test scratch folder.
+async fn state(trusted_proxies: Vec<IpAddr>) -> AppState {
+    let data = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("http-{}", common::id::Id::generate()));
+    let repository = Repository::open(&data).await.expect("open the database");
+    AppState::new(repository, trusted_proxies)
+}
 
 async fn send(app: Router, request: Request<Body>) -> (Response<Body>, Vec<u8>) {
     let response = app.oneshot(request).await.expect("the router never fails");
@@ -83,7 +92,7 @@ fn test_app(state: AppState) -> Router {
 
 #[tokio::test]
 async fn health_answers_200_then_503_once_stopping() {
-    let state = AppState::new(vec![]);
+    let state = state(vec![]).await;
     let (response, body) = send(router(state.clone()), get_request("/health")).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert!(body.is_empty(), "no version or details");
@@ -93,9 +102,17 @@ async fn health_answers_200_then_503_once_stopping() {
 }
 
 #[tokio::test]
+async fn health_answers_503_when_the_database_does_not() {
+    let state = state(vec![]).await;
+    state.repository().close().await;
+    let (response, _) = send(router(state), get_request("/health")).await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
 async fn unknown_routes_are_a_bare_404_and_wrong_methods_a_bare_405() {
     let (response, body) = send(
-        router(AppState::new(vec![])),
+        router(state(vec![]).await),
         Request::post("/health")
             .body(Body::empty())
             .expect("request"),
@@ -104,7 +121,7 @@ async fn unknown_routes_are_a_bare_404_and_wrong_methods_a_bare_405() {
     assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(body, Vec::<u8>::new());
     for request in [get_request("/api/v1/nothing"), get_request("/")] {
-        let (response, body) = send(router(AppState::new(vec![])), request).await;
+        let (response, body) = send(router(state(vec![]).await), request).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert!(body.is_empty(), "a 404 says nothing more");
     }
@@ -112,7 +129,7 @@ async fn unknown_routes_are_a_bare_404_and_wrong_methods_a_bare_405() {
 
 #[tokio::test]
 async fn every_response_carries_the_security_headers() {
-    let app = test_app(AppState::new(vec![]));
+    let app = test_app(state(vec![]).await);
     for uri in ["/health", "/nothing", "/boom", "/query"] {
         let (response, _) = send(app.clone(), get_request(uri)).await;
         let headers = response.headers();
@@ -128,7 +145,7 @@ async fn every_response_carries_the_security_headers() {
 
 #[tokio::test]
 async fn a_response_keeps_its_own_content_security_policy() {
-    let (response, _) = send(test_app(AppState::new(vec![])), get_request("/sandboxed")).await;
+    let (response, _) = send(test_app(state(vec![]).await), get_request("/sandboxed")).await;
     assert_eq!(
         response.headers()[header::CONTENT_SECURITY_POLICY],
         "sandbox"
@@ -141,7 +158,7 @@ async fn a_response_keeps_its_own_content_security_policy() {
 
 #[tokio::test]
 async fn a_panic_answers_server_internal_with_a_request_id() {
-    let app = test_app(AppState::new(vec![]));
+    let app = test_app(state(vec![]).await);
     let (response, body) = send(app.clone(), get_request("/boom")).await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
@@ -169,7 +186,7 @@ fn post_json(uri: &str, content_type: Option<&str>, body: impl Into<Body>) -> Re
 
 #[tokio::test]
 async fn json_bodies_are_parsed() {
-    let app = test_app(AppState::new(vec![]));
+    let app = test_app(state(vec![]).await);
     let request = post_json(
         "/echo",
         Some("application/json; charset=utf-8"),
@@ -182,7 +199,7 @@ async fn json_bodies_are_parsed() {
 
 #[tokio::test]
 async fn malformed_bodies_are_request_invalid() {
-    let app = test_app(AppState::new(vec![]));
+    let app = test_app(state(vec![]).await);
     let cases = [
         (None, r#"{"name":"a","count":3}"#, None),
         (Some("text/plain"), r#"{"name":"a","count":3}"#, None),
@@ -215,7 +232,7 @@ async fn malformed_bodies_are_request_invalid() {
 
 #[tokio::test]
 async fn bodies_over_the_limit_are_too_large() {
-    let app = test_app(AppState::new(vec![]));
+    let app = test_app(state(vec![]).await);
     let big = format!(r#"{{"name":"{}","count":1}}"#, "x".repeat(BODY_LIMIT));
     let (response, bytes) = send(app, post_json("/echo", Some("application/json"), big)).await;
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
@@ -224,7 +241,7 @@ async fn bodies_over_the_limit_are_too_large() {
 
 #[tokio::test]
 async fn malformed_query_parameters_name_their_field() {
-    let app = test_app(AppState::new(vec![]));
+    let app = test_app(state(vec![]).await);
     let (response, bytes) = send(app.clone(), get_request("/query?mtime=soon")).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let entry = error_entry(&bytes);
@@ -242,7 +259,7 @@ async fn malformed_query_parameters_name_their_field() {
 
 #[tokio::test]
 async fn malformed_path_ids_are_a_bare_404() {
-    let app = test_app(AppState::new(vec![]));
+    let app = test_app(state(vec![]).await);
     let (response, body) = send(app.clone(), get_request("/items/not-a-number")).await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     assert_eq!(body, Vec::<u8>::new());
@@ -262,9 +279,9 @@ async fn the_client_address_comes_from_trusted_proxies_only() {
         request.extensions_mut().insert(ConnectInfo(proxy));
         send(app, request).await.1
     };
-    let trusting = test_app(AppState::new(vec![IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))]));
+    let trusting = test_app(state(vec![IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))]).await);
     assert_eq!(forwarded(trusting).await, b"198.51.100.7");
-    let not_trusting = test_app(AppState::new(vec![]));
+    let not_trusting = test_app(state(vec![]).await);
     assert_eq!(forwarded(not_trusting).await, b"10.0.0.1");
 }
 
@@ -277,7 +294,7 @@ async fn the_server_answers_the_healthcheck_and_stops_on_its_signal() {
         panic!("an IPv4 address");
     };
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let server = tokio::spawn(server::run(listener, AppState::new(vec![]), async move {
+    let server = tokio::spawn(server::run(listener, state(vec![]).await, async move {
         let _ = stopped.await;
     }));
 

@@ -6,6 +6,7 @@ use std::process::ExitCode;
 use api::{
     app::AppState,
     cli::{Args, Command, USAGE},
+    repository::Repository,
     server,
 };
 use common::{config::ApiConfig, logging};
@@ -52,10 +53,13 @@ fn serve(config: &ApiConfig) -> anyhow::Result<()> {
         .build()
         .context("starting the async runtime")?;
     runtime.block_on(async {
+        let repository = Repository::open(&config.data_dir).await?;
         let listener = tokio::net::TcpListener::bind(config.listen)
             .await
             .with_context(|| format!("listening on {}", config.listen))?;
-        let state = AppState::new(config.trusted_proxies.clone());
-        server::run(listener, state, server::stop_signal()).await
+        let state = AppState::new(repository.clone(), config.trusted_proxies.clone());
+        let result = server::run(listener, state, server::stop_signal()).await;
+        repository.close().await;
+        result
     })
 }

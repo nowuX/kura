@@ -30,6 +30,11 @@ Run from the repo root; CI (`.github/workflows/ci.yml`) runs the same ones.
   `cargo install --locked cargo-fuzz@0.13.2`)
 - OpenAPI document: `backend/api/openapi.json` is generated from the code and committed;
   a test fails when it is stale. Regenerate: `UPDATE_OPENAPI=1 cargo test -p api --test http`
+- SQL offline data: `.sqlx/` is committed and every build uses it (`SQLX_OFFLINE` in
+  `.cargo/config.toml`); CI checks it is current. After changing a query or a migration,
+  from the repo root (sqlx-cli 0.9.1:
+  `cargo install --locked sqlx-cli@0.9.1 --no-default-features --features sqlite`):
+  `mkdir -p target/sqlx-dev && rm -f target/sqlx-dev/dev.sqlite && export DATABASE_URL=sqlite://$PWD/target/sqlx-dev/dev.sqlite && cargo sqlx database create && cargo sqlx migrate run --source backend/api/migrations && cargo sqlx prepare --workspace`
 - SPA install: `pnpm -C frontend/spa install --frozen-lockfile`
 - SPA format and lint: `pnpm -C frontend/spa format` (CI: `pnpm -C frontend/spa lint`)
 - SPA test: `pnpm -C frontend/spa test` (the license check, then Vitest)

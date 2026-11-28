@@ -23,10 +23,12 @@ http-body-util = "=0.1.5"
 jiff = { version = "=1.0.3", default-features = false, features = ["std", "tzdb-bundle-always"] }
 kamadak-exif = "=0.6.2"
 num_cpus = "=1.17.0"
+rustix = { version = "=1.1.6", default-features = false, features = ["fs", "std"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
 serde_path_to_error = "=0.1.20"
 serde_urlencoded = "=0.7.1"
+sqlx = { version = "=0.9.1", default-features = false, features = ["macros", "migrate", "runtime-tokio", "sqlite-bundled"] }
 thiserror = "=2.0.21"
 tokio = { version = "=1.54.1", default-features = false, features = ["fs", "io-util", "sync"] }
 toml = "=1.2.3"
