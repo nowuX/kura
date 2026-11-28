@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM jobs\n             WHERE id = ?1 AND state = 'leased' AND lease_hash = ?2 AND lease_expires_at > ?3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "5e0a70ea36cf01e6571bff622cf9b33153ea496da2c624759500629918b1f478"
+}

@@ -21,6 +21,10 @@ use common::id::Id;
 
 use crate::local_disk::{self, LocalDiskError};
 
+mod queue;
+
+pub use queue::{Claim, ClaimedJob, Enqueued, NewJob, Swept};
+
 /// The schema migrations, embedded in the binary.
 static MIGRATIONS: Migrator = sqlx::migrate!("./migrations");
 

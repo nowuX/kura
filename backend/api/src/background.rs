@@ -1,0 +1,126 @@
+//! `api`'s background loop (design/pipeline.md): periodic passes over the
+//! database. Each pass runs in its own task, so a panic is logged and the next
+//! pass runs normally; no pass starts once the instance is stopping.
+
+use std::{future::Future, time::Duration};
+
+use tokio::{
+    sync::watch,
+    time::{self, MissedTickBehavior},
+};
+
+use crate::{accounts::auth::now_ms, repository::Repository};
+
+/// How often expired leases are swept, a fraction of the lease length so a
+/// crashed worker's jobs come back soon after their lease ends.
+const SWEEP_EVERY: Duration = Duration::from_secs(10);
+
+/// Runs the background passes until `stop` turns `true` or its sender is
+/// dropped. A pass in progress then finishes; no new one starts.
+pub async fn run(repository: Repository, stop: watch::Receiver<bool>) {
+    every(SWEEP_EVERY, stop, "lease sweep", move || {
+        sweep_leases(repository.clone())
+    })
+    .await;
+}
+
+/// Ends the expired leases and logs what it did.
+async fn sweep_leases(repository: Repository) {
+    match repository.sweep_expired_leases(now_ms()).await {
+        Ok(swept) if swept.failed > 0 => tracing::warn!(
+            retried = swept.retried,
+            failed = swept.failed,
+            "expired leases: jobs queued again or failed"
+        ),
+        Ok(swept) if swept.retried > 0 => {
+            tracing::info!(retried = swept.retried, "expired leases: jobs queued again");
+        }
+        Ok(_) => {}
+        Err(error) => tracing::error!(%error, "sweeping expired leases failed"),
+    }
+}
+
+/// Runs `pass` every `period`, the first right away, each in its own task,
+/// until `stop` turns `true` or its sender is dropped.
+async fn every<F, P>(period: Duration, mut stop: watch::Receiver<bool>, name: &'static str, pass: F)
+where
+    F: Fn() -> P,
+    P: Future<Output = ()> + Send + 'static,
+{
+    let mut ticks = time::interval(period);
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            biased;
+            _ = stop.wait_for(|stopping| *stopping) => return,
+            _ = ticks.tick() => {}
+        }
+        if let Err(error) = tokio::spawn(pass()).await {
+            tracing::error!(pass = name, %error, "background pass failed; the next one runs as usual");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    };
+
+    use super::*;
+
+    const PERIOD: Duration = Duration::from_millis(5);
+
+    #[tokio::test]
+    async fn a_panicking_pass_does_not_stop_the_loop() {
+        let (stopper, stop) = watch::channel(false);
+        let passes = Arc::new(AtomicU32::new(0));
+        let counted = Arc::clone(&passes);
+        let looping = tokio::spawn(every(PERIOD, stop, "test", move || {
+            let counted = Arc::clone(&counted);
+            async move {
+                assert!(
+                    counted.fetch_add(1, Ordering::SeqCst) != 0,
+                    "the first pass panics"
+                );
+            }
+        }));
+        while passes.load(Ordering::SeqCst) < 3 {
+            time::sleep(PERIOD).await;
+        }
+        stopper.send(true).expect("the loop listens");
+        looping.await.expect("the loop ends without panicking");
+    }
+
+    #[tokio::test]
+    async fn no_pass_starts_once_stopping() {
+        let (stopper, stop) = watch::channel(false);
+        stopper.send(true).expect("the loop listens");
+        let passes = Arc::new(AtomicU32::new(0));
+        let counted = Arc::clone(&passes);
+        every(PERIOD, stop, "test", move || {
+            let counted = Arc::clone(&counted);
+            async move {
+                counted.fetch_add(1, Ordering::SeqCst);
+            }
+        })
+        .await;
+        assert_eq!(
+            passes.load(Ordering::SeqCst),
+            0,
+            "even the first tick is skipped"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_loop_ends_when_its_stop_sender_goes() {
+        let (stopper, stop) = watch::channel(false);
+        let looping = tokio::spawn(every(PERIOD, stop, "test", || async {}));
+        drop(stopper);
+        time::timeout(Duration::from_secs(5), looping)
+            .await
+            .expect("the loop ends")
+            .expect("without panicking");
+    }
+}

@@ -13,6 +13,7 @@ use api::{
         setup_code::SetupCode,
     },
     app::{AppState, Settings},
+    background,
     cli::{Args, Command, USAGE},
     repository::Repository,
     server,
@@ -92,7 +93,18 @@ fn serve(config: &ApiConfig) -> anyhow::Result<()> {
             limits: config.limits.clone(),
         };
         let state = AppState::new(repository.clone(), settings, setup_code);
-        let result = server::run(listener, state, server::stop_signal()).await;
+        // The loop stops starting passes at the signal, not after the drain;
+        // if serving fails first, dropping the sender stops it too.
+        let (stopping, stop) = tokio::sync::watch::channel(false);
+        let passes = tokio::spawn(background::run(repository.clone(), stop));
+        let signal = async move {
+            server::stop_signal().await;
+            let _ = stopping.send(true);
+        };
+        let result = server::run(listener, state, signal).await;
+        if let Err(error) = passes.await {
+            tracing::error!(%error, "the background loop failed");
+        }
         repository.close().await;
         result
     })
