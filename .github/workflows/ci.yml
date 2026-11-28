@@ -57,12 +57,37 @@ jobs:
       - name: Install sqlx-cli (pinned)
         run: cargo install --locked sqlx-cli@0.9.1 --no-default-features --features sqlite
       - name: The committed offline query data (.sqlx) matches the code and migrations
+        id: check
         env:
           DATABASE_URL: sqlite://${{ runner.temp }}/kura.sqlite
         run: |
           cargo sqlx database create
           cargo sqlx migrate run --source backend/api/migrations
           cargo sqlx prepare --workspace --check -- --locked
+      - name: SQLx summary
+        if: always()
+        shell: bash
+        env:
+          OUTCOME: ${{ steps.check.outcome }}
+        run: |
+          migrations=$(find backend/api/migrations -name '*.sql' | wc -l)
+          queries=$(find .sqlx -name 'query-*.json' | wc -l)
+          {
+            echo "## SQLx offline data"
+            echo
+            echo "| Migrations | Queries | Result |"
+            echo "|---|---|---|"
+            case "${OUTCOME}" in
+              success) result="current" ;;
+              failure) result="**stale**" ;;
+              *) result="not checked" ;;
+            esac
+            echo "| ${migrations} | ${queries} | ${result} |"
+            if [ "${OUTCOME}" = failure ]; then
+              echo
+              echo "Regenerate \`.sqlx\` with the command in AGENTS.md (Commands, SQL offline data)."
+            fi
+          } >> "${GITHUB_STEP_SUMMARY}"
 
   fuzz:
     runs-on: ubuntu-24.04
