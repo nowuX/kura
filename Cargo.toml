@@ -12,6 +12,7 @@ publish = false
 # Shared dependencies, each pinned to an exact version (`=x.y.z`) published at
 # least one day before it is added. Members inherit them with `workspace = true`.
 [workspace.dependencies]
+jiff = { version = "=1.0.3", default-features = false, features = ["std", "tzdb-bundle-always"] }
 kamadak-exif = "=0.6.2"
 num_cpus = "=1.17.0"
 serde = { version = "=1.0.229", features = ["derive"] }

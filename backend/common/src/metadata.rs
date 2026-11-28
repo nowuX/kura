@@ -6,6 +6,7 @@
 //! does not need by seeking, counts the elements it reads, and reports anomalies
 //! as errors, never as panics.
 
+mod capture;
 mod exif;
 mod format;
 mod image;
@@ -14,5 +15,6 @@ mod png;
 mod source;
 mod webp;
 
+pub use capture::{CaptureDate, resolve_capture_date};
 pub use format::Format;
 pub use image::{Dimensions, ImageMetadata, Orientation, ReadError, read_image};

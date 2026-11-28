@@ -1,6 +1,6 @@
 use std::io::{self, Read, Seek};
 
-use super::{Format, exif, jpeg, png, source::Source, webp};
+use super::{CaptureDate, Format, exif, jpeg, png, source::Source, webp};
 
 /// Width and height in pixels, both at least 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -86,6 +86,11 @@ pub struct ImageMetadata {
     pub dimensions: Dimensions,
     /// From EXIF; [`Orientation::Normal`] when it is missing or unreadable.
     pub orientation: Orientation,
+    /// EXIF `DateTimeOriginal`, with its sub-seconds and offset; the first
+    /// source of [`resolve_capture_date`](super::resolve_capture_date).
+    pub exif_capture_date: Option<CaptureDate>,
+    /// The camera name from EXIF `Make` and `Model`, as written in the file.
+    pub camera: Option<String>,
 }
 
 impl ImageMetadata {
@@ -121,7 +126,7 @@ pub(super) struct Found {
     pub(super) exif: Option<Vec<u8>>,
 }
 
-/// Reads the format, decoder dimensions and orientation of an image from its
+/// Reads the format, decoder dimensions and EXIF fields of an image from its
 /// headers, seeking past everything else. Blocking: call it off the async
 /// workers. Anomalies in the metadata never fail the read; only missing
 /// dimensions or an unsupported format do.
@@ -147,11 +152,13 @@ pub fn read_image<R: Read + Seek>(file: R) -> Result<ImageMetadata, ReadError> {
         Format::Png => png::read(&mut source)?,
         Format::Webp => webp::read(&mut source)?,
     };
-    let orientation = found.exif.and_then(exif::orientation).unwrap_or_default();
+    let fields = found.exif.map_or_default(exif::read);
     Ok(ImageMetadata {
         format,
         dimensions: found.dimensions,
-        orientation,
+        orientation: fields.orientation.unwrap_or_default(),
+        exif_capture_date: fields.capture_date,
+        camera: fields.camera,
     })
 }
 
