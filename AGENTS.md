@@ -21,10 +21,11 @@ product: the code implements it, phase by phase (see `design/roadmap.md`).
 Run from the repo root; CI (`.github/workflows/ci.yml`) runs the same ones.
 - Rust format: `cargo fmt --all` (CI: `cargo fmt --all --check`)
 - Rust lint: `cargo clippy --workspace --all-targets --locked -- -D warnings`
-- Rust test: `cargo test --workspace --locked`
+- Rust test: `cargo deny check licenses advisories && cargo test --workspace --locked`
+  (cargo-deny 0.22.2: `cargo install --locked cargo-deny@0.22.2`; config in `deny.toml`)
 - SPA install: `pnpm -C frontend/spa install --frozen-lockfile`
 - SPA format and lint: `pnpm -C frontend/spa format` (CI: `pnpm -C frontend/spa lint`)
-- SPA test: `pnpm -C frontend/spa test`
+- SPA test: `pnpm -C frontend/spa test` (the license check, then Vitest)
 - SPA build: `pnpm -C frontend/spa build`
 
 ## Dependencies
@@ -35,6 +36,9 @@ Run from the repo root; CI (`.github/workflows/ci.yml`) runs the same ones.
 - pnpm: `frontend/spa/pnpm-workspace.yaml` sets `saveExact` and `minimumReleaseAge`.
   Never add `minimumReleaseAgeExclude`. `pnpm-lock.yaml` is committed.
 - GitHub Actions are pinned by commit SHA, with the tag in a comment.
+- Licenses: only those of `design/licensing.md`, enforced by `deny.toml` (Rust) and
+  `frontend/spa/scripts/licenses.ts` (pnpm, production dependencies). The two lists are
+  the same; change both, and only on purpose.
 
 ## Working on a phase
 - Each phase is split into sub-steps in `./tmp/phase-<version>-steps.md`, with the rules

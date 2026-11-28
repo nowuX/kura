@@ -1,0 +1,39 @@
+# cargo-deny: Rust dependency licenses and RustSec advisories
+# (design/licensing.md, design/security.md). Run: cargo deny check licenses advisories
+
+[graph]
+# Dev-dependencies never ship in an artifact.
+exclude-dev = true
+
+[advisories]
+# Defaults: a vulnerability, an unsound or an unmaintained crate fails the check.
+
+[licenses]
+# The allowlist of design/licensing.md, mirrored in frontend/spa/scripts/licenses.ts.
+# Adding a license here is a deliberate change.
+allow = [
+    # Permissive
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "CC0-1.0",
+    "Unicode-3.0",
+    "Unlicense",
+    # Weak copyleft
+    "LGPL-2.1-only",
+    "LGPL-2.1-or-later",
+    "LGPL-3.0-only",
+    "LGPL-3.0-or-later",
+    "MPL-2.0",
+    # GPL and AGPL, version 3 or "version 2 or later"
+    "GPL-2.0-or-later",
+    "GPL-3.0-only",
+    "GPL-3.0-or-later",
+    "AGPL-3.0-only",
+    "AGPL-3.0-or-later",
+]
+# The list is the policy, not an inventory of what the graph uses today.
+unused-allowed-license = "allow"
