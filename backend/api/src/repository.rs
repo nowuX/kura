@@ -97,6 +97,27 @@ impl Repository {
         Ok(Self { writer, reader })
     }
 
+    /// Opens an existing database for `api reset-owner-password`, which runs
+    /// while `api` serves: one connection, no migrations, nothing created.
+    ///
+    /// # Errors
+    ///
+    /// A missing database, or an SQLite error.
+    pub async fn open_for_recovery(data_dir: &Path) -> Result<Self, OpenError> {
+        let options = SqliteConnectOptions::new()
+            .filename(data_dir.join("db/kura.sqlite"))
+            .busy_timeout(BUSY_TIMEOUT)
+            .synchronous(SqliteSynchronous::Normal);
+        let writer = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await?;
+        Ok(Self {
+            reader: writer.clone(),
+            writer,
+        })
+    }
+
     /// Starts a write transaction on the one writer connection, taking the
     /// write lock at once (`BEGIN IMMEDIATE`). Only this module runs SQL.
     async fn begin_write(&self) -> Result<Transaction<'static, Sqlite>, sqlx::Error> {
@@ -246,6 +267,125 @@ impl Repository {
         transaction.commit().await
     }
 
+    /// Whether any user exists; setup is needed until one does.
+    ///
+    /// # Errors
+    ///
+    /// Any SQLite error.
+    pub async fn has_users(&self) -> Result<bool, sqlx::Error> {
+        sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM users) AS "exists!: bool""#)
+            .fetch_one(&self.reader)
+            .await
+    }
+
+    /// The user a sign-in names, by the folded name key, whatever its state.
+    ///
+    /// # Errors
+    ///
+    /// Any SQLite error.
+    pub async fn find_user_for_login(
+        &self,
+        name_key: &str,
+    ) -> Result<Option<LoginUser>, sqlx::Error> {
+        let row = sqlx::query!(
+            r#"SELECT id AS "id: Vec<u8>", password_hash, state = 'active' AS "active!: bool"
+               FROM users WHERE name_key = ?"#,
+            name_key,
+        )
+        .fetch_optional(&self.reader)
+        .await?;
+        row.map(|row| {
+            Ok(LoginUser {
+                id: id_from(&row.id)?,
+                password_hash: row.password_hash,
+                active: row.active,
+            })
+        })
+        .transpose()
+    }
+
+    /// Replaces a user's password hash (a rehash with the release's parameters).
+    ///
+    /// # Errors
+    ///
+    /// Any SQLite error.
+    pub async fn update_password_hash(
+        &self,
+        user_id: Id,
+        password_hash: &str,
+    ) -> Result<(), sqlx::Error> {
+        let id = user_id.as_bytes().as_slice();
+        let mut transaction = self.begin_write().await?;
+        sqlx::query!(
+            "UPDATE users SET password_hash = ? WHERE id = ?",
+            password_hash,
+            id
+        )
+        .execute(&mut *transaction)
+        .await?;
+        transaction.commit().await
+    }
+
+    /// Revokes one token (logout).
+    ///
+    /// # Errors
+    ///
+    /// Any SQLite error.
+    pub async fn delete_token(&self, token_id: Id) -> Result<(), sqlx::Error> {
+        let id = token_id.as_bytes().as_slice();
+        let mut transaction = self.begin_write().await?;
+        sqlx::query!("DELETE FROM tokens WHERE id = ?", id)
+            .execute(&mut *transaction)
+            .await?;
+        transaction.commit().await
+    }
+
+    /// The name and role of a user.
+    ///
+    /// # Errors
+    ///
+    /// Any SQLite error.
+    pub async fn profile(&self, user_id: Id) -> Result<Option<Profile>, sqlx::Error> {
+        let id = user_id.as_bytes().as_slice();
+        let row = sqlx::query!(
+            r#"SELECT name, is_owner AS "is_owner: bool" FROM users WHERE id = ?"#,
+            id,
+        )
+        .fetch_optional(&self.reader)
+        .await?;
+        Ok(row.map(|row| Profile {
+            name: row.name,
+            is_owner: row.is_owner,
+        }))
+    }
+
+    /// Sets the owner's password and revokes every session and API key of the
+    /// owner, in one transaction (`api reset-owner-password`).
+    ///
+    /// # Errors
+    ///
+    /// [`ResetOwnerError::NoOwner`] before setup, or an SQLite error.
+    pub async fn reset_owner_password(&self, password_hash: &str) -> Result<(), ResetOwnerError> {
+        let mut transaction = self.begin_write().await?;
+        let owner =
+            sqlx::query_scalar!(r#"SELECT id AS "id: Vec<u8>" FROM users WHERE is_owner = 1"#)
+                .fetch_optional(&mut *transaction)
+                .await?
+                .ok_or(ResetOwnerError::NoOwner)?;
+        sqlx::query!(
+            "UPDATE users SET password_hash = ? WHERE id = ?",
+            password_hash,
+            owner
+        )
+        .execute(&mut *transaction)
+        .await?;
+        sqlx::query!("DELETE FROM tokens WHERE user_id = ?", owner)
+            .execute(&mut *transaction)
+            .await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
     /// Closes every connection, so the WAL is checkpointed on a clean stop.
     pub async fn close(&self) {
         self.reader.close().await;
@@ -286,6 +426,31 @@ pub struct NewSession<'a> {
     pub expires_at: i64,
     /// Active sessions the user may keep (`sessions_per_user`).
     pub keep: u32,
+}
+
+/// What a sign-in needs from the user it names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoginUser {
+    pub id: Id,
+    pub password_hash: String,
+    /// Only active users may sign in; the others get the same answer.
+    pub active: bool,
+}
+
+/// A user's name and role, for `GET /api/v1/me`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Profile {
+    pub name: String,
+    pub is_owner: bool,
+}
+
+/// Why the owner's password was not reset.
+#[derive(Debug, thiserror::Error)]
+pub enum ResetOwnerError {
+    #[error("the instance has no owner yet: open the web to set it up")]
+    NoOwner,
+    #[error(transparent)]
+    Sqlx(#[from] sqlx::Error),
 }
 
 /// Sessions and API keys.

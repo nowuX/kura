@@ -7,13 +7,22 @@ use utoipa::OpenApi;
 use crate::{
     error::{ErrorBody, ErrorEntry},
     health,
+    routes::{account, session, setup},
 };
 
 /// Every route and schema of the public API.
 #[derive(Debug, OpenApi)]
 #[openapi(
     info(title = "Kura API", description = "The public API of Kura."),
-    paths(health::health),
+    paths(
+        health::health,
+        setup::status,
+        setup::create_owner,
+        session::login,
+        session::logout,
+        account::me,
+        account::server,
+    ),
     components(schemas(ErrorBody, ErrorEntry))
 )]
 pub struct ApiDoc;

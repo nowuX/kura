@@ -27,6 +27,11 @@ const PARALLELISM: u32 = 1;
 const WAIT: Duration = Duration::from_secs(2);
 const RETRY_AFTER_SECONDS: u64 = 2;
 
+/// The hash a sign-in for an unknown or inactive user verifies against, so it
+/// takes as long as a wrong password for a real one. Made with the release's
+/// parameters from a random password nobody knows.
+pub const DUMMY_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$9Ka3nCn2Sur51ETRQpTdfg$jCea1/eL1L05AfXq/n51LUMjkJGvF3iYrRPIzbs2zRg";
+
 /// Checks a new password (setup, changes, users the owner creates or resets).
 /// Passwords are never trimmed.
 ///
@@ -247,6 +252,12 @@ mod tests {
         assert!(new.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"), "{new}");
         let wrong = hasher.verify(&old, "wrong").await.expect("verify");
         assert_eq!(wrong.rehash, None, "never rehash a wrong password");
+    }
+
+    #[test]
+    fn the_dummy_hash_uses_the_release_parameters() {
+        let parsed = PasswordHash::new(DUMMY_HASH).expect("a PHC string");
+        assert!(uses_release_parameters(&parsed));
     }
 
     #[tokio::test]

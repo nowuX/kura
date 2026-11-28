@@ -32,7 +32,7 @@ async fn state(trusted_proxies: Vec<IpAddr>) -> AppState {
         trusted_proxies,
         limits: Limits::default(),
     };
-    AppState::new(repository, settings)
+    AppState::new(repository, settings, None)
 }
 
 async fn send(app: Router, request: Request<Body>) -> (Response<Body>, Vec<u8>) {

@@ -12,4 +12,5 @@ pub mod local_disk;
 pub mod middleware;
 pub mod openapi;
 pub mod repository;
+pub mod routes;
 pub mod server;

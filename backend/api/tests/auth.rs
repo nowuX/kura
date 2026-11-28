@@ -57,7 +57,7 @@ impl Instance {
             limits,
         };
         Self {
-            state: AppState::new(repository, settings),
+            state: AppState::new(repository, settings, None),
             data,
             owner,
         }

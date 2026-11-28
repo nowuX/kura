@@ -104,6 +104,12 @@ impl ApiError {
         self.entry.code
     }
 
+    /// The English message, for logs and the command line.
+    #[must_use]
+    pub fn message(&self) -> &str {
+        &self.entry.message
+    }
+
     /// `413 request.body_too_large`: a body over the 256 KiB request limit.
     #[must_use]
     pub fn body_too_large() -> Self {

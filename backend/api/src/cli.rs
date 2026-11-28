@@ -1,4 +1,4 @@
-//! Command-line arguments: `api [--config <path>] [healthcheck]`.
+//! Command-line arguments: `api [--config <path>] [healthcheck | reset-owner-password]`.
 
 use std::path::PathBuf;
 
@@ -13,6 +13,9 @@ pub enum Command {
     /// Call this instance's `/health` and exit 0 on `200`, 1 otherwise: the
     /// container healthcheck, since distroless has no shell or `curl`.
     Healthcheck,
+    /// Read a new owner password from standard input, set it and revoke every
+    /// session and API key of the owner: the recovery for a forgotten password.
+    ResetOwnerPassword,
 }
 
 /// Parsed command-line arguments.
@@ -23,7 +26,7 @@ pub struct Args {
 }
 
 /// Usage text for argument errors.
-pub const USAGE: &str = "usage: api [--config <path>] [healthcheck]";
+pub const USAGE: &str = "usage: api [--config <path>] [healthcheck | reset-owner-password]";
 
 impl Args {
     /// Parses the arguments after the program name.
@@ -45,6 +48,8 @@ impl Args {
                 config = Some(PathBuf::from(path));
             } else if argument == "healthcheck" && command.is_none() {
                 command = Some(Command::Healthcheck);
+            } else if argument == "reset-owner-password" && command.is_none() {
+                command = Some(Command::ResetOwnerPassword);
             } else {
                 return Err(format!("unexpected argument {argument:?}"));
             }
@@ -78,6 +83,8 @@ mod tests {
         assert_eq!(args.command, Command::Healthcheck);
         let args = parse(&["healthcheck", "--config=dev.toml"]).expect("valid");
         assert_eq!(args.config, PathBuf::from("dev.toml"));
+        let args = parse(&["reset-owner-password"]).expect("valid");
+        assert_eq!(args.command, Command::ResetOwnerPassword);
     }
 
     #[test]
@@ -87,6 +94,7 @@ mod tests {
             &["serve"],
             &["-c", "x"],
             &["healthcheck", "healthcheck"],
+            &["healthcheck", "reset-owner-password"],
         ] {
             assert!(parse(arguments).is_err(), "{arguments:?}");
         }

@@ -10,6 +10,223 @@
     "version": "0.1.0"
   },
   "paths": {
+    "/api/v1/auth/login": {
+      "post": {
+        "tags": [
+          "session"
+        ],
+        "summary": "Signs in. Wrong user name, wrong password and an inactive user all answer\nthe same `401 auth.invalid_credentials` in the same time: an unknown or\ninactive user is checked against a fixed dummy hash.",
+        "description": "# Errors\n\n`400 request.invalid`, `401 auth.invalid_credentials`, `403\nrequest.origin_invalid`, `429 auth.busy` or `500 server.internal`.",
+        "operationId": "login",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Signed in (session cookie set)"
+          },
+          "400": {
+            "description": "request.invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "auth.invalid_credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "request.origin_invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "auth.busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/logout": {
+      "post": {
+        "tags": [
+          "session"
+        ],
+        "summary": "Signs out: revokes the token that made the request (session or API key),\nclears the cookie and the browser's cache, so cached thumbnails do not stay\non a shared computer.",
+        "description": "# Errors\n\n`500 server.internal` when the database fails.",
+        "operationId": "logout",
+        "responses": {
+          "204": {
+            "description": "Signed out"
+          },
+          "401": {
+            "description": "No valid token"
+          },
+          "403": {
+            "description": "request.origin_invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/me": {
+      "get": {
+        "tags": [
+          "account"
+        ],
+        "summary": "The signed-in user.",
+        "description": "# Errors\n\n`500 server.internal` when the database fails.",
+        "operationId": "me",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Me"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid token"
+          }
+        }
+      }
+    },
+    "/api/v1/server": {
+      "get": {
+        "tags": [
+          "account"
+        ],
+        "summary": "The server's version.",
+        "operationId": "server",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Server"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid token"
+          }
+        }
+      }
+    },
+    "/api/v1/setup": {
+      "get": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Whether setup is still needed: true only while the instance has no users.",
+        "description": "# Errors\n\n`500 server.internal` when the database fails.",
+        "operationId": "status",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SetupStatus"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Creates the owner and signs it in. Checks, in order: `Origin` before the\nbody; a user already exists (`404`); the code, in constant time; the name\nand password rules; argon2id; then the transaction, whose own check that no\nuser exists also answers `404`. So nobody without the code spends hashing.",
+        "description": "# Errors\n\nSee the responses: [`SetupError::Done`] is the bare `404`.",
+        "operationId": "create_owner",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The owner exists and is signed in (session cookie set)"
+          },
+          "400": {
+            "description": "A malformed body, or a name or password the rules refuse",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "request.origin_invalid or setup.invalid_code",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The instance already has its owner"
+          },
+          "429": {
+            "description": "auth.busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/health": {
       "get": {
         "tags": [
@@ -80,6 +297,101 @@
             "format": "int64",
             "description": "Only on `auth.*` waits: seconds to wait before trying again.",
             "minimum": 0
+          }
+        }
+      },
+      "LoginKind": {
+        "type": "string",
+        "description": "What a sign-in creates. API keys (`api_key`, for the CLI) come later.",
+        "enum": [
+          "session"
+        ]
+      },
+      "LoginRequest": {
+        "type": "object",
+        "description": "A sign-in with a user name and password. `Debug` never shows the password.",
+        "required": [
+          "user",
+          "password",
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/LoginKind"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A label for an API key; a session is named from its `User-Agent`."
+          },
+          "password": {
+            "type": "string"
+          },
+          "user": {
+            "type": "string"
+          }
+        }
+      },
+      "Me": {
+        "type": "object",
+        "description": "The signed-in user, for the web to decide which screens to show.",
+        "required": [
+          "name",
+          "is_owner"
+        ],
+        "properties": {
+          "is_owner": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "Server": {
+        "type": "object",
+        "description": "What clients need from the server; more fields arrive with their keys.",
+        "required": [
+          "version"
+        ],
+        "properties": {
+          "version": {
+            "type": "string",
+            "description": "The exact release, shown only to signed-in users."
+          }
+        }
+      },
+      "SetupRequest": {
+        "type": "object",
+        "description": "The owner to create, with the code from the server log. `Debug` never\nshows the code or the password.",
+        "required": [
+          "code",
+          "name",
+          "password"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          }
+        }
+      },
+      "SetupStatus": {
+        "type": "object",
+        "description": "Whether the instance still needs its owner.",
+        "required": [
+          "needed"
+        ],
+        "properties": {
+          "needed": {
+            "type": "boolean"
           }
         }
       }

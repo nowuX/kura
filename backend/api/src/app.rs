@@ -8,14 +8,22 @@ use std::{
     },
 };
 
-use axum::{Router, extract::DefaultBodyLimit, routing::get};
+use axum::{
+    Router,
+    extract::DefaultBodyLimit,
+    routing::{get, post},
+};
 use http::{HeaderValue, header};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use common::config::{Limits, PublicUrl};
 
 use crate::{
-    accounts::password::Hasher, error::not_found, health, middleware, repository::Repository,
+    accounts::{auth, password::Hasher, setup_code::SetupCode},
+    error::not_found,
+    health, middleware,
+    repository::Repository,
+    routes::{account, session, setup},
 };
 
 /// Largest request body outside uploads (design/api.md, conventions).
@@ -31,6 +39,7 @@ struct Inner {
     settings: Settings,
     repository: Repository,
     hasher: Hasher,
+    setup_code: Option<SetupCode>,
 }
 
 /// What requests need from `kura.toml`.
@@ -43,15 +52,23 @@ pub struct Settings {
 }
 
 impl AppState {
-    /// A ready state over `repository`.
+    /// A ready state over `repository`. `setup_code` is the code printed at
+    /// start while the instance has no users.
     #[must_use]
-    pub fn new(repository: Repository, settings: Settings) -> Self {
+    pub fn new(repository: Repository, settings: Settings, setup_code: Option<SetupCode>) -> Self {
         Self(Arc::new(Inner {
             ready: AtomicBool::new(true),
             settings,
             repository,
             hasher: Hasher::default(),
+            setup_code,
         }))
+    }
+
+    /// The setup code printed at start, if the instance had no users then.
+    #[must_use]
+    pub fn setup_code(&self) -> Option<&SetupCode> {
+        self.0.setup_code.as_ref()
     }
 
     /// The origin browsers use.
@@ -96,7 +113,19 @@ impl AppState {
 
 /// Every route of the public port, with its layers.
 pub fn router(state: AppState) -> Router {
-    with_layers(Router::new().route("/health", get(health::health)), state)
+    // The public list of design/security.md; everything else needs a token.
+    let public = Router::new()
+        .route("/health", get(health::health))
+        .route(
+            "/api/v1/setup",
+            get(setup::status).post(setup::create_owner),
+        )
+        .route("/api/v1/auth/login", post(session::login));
+    let protected = Router::new()
+        .route("/api/v1/auth/logout", post(session::logout))
+        .route("/api/v1/me", get(account::me))
+        .route("/api/v1/server", get(account::server));
+    with_layers(public.merge(auth::protect(protected, state.clone())), state)
 }
 
 /// Wraps `routes` in what every response needs: the request id, client
