@@ -71,6 +71,15 @@
               "null"
             ],
             "description": "Only on `server.internal`: the id the details are logged under."
+          },
+          "retry_after": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Only on `auth.*` waits: seconds to wait before trying again.",
+            "minimum": 0
           }
         }
       }

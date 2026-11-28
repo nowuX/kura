@@ -12,7 +12,11 @@ use axum::{Router, extract::DefaultBodyLimit, routing::get};
 use http::{HeaderValue, header};
 use tower_http::set_header::SetResponseHeaderLayer;
 
-use crate::{error::not_found, health, middleware, repository::Repository};
+use common::config::{Limits, PublicUrl};
+
+use crate::{
+    accounts::password::Hasher, error::not_found, health, middleware, repository::Repository,
+};
 
 /// Largest request body outside uploads (design/api.md, conventions).
 pub const BODY_LIMIT: usize = 256 * 1024;
@@ -24,20 +28,48 @@ pub struct AppState(Arc<Inner>);
 #[derive(Debug)]
 struct Inner {
     ready: AtomicBool,
-    trusted_proxies: Vec<IpAddr>,
+    settings: Settings,
     repository: Repository,
+    hasher: Hasher,
+}
+
+/// What requests need from `kura.toml`.
+#[derive(Debug, Clone)]
+pub struct Settings {
+    pub public_url: PublicUrl,
+    /// `X-Forwarded-For` is trusted only from these addresses.
+    pub trusted_proxies: Vec<IpAddr>,
+    pub limits: Limits,
 }
 
 impl AppState {
-    /// A ready state over `repository`, trusting `X-Forwarded-For` only from
-    /// `trusted_proxies`.
+    /// A ready state over `repository`.
     #[must_use]
-    pub fn new(repository: Repository, trusted_proxies: Vec<IpAddr>) -> Self {
+    pub fn new(repository: Repository, settings: Settings) -> Self {
         Self(Arc::new(Inner {
             ready: AtomicBool::new(true),
-            trusted_proxies,
+            settings,
             repository,
+            hasher: Hasher::default(),
         }))
+    }
+
+    /// The origin browsers use.
+    #[must_use]
+    pub fn public_url(&self) -> &PublicUrl {
+        &self.0.settings.public_url
+    }
+
+    /// The `[limits]` of `kura.toml`.
+    #[must_use]
+    pub fn limits(&self) -> &Limits {
+        &self.0.settings.limits
+    }
+
+    /// Password hashing, bounded to one hash per physical core.
+    #[must_use]
+    pub fn hasher(&self) -> &Hasher {
+        &self.0.hasher
     }
 
     /// The database.
@@ -58,7 +90,7 @@ impl AppState {
     }
 
     pub(crate) fn trusted_proxies(&self) -> &[IpAddr] {
-        &self.0.trusted_proxies
+        &self.0.settings.trusted_proxies
     }
 }
 

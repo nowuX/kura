@@ -4,7 +4,7 @@
 use std::process::ExitCode;
 
 use api::{
-    app::AppState,
+    app::{AppState, Settings},
     cli::{Args, Command, USAGE},
     repository::Repository,
     server,
@@ -57,7 +57,18 @@ fn serve(config: &ApiConfig) -> anyhow::Result<()> {
         let listener = tokio::net::TcpListener::bind(config.listen)
             .await
             .with_context(|| format!("listening on {}", config.listen))?;
-        let state = AppState::new(repository.clone(), config.trusted_proxies.clone());
+        if !config.public_url.is_https() {
+            tracing::warn!(
+                public_url = config.public_url.as_str(),
+                "public_url is plain HTTP: the session cookie has no Secure flag and no __Host- prefix"
+            );
+        }
+        let settings = Settings {
+            public_url: config.public_url.clone(),
+            trusted_proxies: config.trusted_proxies.clone(),
+            limits: config.limits.clone(),
+        };
+        let state = AppState::new(repository.clone(), settings);
         let result = server::run(listener, state, server::stop_signal()).await;
         repository.close().await;
         result

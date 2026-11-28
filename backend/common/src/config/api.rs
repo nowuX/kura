@@ -35,6 +35,15 @@ pub struct PublicUrl {
 }
 
 impl PublicUrl {
+    /// Checks an `http` or `https` origin, as `public_url` in `kura.toml`.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::Invalid`] naming `public_url`.
+    pub fn parse(text: &str) -> Result<Self, ConfigError> {
+        public_url(text)
+    }
+
     /// The origin, with no trailing slash and the host in ASCII
     /// (`https://photos.example.com`, `http://localhost:8080`).
     #[must_use]

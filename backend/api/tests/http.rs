@@ -3,7 +3,7 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 
 use api::{
-    app::{AppState, BODY_LIMIT, router, with_layers},
+    app::{AppState, BODY_LIMIT, Settings, router, with_layers},
     client_ip::ClientIp,
     extract::{Json, Path, Query},
     middleware::CONTENT_SECURITY_POLICY,
@@ -16,6 +16,7 @@ use axum::{
     extract::ConnectInfo,
     routing::{get, post},
 };
+use common::config::{Limits, PublicUrl};
 use http::{Request, Response, StatusCode, header};
 use http_body_util::BodyExt;
 use serde::Deserialize;
@@ -26,7 +27,12 @@ async fn state(trusted_proxies: Vec<IpAddr>) -> AppState {
     let data = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("http-{}", common::id::Id::generate()));
     let repository = Repository::open(&data).await.expect("open the database");
-    AppState::new(repository, trusted_proxies)
+    let settings = Settings {
+        public_url: PublicUrl::parse("https://photos.example.com").expect("public_url"),
+        trusted_proxies,
+        limits: Limits::default(),
+    };
+    AppState::new(repository, settings)
 }
 
 async fn send(app: Router, request: Request<Body>) -> (Response<Body>, Vec<u8>) {

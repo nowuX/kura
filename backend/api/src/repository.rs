@@ -17,6 +17,8 @@ use sqlx::{
     },
 };
 
+use common::id::Id;
+
 use crate::local_disk::{self, LocalDiskError};
 
 /// The schema migrations, embedded in the binary.
@@ -97,10 +99,6 @@ impl Repository {
 
     /// Starts a write transaction on the one writer connection, taking the
     /// write lock at once (`BEGIN IMMEDIATE`). Only this module runs SQL.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the write methods arrive with the first tables")
-    )]
     async fn begin_write(&self) -> Result<Transaction<'static, Sqlite>, sqlx::Error> {
         self.writer.begin_with("BEGIN IMMEDIATE").await
     }
@@ -117,11 +115,214 @@ impl Repository {
             .map(|_| ())
     }
 
+    /// Creates the owner, the first account, in one transaction that also
+    /// checks that no user exists yet, so two attempts cannot create two owners.
+    ///
+    /// # Errors
+    ///
+    /// [`CreateOwnerError::UsersExist`] once any user exists, or an SQLite error.
+    pub async fn create_owner(&self, owner: NewUser<'_>) -> Result<(), CreateOwnerError> {
+        let mut transaction = self.begin_write().await?;
+        let users = sqlx::query_scalar!(r#"SELECT COUNT(*) AS "count!: i64" FROM users"#)
+            .fetch_one(&mut *transaction)
+            .await?;
+        if users > 0 {
+            return Err(CreateOwnerError::UsersExist);
+        }
+        let id = owner.id.as_bytes().as_slice();
+        sqlx::query!(
+            "INSERT INTO users (id, name, name_key, password_hash, is_owner, created_at)
+             VALUES (?, ?, ?, ?, 1, ?)",
+            id,
+            owner.name,
+            owner.name_key,
+            owner.password_hash,
+            owner.now,
+        )
+        .execute(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// Stores a new session and ends the user's sessions past `keep`, least
+    /// recently used first, along with any that have expired.
+    ///
+    /// # Errors
+    ///
+    /// Any SQLite error.
+    pub async fn create_session(&self, session: NewSession<'_>) -> Result<(), sqlx::Error> {
+        let id = session.id.as_bytes().as_slice();
+        let user_id = session.user_id.as_bytes().as_slice();
+        let secret_hash = session.secret_hash.as_slice();
+        let keep = i64::from(session.keep);
+        let mut transaction = self.begin_write().await?;
+        sqlx::query!(
+            "INSERT INTO tokens (id, user_id, kind, secret_hash, name, created_at, last_used_at, expires_at)
+             VALUES (?, ?, 'session', ?, ?, ?, ?, ?)",
+            id,
+            user_id,
+            secret_hash,
+            session.name,
+            session.now,
+            session.now,
+            session.expires_at,
+        )
+        .execute(&mut *transaction)
+        .await?;
+        sqlx::query!(
+            "DELETE FROM tokens
+             WHERE user_id = ?1 AND kind = 'session'
+               AND (expires_at <= ?2 OR id NOT IN (
+                   SELECT id FROM tokens
+                   WHERE user_id = ?1 AND kind = 'session' AND expires_at > ?2
+                   ORDER BY last_used_at DESC, id DESC
+                   LIMIT ?3))",
+            user_id,
+            session.now,
+            keep,
+        )
+        .execute(&mut *transaction)
+        .await?;
+        transaction.commit().await
+    }
+
+    /// The token whose secret hashes to `secret_hash`, if it has not expired
+    /// and its user is active. Never cached: every request looks it up.
+    ///
+    /// # Errors
+    ///
+    /// Any SQLite error.
+    pub async fn authenticate(
+        &self,
+        secret_hash: &[u8; 32],
+        now: i64,
+    ) -> Result<Option<TokenOwner>, sqlx::Error> {
+        let secret_hash = secret_hash.as_slice();
+        let row = sqlx::query!(
+            r#"SELECT t.id AS "id: Vec<u8>", t.user_id AS "user_id: Vec<u8>", t.kind,
+                      t.last_used_at, u.is_owner AS "is_owner: bool"
+               FROM tokens t JOIN users u ON u.id = t.user_id
+               WHERE t.secret_hash = ? AND (t.expires_at IS NULL OR t.expires_at > ?)
+                 AND u.state = 'active'"#,
+            secret_hash,
+            now,
+        )
+        .fetch_optional(&self.reader)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        Ok(Some(TokenOwner {
+            token_id: id_from(&row.id)?,
+            user_id: id_from(&row.user_id)?,
+            kind: TokenKind::from_stored(&row.kind)?,
+            is_owner: row.is_owner,
+            last_used_at: row.last_used_at,
+        }))
+    }
+
+    /// Records a use of a token; a session's expiry moves to `expires_at`.
+    ///
+    /// # Errors
+    ///
+    /// Any SQLite error.
+    pub async fn touch_token(
+        &self,
+        token_id: Id,
+        now: i64,
+        expires_at: Option<i64>,
+    ) -> Result<(), sqlx::Error> {
+        let id = token_id.as_bytes().as_slice();
+        let mut transaction = self.begin_write().await?;
+        sqlx::query!(
+            "UPDATE tokens SET last_used_at = ?, expires_at = COALESCE(?, expires_at) WHERE id = ?",
+            now,
+            expires_at,
+            id,
+        )
+        .execute(&mut *transaction)
+        .await?;
+        transaction.commit().await
+    }
+
     /// Closes every connection, so the WAL is checkpointed on a clean stop.
     pub async fn close(&self) {
         self.reader.close().await;
         self.writer.close().await;
     }
+}
+
+/// A user to store; the caller has checked the name and hashed the password.
+#[derive(Debug, Clone, Copy)]
+pub struct NewUser<'a> {
+    pub id: Id,
+    pub name: &'a str,
+    pub name_key: &'a str,
+    pub password_hash: &'a str,
+    /// Unix milliseconds.
+    pub now: i64,
+}
+
+/// Why the owner was not created.
+#[derive(Debug, thiserror::Error)]
+pub enum CreateOwnerError {
+    #[error("the instance already has users")]
+    UsersExist,
+    #[error(transparent)]
+    Sqlx(#[from] sqlx::Error),
+}
+
+/// A session to store.
+#[derive(Debug, Clone, Copy)]
+pub struct NewSession<'a> {
+    pub id: Id,
+    pub user_id: Id,
+    pub secret_hash: &'a [u8; 32],
+    /// The device label (`Firefox on Linux`).
+    pub name: &'a str,
+    /// Unix milliseconds.
+    pub now: i64,
+    pub expires_at: i64,
+    /// Active sessions the user may keep (`sessions_per_user`).
+    pub keep: u32,
+}
+
+/// Sessions and API keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenKind {
+    Session,
+    ApiKey,
+}
+
+impl TokenKind {
+    fn from_stored(text: &str) -> Result<Self, sqlx::Error> {
+        match text {
+            "session" => Ok(Self::Session),
+            "api_key" => Ok(Self::ApiKey),
+            other => Err(sqlx::Error::Decode(
+                format!("unknown token kind {other:?}").into(),
+            )),
+        }
+    }
+}
+
+/// A valid token and who it belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TokenOwner {
+    pub token_id: Id,
+    pub user_id: Id,
+    pub kind: TokenKind,
+    pub is_owner: bool,
+    /// Unix milliseconds.
+    pub last_used_at: i64,
+}
+
+/// An id stored as a 16-byte blob.
+fn id_from(bytes: &[u8]) -> Result<Id, sqlx::Error> {
+    <[u8; 16]>::try_from(bytes)
+        .map(Id::from_bytes)
+        .map_err(|_| sqlx::Error::Decode("an id is not 16 bytes".into()))
 }
 
 async fn create_folder(path: &Path) -> Result<(), OpenError> {

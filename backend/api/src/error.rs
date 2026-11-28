@@ -48,20 +48,66 @@ pub struct ErrorEntry {
     /// Only on `server.internal`: the id the details are logged under.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
+    /// Only on `auth.*` waits: seconds to wait before trying again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_after: Option<u64>,
 }
 
 impl ApiError {
+    /// An error with a code listed in design/errors.md.
+    #[must_use]
+    pub fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
+        Self::build(status, code, message, None)
+    }
+
+    /// A `400` with the given code.
+    #[must_use]
+    pub fn bad_request(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, code, message)
+    }
+
+    /// Names the form field the error belongs to.
+    #[must_use]
+    pub fn with_field(mut self, field: &str) -> Self {
+        self.entry.field = Some(field.to_owned());
+        self
+    }
+
+    /// Adds `retry_after` (seconds) to the entry and the `Retry-After` header.
+    #[must_use]
+    pub fn with_retry_after(mut self, seconds: u64) -> Self {
+        self.entry.retry_after = Some(seconds);
+        self
+    }
+
+    /// `403 request.origin_invalid`: a cookie-authenticated write, session
+    /// login or setup whose `Origin` is missing or foreign.
+    #[must_use]
+    pub fn origin_invalid() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "request.origin_invalid",
+            "The request does not come from this site",
+        )
+    }
+
     /// `400 request.invalid`: a malformed request (bad JSON, a wrong type or a
     /// malformed or missing parameter), naming the field when there is one.
     #[must_use]
     pub fn invalid(message: impl Into<String>, field: Option<String>) -> Self {
-        Self::with_field(StatusCode::BAD_REQUEST, "request.invalid", message, field)
+        Self::build(StatusCode::BAD_REQUEST, "request.invalid", message, field)
+    }
+
+    /// The error code.
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        self.entry.code
     }
 
     /// `413 request.body_too_large`: a body over the 256 KiB request limit.
     #[must_use]
     pub fn body_too_large() -> Self {
-        Self::with_field(
+        Self::build(
             StatusCode::PAYLOAD_TOO_LARGE,
             "request.body_too_large",
             "The request body is too large",
@@ -82,11 +128,12 @@ impl ApiError {
                 field: None,
                 message: "Internal server error".to_owned(),
                 request_id: Some(request_id),
+                retry_after: None,
             },
         }
     }
 
-    fn with_field(
+    fn build(
         status: StatusCode,
         code: &'static str,
         message: impl Into<String>,
@@ -99,6 +146,7 @@ impl ApiError {
                 field,
                 message: message.into(),
                 request_id: None,
+                retry_after: None,
             },
         }
     }
@@ -112,16 +160,23 @@ impl ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        let retry_after = self.entry.retry_after;
         let body = ErrorBody {
             errors: vec![self.entry],
         };
         let json = serde_json::to_vec(&body).expect("an error body always serializes");
-        (
+        let mut response = (
             self.status,
             [(header::CONTENT_TYPE, "application/json")],
             json,
         )
-            .into_response()
+            .into_response();
+        if let Some(seconds) = retry_after {
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, http::HeaderValue::from(seconds));
+        }
+        response
     }
 }
 

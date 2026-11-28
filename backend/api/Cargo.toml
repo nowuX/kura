@@ -11,11 +11,17 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+argon2.workspace = true
 axum.workspace = true
+blake3.workspace = true
 bytes.workspace = true
+caseless.workspace = true
 common = { path = "../common" }
 form_urlencoded.workspace = true
+getrandom.workspace = true
 http.workspace = true
+jiff.workspace = true
+num_cpus.workspace = true
 rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -27,6 +33,7 @@ tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sig
 tower.workspace = true
 tower-http = { workspace = true, features = ["catch-panic", "set-header"] }
 tracing.workspace = true
+unicode-normalization.workspace = true
 utoipa.workspace = true
 
 [dev-dependencies]
