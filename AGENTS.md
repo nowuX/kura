@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Kura: self-hosted photo and video manager in Rust (AGPL-3.0). `design/` is the
+Kura: self-hosted photo and video manager in Rust (AGPL-3.0-or-later). `design/` is the
 product: the code implements it, phase by phase (see `design/roadmap.md`).
 
 ## Read first
@@ -14,8 +14,8 @@ product: the code implements it, phase by phase (see `design/roadmap.md`).
 - Cargo workspace at the root: `backend/common` (lib), `backend/api` and
   `backend/codec` (binaries `api` and `codec`). `cli/` arrives in 0.6.
 - `frontend/spa`: Vite + React + TypeScript, managed with pnpm.
-- Pinned toolchains: `rust-toolchain.toml`, `frontend/spa/.node-version` and
-  `packageManager` in `frontend/spa/package.json`.
+- Pinned toolchains: `rust-toolchain.toml` (Rust 1.100.1), `frontend/spa/.node-version`
+  and `packageManager` in `frontend/spa/package.json`.
 
 ## Commands
 Run from the repo root; CI (`.github/workflows/ci.yml`) runs the same ones.
@@ -30,8 +30,8 @@ Run from the repo root; CI (`.github/workflows/ci.yml`) runs the same ones.
 ## Dependencies
 - Exact versions only, each published at least one day before it is added.
 - Rust: declare it once in `[workspace.dependencies]` as `"=x.y.z"` and inherit it with
-  `workspace = true`. Cargo has no stable release-age setting, so check the version's
-  publish date on crates.io before adding it. `Cargo.lock` is committed.
+  `workspace = true`. `.cargo/config.toml` sets `global-min-publish-age`; never bypass it
+  with `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE`. `Cargo.lock` is committed.
 - pnpm: `frontend/spa/pnpm-workspace.yaml` sets `saveExact` and `minimumReleaseAge`.
   Never add `minimumReleaseAgeExclude`. `pnpm-lock.yaml` is committed.
 - GitHub Actions are pinned by commit SHA, with the tag in a comment.

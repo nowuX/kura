@@ -2,7 +2,7 @@
 
 High performance self-hosted photo and video management solution.
 
-License: **AGPL-3.0** (see [LICENSE](../LICENSE)).
+License: **AGPL-3.0-or-later** (see [LICENSE](../LICENSE)).
 
 **How to read this spec.** This page holds the principles and a map. Each topic lives in its own file in this folder, short enough to read on its own: read this page first, then only the fragments your task needs. Decisions live here; research notes and benchmarks do not.
 

@@ -5,8 +5,8 @@ members = ["backend/common", "backend/api", "backend/codec"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.99"
-license = "AGPL-3.0-only"
+rust-version = "1.100"
+license = "AGPL-3.0-or-later"
 publish = false
 
 # Shared dependencies, each pinned to an exact version (`=x.y.z`) published at

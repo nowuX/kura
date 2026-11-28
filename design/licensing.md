@@ -2,7 +2,7 @@
 
 > Part of the [Kura spec](README.md). Related: [architecture](architecture.md), [deployment](deployment.md), [frontend-screens](frontend-screens.md).
 
-Kura is **AGPL-3.0** ([LICENSE](../LICENSE)). Every dependency must be compatible with it, every distributed artifact carries its dependencies' notices, and anyone using Kura over the network can get its source. All of this is MVP.
+Kura is **AGPL-3.0-or-later** ([LICENSE](../LICENSE)). Every dependency must be compatible with it, every distributed artifact carries its dependencies' notices, and anyone using Kura over the network can get its source. All of this is MVP.
 
 **Allowed dependency licenses**
 - Permissive licenses (MIT, Apache-2.0, BSD-2/3-Clause, ISC, Zlib, CC0, Unicode-3.0, public domain), weak copyleft (LGPL, MPL-2.0) and GPL/AGPL version 3 or "version 2 or later".

@@ -1,0 +1,4 @@
+# The resolver only picks crate versions published at least one day ago.
+# Never bypass it with CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE.
+[registry]
+global-min-publish-age = "1 day"
