@@ -9,9 +9,12 @@ Every error code the API returns, with its status. The format (`code`, `field`, 
 | Code | Status | When | Rule |
 |---|---|---|---|
 | `request.body_too_large` | 413 | A body over the request limit (uploads excepted) | [API](api.md#conventions) |
+| `request.invalid` | 400 | A malformed request: bad JSON, a wrong type or unknown value, a malformed or missing parameter; `field` names it when there is one | [API](api.md#conventions) |
+| `request.origin_invalid` | 403 | A cookie-authenticated write, a session login or setup whose `Origin` is missing or foreign | [security](security.md#sessions-and-authentication) |
 | `request.length_required` | 411 | An upload or chunk without `Content-Length` | [ingest](ingest.md#upload-gates) |
 | `server.internal` | 500 | An unexpected error; carries `request_id` | [API](api.md#conventions) |
 | `server.storage_full` | 507 | A write that adds data below the free-space reserve | [ingest](ingest.md#upload-gates) |
+| `setup.invalid_code` | 403 | A wrong setup code; `field` is `code` | [accounts](accounts.md#owner-and-setup) |
 | `auth.invalid_credentials` | 401 | Wrong user name or password, or a disabled user, all alike | [API](api.md#session-and-server) |
 | `auth.too_many_attempts` | 429 | A sign-in or re-authentication waiting, a blocked IP (sign-in only) or a full table; carries `retry_after` | [accounts](accounts.md#failed-sign-ins) |
 | `auth.locked` | 429 | A sign-in locked for that name and IP, or a re-authentication locked for that user and IP; carries `retry_after` | [accounts](accounts.md#failed-sign-ins) |
@@ -22,10 +25,10 @@ Every error code the API returns, with its status. The format (`code`, `field`, 
 | `token.session_required` | 403 | Linking an OIDC identity with an API key (1.0) | [oidc](oidc.md#linking-and-unlinking) |
 | `token.limit_reached` | 409 | One API key past `api_keys_per_user` | [accounts](accounts.md#tokens-and-sessions) |
 | `token.name_too_long` | 400 | Token or key name too long | [API](api.md#conventions) |
-| `token.name_invalid` | 400 | Control or bidirectional override characters in a token name | [API](api.md#conventions) |
+| `token.name_invalid` | 400 | A token name empty, or with control or bidirectional override characters | [API](api.md#conventions) |
 | `user.name_taken` | 409 | The user name exists, ignoring case | [accounts](accounts.md#passwords-and-user-names) |
 | `user.name_too_long` | 400 | User name too long | [API](api.md#conventions) |
-| `user.name_invalid` | 400 | Control or bidirectional override characters in a user name | [API](api.md#conventions) |
+| `user.name_invalid` | 400 | A user name empty, or with control or bidirectional override characters | [API](api.md#conventions) |
 | `user.password_too_short` | 400 | A new password under the minimum | [accounts](accounts.md#passwords-and-user-names) |
 | `user.password_too_long` | 400 | A new password over the maximum | [accounts](accounts.md#passwords-and-user-names) |
 | `user.password_unchanged` | 400 | The new password equals the current one | [accounts](accounts.md#passwords-and-user-names) |
@@ -49,7 +52,7 @@ Every error code the API returns, with its status. The format (`code`, `field`, 
 | `asset.description_invalid` | 400 | Forbidden characters in a description (1.0) | [API](api.md#assets) |
 | `album.name_taken` | 409 | The owner already uses that name; carries `album_id` (1.0) | [data model](data-model.md#albums) |
 | `album.name_too_long` | 400 | Album name too long | [API](api.md#conventions) |
-| `album.name_invalid` | 400 | Control or bidirectional override characters in an album name | [API](api.md#conventions) |
+| `album.name_invalid` | 400 | An album name empty, or with control or bidirectional override characters | [API](api.md#conventions) |
 | `album.not_owner` | 403 | A member renames, deletes, shares, adds to or removes from an album (1.0) | [API](api.md#albums) |
 | `album.limit_reached` | 409 | Past `albums_per_user` or `album_entries_per_user` | [data model](data-model.md#albums) |
 | `link.limit_reached` | 409 | One public link past `public_links_per_user` (1.0) | [sharing](sharing.md#public-links-10) |
@@ -69,5 +72,7 @@ Every error code the API returns, with its status. The format (`code`, `field`, 
 ## Answers without a code
 
 - `401` without a valid token, and `404` for whatever does not exist or the caller cannot see, public links included: neither says more on purpose.
+- `404` for `POST /api/v1/setup` once a user exists ([accounts](accounts.md#owner-and-setup)), and for a malformed id in a path.
+- The worker API (`/internal/v1`) answers with bare statuses: its only client is `codec`, and this table is the public contract ([pipeline](pipeline.md)).
 - `421` in [Profile C](security.md#profile-c-plain-http) for a `Host` that matches neither `public_url` nor `lan_url`.
 - The OIDC callback answers with redirects whose `error` values are listed in the [API](api.md#session-and-server).

@@ -16,7 +16,8 @@ Every phase keeps the end-to-end tests of the earlier ones green: a phase is don
 
 **0.1 Walking skeleton**
 - Owner and first-run setup with a one-time code from the server log ([accounts](accounts.md#owner-and-setup)), sign-in, sign-out and sessions, security baseline ([security](security.md)), except failed sign-in protection (0.5)
-- Web ingest of JPEG, PNG and WebP into the fixed library layout ([layout](storage.md#layout))
+- Web ingest of JPEG, PNG and WebP into the fixed library layout ([layout](storage.md#layout)): `Content-Length` enforced (`411`, `asset.empty`, the stream cut past it, [upload gates](ingest.md#upload-gates)), any other format refused by its signature (`415`), and a second upload of the same bytes answered `409 asset.duplicate` by the unique index ([duplicates](ingest.md#duplicates)). The other upload gates come in 0.2, and `GET /api/v1/server` returns only `version` until each other field arrives with its key (0.2, 0.3)
+- The DB is created with incremental auto-vacuum ([maintenance](maintenance.md)); the daily pass comes in 0.3
 - Metadata reader and capture-date resolution ([ingest](ingest.md#metadata-reader)); fuzzing the reader in `common` with `cargo-fuzz`, in the tests
 - `Store` facade with the `local` backend (`tokio::fs`)
 - Job queue in the DB (the only pipeline state): leases, retries, priority (interactive uploads before bulk imports), and `codec`
@@ -31,7 +32,7 @@ Every phase keeps the end-to-end tests of the earlier ones green: a phase is don
 **0.2 Video and robust uploads**
 - MP4 and MOV, with their metadata and a frame for the thumbnail; playback of the original video with Range
 - Download the original file
-- Hash-based dedup (`409`) and the existence check; rejection of unsupported formats
+- The existence check; duplicates (`409`, since 0.1) shown as already present and unsupported formats (`415`, since 0.1) skipped, in the web
 - Upload gates: size limits, uploads in progress per user, free-space reserve, stalled uploads, pixel cap ([ingest](ingest.md#upload-gates))
 - Test file corpus (camera brands, odd EXIF, videos)
 - Exit tests: upload a video and play it; a duplicate shows as "already present"; an unsupported or too large file is skipped
@@ -41,7 +42,7 @@ Every phase keeps the end-to-end tests of the earlier ones green: a phase is don
 - "Recently added" view: every asset not archived or trashed, by upload time, newest first ([API](api.md#timeline))
 - Multi-select, with Shift to select a range, and bulk actions
 - Basic keyboard shortcuts (arrows, Esc, select, delete)
-- Deleted data leaves the DB without pausing anything: `secure_delete`, incremental auto-vacuum and a daily checkpoint ([maintenance](maintenance.md))
+- Deleted data leaves the DB without pausing anything: `secure_delete`, the incremental vacuum steps and a daily checkpoint ([maintenance](maintenance.md))
 - Daily consistent DB copy (`db/backups/kura-latest.sqlite`), so a backup of `/data` taken while `api` runs holds a usable DB ([maintenance](maintenance.md#daily-db-copy))
 - Exit tests: favorite → archive → trash → restore → empty the trash; a Shift range across months; browsing, selecting and trashing with the keyboard only
 
