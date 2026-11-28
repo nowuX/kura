@@ -1,0 +1,35 @@
+# kura.toml for `api`. Copy it to /etc/kura/kura.toml (or pass --config <path>);
+# a change takes a restart.
+# An unknown key or an invalid value stops `api` at start, naming the key.
+# Keys left out take the default shown in their comment.
+
+# The one address browsers use. Required.
+public_url = "https://photos.example.com"
+
+# Public HTTP address, IPv4 only. Default "0.0.0.0:8080".
+listen = "0.0.0.0:8080"
+
+# Every proxy on the path to `api` (IP addresses). A wrong value makes every
+# client look like the proxy, so one person's failed sign-ins lock everyone.
+# Default: none.
+trusted_proxies = ["172.18.0.2"]
+
+# Root of the data layout (library/, derived/, db/…). Default "/data".
+data_dir = "/data"
+
+# Every key is optional; these are the release defaults.
+[limits]
+sessions_per_user = 10      # 1 to 100
+session_lifetime_days = 30  # 1 to 365
+sse_streams_per_user = 20   # 1 to 100
+job_deadline = "10m"        # 1m to 6h, written as 90s, 15m or 2h
+
+[workers]
+# The worker API's Unix socket, in a volume shared with the workers.
+# Default "/run/kura/workers.sock".
+socket = "/run/kura/workers.sock"
+
+[workers.codec]
+# File holding the codec token: at least 64 hex digits, generated with
+# `openssl rand -hex 32`. Required.
+token_file = "/run/secrets/codec_token"

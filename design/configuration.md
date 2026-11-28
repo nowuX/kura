@@ -6,7 +6,7 @@ Where every tunable value lives. Each one lives in exactly one place, `kura.toml
 
 ## `kura.toml`
 
-Each binary reads its own file once, at start; a change takes a restart. A malformed value, a value outside its range or an unknown key makes the binary refuse to start, naming the key (an IPv6 `listen` address included), so a typo never falls back to a default unnoticed. Sizes accept `KiB`/`MiB`/`GiB`/`TiB`, and durations `s`, `m` and `h` (`90s`, `15m`, `2h`).
+Each binary reads its own file once, at start, from `/etc/kura/kura.toml` or the path given with `--config <path>`; a change takes a restart. A malformed value, a value outside its range or an unknown key makes the binary refuse to start, naming the key (an IPv6 `listen` address included), so a typo never falls back to a default unnoticed. Sizes accept `KiB`/`MiB`/`GiB`/`TiB`, and durations `s`, `m` and `h` (`90s`, `15m`, `2h`).
 
 | Binary | Keys |
 |---|---|
@@ -14,7 +14,9 @@ Each binary reads its own file once, at start; a change takes a restart. A malfo
 | `codec` | `api_socket` (the worker API's Unix socket), `token_file`, `data_dir`, `concurrency` (`max_image_pixels` comes from `api` with each job) |
 | `edge` (planned) | `[edge] api`, `dir`, `max_size` ([edge](edge.md)) |
 
-Defaults not given here are set when implementing, from measurements.
+- Required: `public_url` and every `token_file`. Defaults: `listen` `0.0.0.0:8080`, `data_dir` `/data`, `[workers] socket` and `api_socket` `/run/kura/workers.sock`, `trusted_proxies` empty, `concurrency` the physical CPU cores. `concurrency` ranges from 1 to 64, the most slots a claim may ask for ([pipeline](pipeline.md)).
+- `public_url` is an `http` or `https` origin only: scheme, host and optional port. A duration is one whole number and one unit (`90s`, not `1m30s`).
+- Defaults not given here are set when implementing, from measurements.
 
 ## Limits
 

@@ -12,6 +12,14 @@ publish = false
 # Shared dependencies, each pinned to an exact version (`=x.y.z`) published at
 # least one day before it is added. Members inherit them with `workspace = true`.
 [workspace.dependencies]
+num_cpus = "=1.17.0"
+serde = { version = "=1.0.229", features = ["derive"] }
+thiserror = "=2.0.21"
+toml = "=1.2.3"
+tracing = "=0.1.44"
+tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["ansi", "fmt", "std"] }
+url = "=2.5.9"
+uuid = { version = "=1.29.3", features = ["v7"] }
 
 [workspace.lints.rust]
 missing_debug_implementations = "warn"

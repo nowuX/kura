@@ -1,0 +1,17 @@
+# kura.toml for `codec`. Copy it to /etc/kura/kura.toml (or pass --config <path>);
+# a change takes a restart.
+# An unknown key or an invalid value stops `codec` at start, naming the key.
+# Keys left out take the default shown in their comment.
+
+# `api`'s worker API socket. Default "/run/kura/workers.sock".
+api_socket = "/run/kura/workers.sock"
+
+# File holding the codec token, the same one as `api`'s
+# [workers.codec] token_file. Required.
+token_file = "/run/secrets/codec_token"
+
+# Root of the data layout; `codec` reads only library/. Default "/data".
+data_dir = "/data"
+
+# Jobs processed at once, 1 to 64. Default: the number of physical CPU cores.
+concurrency = 4

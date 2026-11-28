@@ -1,0 +1,186 @@
+use std::{
+    fs,
+    net::{IpAddr, SocketAddr, SocketAddrV4},
+    path::{Path, PathBuf},
+};
+
+use serde::Deserialize;
+use url::Url;
+
+use super::{ConfigError, Limits, WorkerToken, limits::LimitsFile, value};
+
+/// `api`'s `kura.toml`, validated.
+#[derive(Debug, Clone)]
+pub struct ApiConfig {
+    /// The one origin browsers use; cookies and the allowed `Origin` derive from it.
+    pub public_url: PublicUrl,
+    /// Public HTTP address, IPv4 only.
+    pub listen: SocketAddrV4,
+    /// Every proxy on the path to `api`, whose `X-Forwarded-*` headers are trusted.
+    pub trusted_proxies: Vec<IpAddr>,
+    /// Root of the `/data` layout.
+    pub data_dir: PathBuf,
+    /// The `[limits]` table.
+    pub limits: Limits,
+    /// The `[workers]` table.
+    pub workers: ApiWorkers,
+}
+
+/// An `http` or `https` origin (`https://photos.example.com`): scheme, host
+/// and port only, serialized as browsers send it in `Origin`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublicUrl {
+    origin: String,
+    https: bool,
+}
+
+impl PublicUrl {
+    /// The origin, with no trailing slash and the host in ASCII
+    /// (`https://photos.example.com`, `http://localhost:8080`).
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.origin
+    }
+
+    /// Whether it is served over HTTPS, which decides the cookie settings.
+    #[must_use]
+    pub fn is_https(&self) -> bool {
+        self.https
+    }
+}
+
+/// The worker API side of `api`'s configuration.
+#[derive(Debug, Clone)]
+pub struct ApiWorkers {
+    /// Unix socket the worker API listens on.
+    pub socket: PathBuf,
+    /// The token `codec` must present, read from `[workers.codec] token_file`.
+    pub codec_token: WorkerToken,
+}
+
+const DEFAULT_LISTEN: SocketAddrV4 = SocketAddrV4::new(std::net::Ipv4Addr::UNSPECIFIED, 8080);
+pub(super) const DEFAULT_DATA_DIR: &str = "/data";
+pub(super) const DEFAULT_WORKER_SOCKET: &str = "/run/kura/workers.sock";
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApiFile {
+    public_url: String,
+    listen: Option<String>,
+    trusted_proxies: Option<Vec<String>>,
+    data_dir: Option<PathBuf>,
+    #[serde(default)]
+    limits: LimitsFile,
+    workers: WorkersFile,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkersFile {
+    socket: Option<PathBuf>,
+    codec: CodecWorkerFile,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CodecWorkerFile {
+    token_file: PathBuf,
+}
+
+impl ApiConfig {
+    /// Reads and validates `api`'s `kura.toml`, including the worker token files
+    /// it points to.
+    ///
+    /// # Errors
+    ///
+    /// Any unreadable file, malformed TOML, unknown key or invalid value; the
+    /// error names the key.
+    pub fn load(path: &Path) -> Result<Self, ConfigError> {
+        let text = fs::read_to_string(path).map_err(|source| ConfigError::Read {
+            path: path.to_owned(),
+            source,
+        })?;
+        Self::parse(&text)
+    }
+
+    fn parse(text: &str) -> Result<Self, ConfigError> {
+        let file: ApiFile = toml::from_str(text)?;
+
+        let data_dir = file.data_dir.unwrap_or_else(|| DEFAULT_DATA_DIR.into());
+        value::path("data_dir", &data_dir)?;
+        let socket = file
+            .workers
+            .socket
+            .unwrap_or_else(|| DEFAULT_WORKER_SOCKET.into());
+        value::path("workers.socket", &socket)?;
+
+        Ok(Self {
+            public_url: public_url(&file.public_url)?,
+            listen: file.listen.as_deref().map_or(Ok(DEFAULT_LISTEN), listen)?,
+            trusted_proxies: trusted_proxies(file.trusted_proxies.as_deref().unwrap_or_default())?,
+            data_dir,
+            limits: file.limits.validate()?,
+            workers: ApiWorkers {
+                socket,
+                codec_token: WorkerToken::read(
+                    "workers.codec.token_file",
+                    &file.workers.codec.token_file,
+                )?,
+            },
+        })
+    }
+}
+
+/// An `http` or `https` origin: scheme, host and optional port, nothing else
+/// (a trailing `/` is the same origin).
+fn public_url(text: &str) -> Result<PublicUrl, ConfigError> {
+    let invalid =
+        |reason: &str| ConfigError::invalid("public_url", format!("{reason}, got {text:?}"));
+    let url = Url::parse(text).map_err(|error| invalid(&format!("not a URL ({error})")))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(invalid("must start with http:// or https://"));
+    }
+    let origin_only = url.username().is_empty()
+        && url.password().is_none()
+        && url.path() == "/"
+        && url.query().is_none()
+        && url.fragment().is_none();
+    if url.host().is_none() || !origin_only {
+        return Err(invalid(
+            "must be only a scheme, a host and an optional port (https://photos.example.com)",
+        ));
+    }
+    Ok(PublicUrl {
+        origin: url.origin().ascii_serialization(),
+        https: url.scheme() == "https",
+    })
+}
+
+fn listen(text: &str) -> Result<SocketAddrV4, ConfigError> {
+    match text.parse::<SocketAddr>() {
+        Ok(SocketAddr::V4(address)) => Ok(address),
+        Ok(SocketAddr::V6(_)) => Err(ConfigError::invalid(
+            "listen",
+            format!("must be an IPv4 address: Kura does not serve over IPv6, got {text:?}"),
+        )),
+        Err(_) => Err(ConfigError::invalid(
+            "listen",
+            format!("must be an IPv4 address and port (0.0.0.0:8080), got {text:?}"),
+        )),
+    }
+}
+
+fn trusted_proxies(texts: &[String]) -> Result<Vec<IpAddr>, ConfigError> {
+    texts
+        .iter()
+        .enumerate()
+        .map(|(index, text)| {
+            text.parse().map_err(|_| {
+                ConfigError::invalid(
+                    format!("trusted_proxies[{index}]"),
+                    format!("must be an IP address, got {text:?}"),
+                )
+            })
+        })
+        .collect()
+}
