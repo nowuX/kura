@@ -28,6 +28,8 @@ Run from the repo root; CI (`.github/workflows/ci.yml`) runs the same ones.
   `mkdir -p fuzz/corpus/read_image && cargo +nightly-2026-11-26 fuzz run --target x86_64-unknown-linux-gnu read_image fuzz/corpus/read_image tests/fixtures -- -max_total_time=60 -timeout=5 -rss_limit_mb=1024 -malloc_limit_mb=64 -max_len=131072`
   (`rustup toolchain install nightly-2026-11-26 --profile minimal`; cargo-fuzz 0.13.2:
   `cargo install --locked cargo-fuzz@0.13.2`)
+- OpenAPI document: `backend/api/openapi.json` is generated from the code and committed;
+  a test fails when it is stale. Regenerate: `UPDATE_OPENAPI=1 cargo test -p api --test http`
 - SPA install: `pnpm -C frontend/spa install --frozen-lockfile`
 - SPA format and lint: `pnpm -C frontend/spa format` (CI: `pnpm -C frontend/spa lint`)
 - SPA test: `pnpm -C frontend/spa test` (the license check, then Vitest)

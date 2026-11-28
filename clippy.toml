@@ -6,4 +6,4 @@ allow-unwrap-in-tests = true
 allow-print-in-tests = true
 
 # Proper names that doc comments may write without backticks.
-doc-valid-idents = ["ThumbHash", "ThumbHashes", "UUIDv7", ".."]
+doc-valid-idents = ["ThumbHash", "ThumbHashes", "UUIDv7", "OpenAPI", ".."]
