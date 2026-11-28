@@ -6,3 +6,4 @@ pub mod config;
 pub mod id;
 pub mod logging;
 pub mod metadata;
+pub mod storage;

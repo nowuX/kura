@@ -12,14 +12,23 @@ publish = false
 # Shared dependencies, each pinned to an exact version (`=x.y.z`) published at
 # least one day before it is added. Members inherit them with `workspace = true`.
 [workspace.dependencies]
+blake3 = "=1.8.8"
+bytes = "=1.12.2"
+futures-util = { version = "=0.3.34", default-features = false, features = ["std"] }
+http = "=1.5.0"
+http-body-util = "=0.1.5"
 jiff = { version = "=1.0.3", default-features = false, features = ["std", "tzdb-bundle-always"] }
 kamadak-exif = "=0.6.2"
 num_cpus = "=1.17.0"
 serde = { version = "=1.0.229", features = ["derive"] }
 thiserror = "=2.0.21"
+tokio = { version = "=1.54.1", default-features = false, features = ["fs", "io-util", "sync"] }
 toml = "=1.2.3"
+tower = { version = "=0.5.3", default-features = false, features = ["util"] }
+tower-http = { version = "=0.7.1", default-features = false, features = ["fs"] }
 tracing = "=0.1.44"
 tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["ansi", "fmt", "std"] }
+unicode-normalization = "=0.1.26"
 url = "=2.5.9"
 uuid = { version = "=1.29.3", features = ["v7"] }
 

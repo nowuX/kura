@@ -1,0 +1,409 @@
+//! The `Store` facade on a real temporary folder.
+
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
+
+use bytes::Bytes;
+use common::{
+    id::Id,
+    storage::{DerivedKind, Key, PortableName, Store, StoreError, stored_file_name},
+};
+use futures_util::{StreamExt, stream};
+use http::{Request, StatusCode, header};
+use http_body_util::BodyExt;
+
+/// A temporary data folder, removed on drop.
+struct Root(PathBuf);
+
+impl Root {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!("kura-store-test-{}", Id::generate()));
+        std::fs::create_dir_all(&path).expect("create the root");
+        Self(path)
+    }
+
+    fn store(&self) -> Store {
+        Store::new(self.0.clone())
+    }
+
+    fn file(&self, key: &Key) -> PathBuf {
+        self.0.join(key.as_str())
+    }
+
+    fn staging_is_empty(&self) -> bool {
+        std::fs::read_dir(self.0.join("staging")).map_or(true, |mut dir| dir.next().is_none())
+    }
+}
+
+impl Drop for Root {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn body(chunks: &[&'static [u8]]) -> impl futures_util::Stream<Item = Result<Bytes, io::Error>> {
+    stream::iter(
+        chunks
+            .iter()
+            .map(|c| Ok(Bytes::from_static(c)))
+            .collect::<Vec<_>>(),
+    )
+}
+
+async fn staged(store: &Store, content: &'static [u8]) -> Key {
+    store
+        .write_staging(Id::generate(), body(&[content]))
+        .await
+        .expect("staging write")
+}
+
+fn photo_key(name: &str) -> Key {
+    photo_key_with_suffix(name, 0)
+}
+
+fn photo_key_with_suffix(name: &str, n: u32) -> Key {
+    let user = Id::from_bytes([7; 16]);
+    PortableName::new(name, Id::generate()).library_key(user, jiff::civil::date(2026, 11, 17), n)
+}
+
+#[tokio::test]
+async fn staging_writes_the_whole_body() {
+    let root = Root::new();
+    let store = root.store();
+    let key = store
+        .write_staging(Id::generate(), body(&[b"hello ", b"world"]))
+        .await
+        .expect("staging write");
+    assert!(key.as_str().starts_with("staging/"), "{key}");
+    assert_eq!(
+        std::fs::read(root.file(&key)).expect("read"),
+        b"hello world"
+    );
+}
+
+#[tokio::test]
+async fn a_failing_body_leaves_no_staging_file() {
+    let root = Root::new();
+    let store = root.store();
+    let failing = stream::iter(vec![
+        Ok(Bytes::from_static(b"part")),
+        Err(io::Error::other("connection reset")),
+    ]);
+    let result = store.write_staging(Id::generate(), failing).await;
+    assert!(matches!(result, Err(StoreError::Io(_))), "{result:?}");
+    assert!(root.staging_is_empty(), "the partial file must be gone");
+}
+
+#[tokio::test]
+async fn a_dropped_upload_leaves_no_staging_file() {
+    let root = Root::new();
+    let store = std::sync::Arc::new(root.store());
+    let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Bytes, io::Error>>(1);
+    let body = stream::unfold(receiver, |mut receiver| async move {
+        receiver.recv().await.map(|item| (item, receiver))
+    });
+    let id = Id::generate();
+    let task = tokio::spawn({
+        let store = std::sync::Arc::clone(&store);
+        async move { store.write_staging(id, body).await }
+    });
+    sender
+        .send(Ok(Bytes::from_static(b"first chunk")))
+        .await
+        .expect("send");
+    let path = root.0.join(format!("staging/{id}"));
+    while std::fs::metadata(&path).map_or(true, |m| m.len() < 11) {
+        tokio::task::yield_now().await;
+    }
+    task.abort();
+    let _ = task.await;
+    assert!(!path.exists(), "the staging file must be deleted on drop");
+}
+
+#[tokio::test]
+async fn commit_moves_the_file_and_creates_its_folders() {
+    let root = Root::new();
+    let store = root.store();
+    let staging = staged(&store, b"photo bytes").await;
+    let key = photo_key("IMG_0001.jpg");
+    store.commit(&staging, &key).await.expect("commit");
+    assert_eq!(
+        std::fs::read(root.file(&key)).expect("read"),
+        b"photo bytes"
+    );
+    assert!(!root.file(&staging).exists(), "staging file removed");
+}
+
+#[tokio::test]
+async fn commit_never_overwrites_and_keeps_the_staging_file_for_a_retry() {
+    let root = Root::new();
+    let store = root.store();
+    let first = staged(&store, b"first").await;
+    let key = photo_key("IMG_0001.jpg");
+    store.commit(&first, &key).await.expect("first commit");
+
+    let second = staged(&store, b"second").await;
+    let result = store.commit(&second, &key).await;
+    assert!(
+        matches!(result, Err(StoreError::KeyExists(_))),
+        "{result:?}"
+    );
+    assert!(root.file(&second).exists(), "kept for the retry");
+    assert_eq!(std::fs::read(root.file(&key)).expect("read"), b"first");
+
+    let retry = photo_key_with_suffix("IMG_0001.jpg", 1);
+    store
+        .commit(&second, &retry)
+        .await
+        .expect("retry with a suffix");
+    assert_eq!(std::fs::read(root.file(&retry)).expect("read"), b"second");
+}
+
+#[tokio::test]
+async fn names_that_differ_only_in_case_clash() {
+    let root = Root::new();
+    let store = root.store();
+    let first = staged(&store, b"a").await;
+    store
+        .commit(&first, &photo_key("IMG_0001.jpg"))
+        .await
+        .expect("first commit");
+    let second = staged(&store, b"b").await;
+    let result = store.commit(&second, &photo_key("img_0001.JPG")).await;
+    assert!(
+        matches!(result, Err(StoreError::KeyExists(_))),
+        "{result:?}"
+    );
+    let third = staged(&store, b"c").await;
+    let result = store.commit(&third, &photo_key("ÑANDÚ.jpg")).await;
+    assert!(result.is_ok(), "{result:?}");
+    let fourth = staged(&store, b"d").await;
+    let result = store.commit(&fourth, &photo_key("ñandú.jpg")).await;
+    assert!(
+        matches!(result, Err(StoreError::KeyExists(_))),
+        "non-ASCII case: {result:?}"
+    );
+}
+
+#[tokio::test]
+async fn derived_files_are_named_by_their_own_hash() {
+    let root = Root::new();
+    let store = root.store();
+    let bytes = Bytes::from_static(b"a thumbnail");
+    let key = store
+        .put_derived(DerivedKind::Thumb, "webp", bytes.clone())
+        .await
+        .expect("put derived");
+    let hash = blake3::hash(&bytes).to_hex().to_string();
+    assert_eq!(
+        key.as_str(),
+        format!("derived/thumbs/{}/{hash}.webp", &hash[..2])
+    );
+    assert_eq!(
+        std::fs::read(root.file(&key)).expect("read"),
+        b"a thumbnail"
+    );
+
+    let again = store
+        .put_derived(DerivedKind::Thumb, "webp", bytes)
+        .await
+        .expect("the same bytes again succeed");
+    assert_eq!(again, key);
+    assert!(root.staging_is_empty(), "temporary files removed");
+}
+
+#[tokio::test]
+async fn derived_files_only_take_known_encoder_extensions() {
+    let root = Root::new();
+    let store = root.store();
+    for extension in ["html", "svg", "jpg", "", "webp/../../x"] {
+        let result = store
+            .put_derived(DerivedKind::Preview, extension, Bytes::from_static(b"x"))
+            .await;
+        assert!(
+            matches!(result, Err(StoreError::UnknownExtension(_))),
+            "{extension:?}"
+        );
+    }
+    let preview = store
+        .put_derived(DerivedKind::Preview, "avif", Bytes::from_static(b"p"))
+        .await
+        .expect("avif preview");
+    assert!(
+        preview.as_str().starts_with("derived/previews/"),
+        "{preview}"
+    );
+}
+
+#[tokio::test]
+async fn serve_answers_range_requests() {
+    let root = Root::new();
+    let store = root.store();
+    let staging = staged(&store, b"0123456789").await;
+    let key = photo_key("clip.mp4");
+    store.commit(&staging, &key).await.expect("commit");
+
+    let request = Request::builder()
+        .header(header::RANGE, "bytes=2-5")
+        .body(())
+        .expect("request");
+    let response = store.serve(&key, request).await;
+    assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+    let content = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    assert_eq!(&content[..], b"2345");
+
+    let missing = store
+        .serve(&photo_key("missing.jpg"), Request::new(()))
+        .await;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn local_file_is_the_real_path() {
+    let root = Root::new();
+    let store = root.store();
+    let key = photo_key("a.jpg");
+    assert_eq!(store.local_file(&key), root.file(&key));
+}
+
+#[tokio::test]
+async fn delete_counts_a_missing_file_as_deleted() {
+    let root = Root::new();
+    let store = root.store();
+    let staging = staged(&store, b"x").await;
+    store.delete(&staging).await.expect("delete");
+    assert!(!root.file(&staging).exists());
+    store
+        .delete(&staging)
+        .await
+        .expect("deleting again is fine");
+}
+
+#[tokio::test]
+async fn list_walks_regular_files_without_following_links() {
+    let root = Root::new();
+    let store = root.store();
+    let a = staged(&store, b"a").await;
+    let b = staged(&store, b"b").await;
+    let photo = photo_key("p.jpg");
+    let c = staged(&store, b"c").await;
+    store.commit(&c, &photo).await.expect("commit");
+    std::os::unix::fs::symlink("/etc", root.0.join("library/link")).expect("symlink");
+
+    let mut staging: Vec<Key> = collect(&store, "staging").await;
+    staging.sort();
+    let mut expected = vec![a, b];
+    expected.sort();
+    assert_eq!(staging, expected);
+    assert_eq!(collect(&store, "library").await, vec![photo]);
+    assert!(
+        collect(&store, "exports").await.is_empty(),
+        "missing prefix"
+    );
+}
+
+async fn collect(store: &Store, prefix: &str) -> Vec<Key> {
+    store
+        .list(prefix)
+        .map(|key| key.expect("list entry"))
+        .collect()
+        .await
+}
+
+#[test]
+fn library_keys_from_a_client_name() {
+    let key = photo_key(&stored_file_name("../Fiesta: día 1.JPG"));
+    assert!(
+        key.as_str()
+            .ends_with("/2026/2026-11-17/_Fiesta_ día 1.JPG"),
+        "{key}"
+    );
+    assert!(Key::parse(key.as_str()).is_ok(), "a built key parses back");
+}
+
+#[tokio::test]
+async fn a_failed_commit_deletes_the_staging_file() {
+    let root = Root::new();
+    let store = root.store();
+    // A regular file where the user's folder should be.
+    std::fs::create_dir_all(root.0.join("library")).expect("library");
+    std::fs::write(
+        root.0.join(format!("library/{}", Id::from_bytes([7; 16]))),
+        b"x",
+    )
+    .expect("blocking file");
+    let staging = staged(&store, b"photo").await;
+    let result = store.commit(&staging, &photo_key("a.jpg")).await;
+    assert!(matches!(result, Err(StoreError::Io(_))), "{result:?}");
+    assert!(!root.file(&staging).exists(), "staging file removed");
+}
+
+#[tokio::test]
+async fn concurrent_commits_to_one_name_let_exactly_one_win() {
+    let root = Root::new();
+    let store = std::sync::Arc::new(root.store());
+    let mut tasks = Vec::new();
+    for (index, name) in ["IMG.jpg", "img.JPG", "Img.jpg", "IMG.jpg"]
+        .into_iter()
+        .enumerate()
+    {
+        let store = std::sync::Arc::clone(&store);
+        let content: &'static [u8] = [&b"0"[..], b"1", b"2", b"3"][index];
+        tasks.push(tokio::spawn(async move {
+            let staging = staged(&store, content).await;
+            store.commit(&staging, &photo_key(name)).await
+        }));
+    }
+    let mut won = 0;
+    for task in tasks {
+        match task.await.expect("task") {
+            Ok(()) => won += 1,
+            Err(StoreError::KeyExists(_)) => {}
+            Err(error) => panic!("unexpected {error}"),
+        }
+    }
+    assert_eq!(won, 1, "one name, ignoring case, one file");
+}
+
+#[tokio::test]
+async fn list_refuses_prefixes_outside_the_layout() {
+    let root = Root::new();
+    let store = root.store();
+    for prefix in [
+        "/etc",
+        "..",
+        "../",
+        "db",
+        "",
+        "library/../..",
+        "staging/./x",
+    ] {
+        let items: Vec<Result<Key, StoreError>> = store.list(prefix).collect().await;
+        assert!(
+            matches!(items.as_slice(), [Err(StoreError::InvalidPrefix(_))]),
+            "{prefix:?}: {items:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn list_does_not_follow_a_linked_prefix() {
+    let root = Root::new();
+    let store = root.store();
+    std::os::unix::fs::symlink("/etc", root.0.join("exports")).expect("symlink");
+    assert_eq!(collect(&store, "exports").await, Vec::<Key>::new());
+    assert_eq!(collect(&store, "exports/").await, Vec::<Key>::new());
+}
+
+#[test]
+fn keys_from_outside_are_checked() {
+    assert!(Key::parse("library/../db/kura.sqlite").is_err());
+    assert!(Path::new(Key::parse("staging/x").expect("valid").as_str()).is_relative());
+}
