@@ -1,7 +1,7 @@
 # AGENTS.md
 
-Kura: self-hosted photo and video manager in Rust (AGPL-3.0). The repo is in the
-specification phase: `design/` is the product; no code exists yet.
+Kura: self-hosted photo and video manager in Rust (AGPL-3.0). `design/` is the
+product: the code implements it, phase by phase (see `design/roadmap.md`).
 
 ## Read first
 - `design/README.md`: principles and the map of fragments. Read it, then only the
@@ -10,9 +10,42 @@ specification phase: `design/` is the product; no code exists yet.
 - `design/roadmap.md`: phases (alpha 0.1 to 0.6 with the MVP, beta 0.7 to 1.0, In the
   roadmap, Not on the roadmap).
 
+## Layout
+- Cargo workspace at the root: `backend/common` (lib), `backend/api` and
+  `backend/codec` (binaries `api` and `codec`). `cli/` arrives in 0.6.
+- `frontend/spa`: Vite + React + TypeScript, managed with pnpm.
+- Pinned toolchains: `rust-toolchain.toml`, `frontend/spa/.node-version` and
+  `packageManager` in `frontend/spa/package.json`.
+
+## Commands
+Run from the repo root; CI (`.github/workflows/ci.yml`) runs the same ones.
+- Rust format: `cargo fmt --all` (CI: `cargo fmt --all --check`)
+- Rust lint: `cargo clippy --workspace --all-targets --locked -- -D warnings`
+- Rust test: `cargo test --workspace --locked`
+- SPA install: `pnpm -C frontend/spa install --frozen-lockfile`
+- SPA format and lint: `pnpm -C frontend/spa format` (CI: `pnpm -C frontend/spa lint`)
+- SPA test: `pnpm -C frontend/spa test`
+- SPA build: `pnpm -C frontend/spa build`
+
+## Dependencies
+- Exact versions only, each published at least one day before it is added.
+- Rust: declare it once in `[workspace.dependencies]` as `"=x.y.z"` and inherit it with
+  `workspace = true`. Cargo has no stable release-age setting, so check the version's
+  publish date on crates.io before adding it. `Cargo.lock` is committed.
+- pnpm: `frontend/spa/pnpm-workspace.yaml` sets `saveExact` and `minimumReleaseAge`.
+  Never add `minimumReleaseAgeExclude`. `pnpm-lock.yaml` is committed.
+- GitHub Actions are pinned by commit SHA, with the tag in a comment.
+
+## Working on a phase
+- Each phase is split into sub-steps in `./tmp/phase-<version>-steps.md`, with the rules
+  every round follows. Do only the current sub-step and leave every test green.
+- Build what `design/` says for that phase and nothing from a later one.
+- If the code exposes a gap or a contradiction in the spec, stop and ask.
+- Agents never commit, push or tag; the owner does.
+
 ## Working on the spec
 - The spec holds decisions only: no research notes, benchmarks, alternatives
-  considered or drafts. Those go in a scratch directory outside the repo.
+  considered or drafts. Those go in `./tmp/` (gitignored).
 - The roadmap changes only when the user decides: never add a feature, or move
   one between phases, on your own. New features come from user requests.
 - Prefer the simplest design with the least logic. No abstraction before a
