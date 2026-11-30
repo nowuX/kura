@@ -23,6 +23,9 @@ Run from the repo root; CI (`.github/workflows/ci.yml`) runs the same ones.
 - Rust lint: `cargo clippy --workspace --all-targets --locked -- -D warnings`
 - Rust test: `cargo deny check licenses advisories && cargo test --workspace --locked`
   (cargo-deny 0.22.2: `cargo install --locked cargo-deny@0.22.2`; config in `deny.toml`)
+- `codec` links libvips 8.15 or newer, built with lcms2 and with AVIF through aom, so its
+  build and tests need the development files (Debian and Ubuntu: `libvips-dev
+  libheif-plugin-aomenc libheif-plugin-aomdec`; Arch: `libvips libheif aom`)
 - Rust fuzz, part of the tests (a bounded run of the metadata reader, seeded with
   `backend/common/tests/fixtures`), from `backend/common`:
   `mkdir -p fuzz/corpus/read_image && cargo +nightly-2026-11-26 fuzz run --target x86_64-unknown-linux-gnu read_image fuzz/corpus/read_image tests/fixtures -- -max_total_time=60 -timeout=5 -rss_limit_mb=1024 -malloc_limit_mb=64 -max_len=131072`

@@ -17,6 +17,11 @@ jobs:
           persist-credentials: false
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain install
+      - name: Install libvips with AVIF (what codec links)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libvips-dev libheif-plugin-aomenc libheif-plugin-aomdec
       - name: Format
         run: cargo fmt --all --check
       - name: Lint

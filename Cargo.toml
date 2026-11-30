@@ -36,6 +36,7 @@ serde_path_to_error = "=0.1.20"
 serde_urlencoded = "=0.7.1"
 sqlx = { version = "=0.9.1", default-features = false, features = ["macros", "migrate", "runtime-tokio", "sqlite-bundled"] }
 thiserror = "=2.0.21"
+thumbhash = "=0.1.0"
 tokio = { version = "=1.54.1", default-features = false, features = ["fs", "io-util", "sync"] }
 toml = "=1.2.3"
 tower = { version = "=0.5.3", default-features = false, features = ["util"] }

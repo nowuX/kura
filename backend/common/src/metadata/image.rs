@@ -67,6 +67,21 @@ impl Orientation {
         }
     }
 
+    /// The EXIF value, the inverse of [`Orientation::from_exif`].
+    #[must_use]
+    pub fn to_exif(self) -> u8 {
+        match self {
+            Self::Normal => 1,
+            Self::MirrorHorizontal => 2,
+            Self::Rotate180 => 3,
+            Self::MirrorVertical => 4,
+            Self::Transpose => 5,
+            Self::Rotate90 => 6,
+            Self::Transverse => 7,
+            Self::Rotate270 => 8,
+        }
+    }
+
     /// Whether displaying swaps width and height.
     #[must_use]
     pub fn swaps_dimensions(self) -> bool {
