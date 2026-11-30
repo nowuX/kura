@@ -7,6 +7,8 @@ import { Button } from "@/components/ui/button";
 import { errorMessage } from "@/errors/messages";
 import { m } from "@/paraglide/messages";
 import { nextAddress } from "@/session";
+import { Failure } from "./failure";
+import { Loading } from "./loading";
 
 const route = getRouteApi("/login");
 
@@ -60,6 +62,22 @@ export function Login() {
       <p className="text-center text-sm text-muted-foreground">
         {m.forgot_password()}
       </p>
+    </EntryPage>
+  );
+}
+
+export function LoginLoading() {
+  return (
+    <EntryPage title={m.login_title()}>
+      <Loading />
+    </EntryPage>
+  );
+}
+
+export function LoginFailure({ error }: { error: unknown }) {
+  return (
+    <EntryPage title={m.login_title()}>
+      <Failure error={error} />
     </EntryPage>
   );
 }

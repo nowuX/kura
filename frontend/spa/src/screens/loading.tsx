@@ -1,5 +1,5 @@
 import { LoaderCircle } from "lucide-react";
-import { Centered, Page } from "@/components/centered";
+import { Centered } from "@/components/centered";
 import { m } from "@/paraglide/messages";
 
 export function Loading() {
@@ -16,13 +16,5 @@ export function Loading() {
         {m.loading()}
       </p>
     </Centered>
-  );
-}
-
-export function LoadingPage() {
-  return (
-    <Page>
-      <Loading />
-    </Page>
   );
 }

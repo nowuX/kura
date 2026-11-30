@@ -1,6 +1,6 @@
 import { useQueryErrorResetBoundary } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
-import { Centered, Page } from "@/components/centered";
+import { Centered } from "@/components/centered";
 import { Button } from "@/components/ui/button";
 import { errorMessage } from "@/errors/messages";
 import { m } from "@/paraglide/messages";
@@ -21,13 +21,5 @@ export function Failure({ error }: { error: unknown }) {
         {m.retry()}
       </Button>
     </Centered>
-  );
-}
-
-export function FailurePage({ error }: { error: unknown }) {
-  return (
-    <Page>
-      <Failure error={error} />
-    </Page>
   );
 }

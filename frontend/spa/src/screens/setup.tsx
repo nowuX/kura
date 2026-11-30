@@ -9,6 +9,8 @@ import { Button } from "@/components/ui/button";
 import { ApiError } from "@/errors/api-error";
 import { entryMessage, errorMessage } from "@/errors/messages";
 import { m } from "@/paraglide/messages";
+import { Failure } from "./failure";
+import { Loading } from "./loading";
 
 const LOG_COMMAND = "docker compose logs api";
 const FIELDS = ["code", "name", "password"] as const;
@@ -117,5 +119,21 @@ function fieldErrors(
       const entry = error.entries.find((entry) => entry.field === field);
       return entry ? [[field, entryMessage(entry)]] : [];
     }),
+  );
+}
+
+export function SetupLoading() {
+  return (
+    <EntryPage title={m.setup_title()}>
+      <Loading />
+    </EntryPage>
+  );
+}
+
+export function SetupFailure({ error }: { error: unknown }) {
+  return (
+    <EntryPage title={m.setup_title()}>
+      <Failure error={error} />
+    </EntryPage>
   );
 }

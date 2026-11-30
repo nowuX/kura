@@ -104,10 +104,17 @@ test("any other address is not found", async () => {
   }
 });
 
-test.each(["/", "/login"])("%s says why it cannot load", async (path) => {
+test.each([
+  ["/", "Upload"],
+  ["/login", "Source code"],
+])("%s says why it cannot load, in its place", async (path, place) => {
   const errors = [{ code: "auth.busy", message: "" }];
   me = () => Response.json({ errors }, { status: 429 });
   const { html } = await open(path);
   expect(html).toContain("Too many attempts, wait a moment.");
   expect(html).toContain("Try again");
+  expect(html).toContain(place);
+  expect(html).not.toContain("Account menu");
+  expect(html).not.toContain("<form");
+  expect(html.match(/<main/g)).toHaveLength(1);
 });

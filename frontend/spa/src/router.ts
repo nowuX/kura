@@ -8,14 +8,14 @@ import {
 } from "@tanstack/react-router";
 import { meOptions, statusOptions } from "@/api/@tanstack/react-query.gen";
 import { isUnauthorized } from "./errors/api-error";
-import { Failure, FailurePage } from "./screens/failure";
-import { Loading, LoadingPage } from "./screens/loading";
-import { Login } from "./screens/login";
+import { Failure } from "./screens/failure";
+import { Loading } from "./screens/loading";
+import { Login, LoginFailure, LoginLoading } from "./screens/login";
 import { NotFound, NotFoundPage } from "./screens/not-found";
 import { Photos } from "./screens/photos";
-import { Setup } from "./screens/setup";
+import { Setup, SetupFailure, SetupLoading } from "./screens/setup";
 import type { Session } from "./session";
-import { Shell } from "./shell/shell";
+import { Shell, ShellFailure, ShellLoading } from "./shell/shell";
 
 const root = createRootRouteWithContext<{
   queryClient: QueryClient;
@@ -24,16 +24,12 @@ const root = createRootRouteWithContext<{
   notFoundComponent: NotFoundPage,
 });
 
-/** What stands for a route outside the shell until it is ready, or if it fails. */
-const standalone = {
-  pendingComponent: LoadingPage,
-  errorComponent: FailurePage,
-};
-
 const login = createRoute({
   getParentRoute: () => root,
   path: "/login",
   component: Login,
+  pendingComponent: LoginLoading,
+  errorComponent: LoginFailure,
   validateSearch: ({ next }: Record<string, unknown>): { next?: string } =>
     typeof next === "string" ? { next } : {},
   beforeLoad: async ({ context: { queryClient } }) => {
@@ -44,27 +40,30 @@ const login = createRoute({
       throw redirect({ to: "/", replace: true });
     }
   },
-  ...standalone,
 });
 
 const setup = createRoute({
   getParentRoute: () => root,
   path: "/setup",
   component: Setup,
+  pendingComponent: SetupLoading,
+  errorComponent: SetupFailure,
   beforeLoad: async ({ context: { queryClient } }) => {
     if (!(await needsSetup(queryClient))) {
       throw redirect({ to: "/login", replace: true });
     }
   },
-  ...standalone,
 });
 
 const shell = createRoute({
   getParentRoute: () => root,
   id: "shell",
   component: Shell,
-  ...standalone,
-  loader: async ({ context: { queryClient }, location }) => {
+  pendingComponent: ShellLoading,
+  errorComponent: ShellFailure,
+  // Nothing inside the shell starts before the session is known: `beforeLoad`
+  // runs from the outside in, while loaders run all at once.
+  beforeLoad: async ({ context: { queryClient }, location }) => {
     try {
       await queryClient.ensureQueryData(meOptions());
     } catch (error) {
@@ -127,7 +126,7 @@ export function createAppRouter(
     history,
     // An unknown address has no shell around it.
     notFoundMode: "root",
-    defaultPendingMs: 0,
+    defaultPendingMs: 200,
     defaultPendingMinMs: 0,
     defaultPendingComponent: Loading,
     defaultErrorComponent: Failure,
