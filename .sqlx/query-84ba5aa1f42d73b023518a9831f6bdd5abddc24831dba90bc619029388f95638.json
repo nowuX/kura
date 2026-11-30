@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT thumb_key IS NOT NULL AS \"has_result!: bool\" FROM contents WHERE hash = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "has_result!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "84ba5aa1f42d73b023518a9831f6bdd5abddc24831dba90bc619029388f95638"
+}

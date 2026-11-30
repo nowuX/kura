@@ -10,6 +10,120 @@
     "version": "0.1.0"
   },
   "paths": {
+    "/api/v1/assets": {
+      "post": {
+        "tags": [
+          "assets"
+        ],
+        "summary": "Uploads one file, the raw request body, into the caller's library.",
+        "operationId": "upload",
+        "parameters": [
+          {
+            "name": "filename",
+            "in": "query",
+            "description": "The file's name, up to 1024 bytes of UTF-8",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "mtime",
+            "in": "query",
+            "description": "The file's modification time, Unix milliseconds",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "tz",
+            "in": "query",
+            "description": "The client's IANA time zone",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "$ref": "#/components/schemas/FileBytes"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Asset"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "request.invalid, asset.empty or asset.filename_too_long",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid token, or it stopped being valid during the upload"
+          },
+          "403": {
+            "description": "request.origin_invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "asset.duplicate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "411": {
+            "description": "request.length_required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "asset.unsupported_format",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/auth/login": {
       "post": {
         "tags": [
@@ -247,6 +361,61 @@
   },
   "components": {
     "schemas": {
+      "Asset": {
+        "type": "object",
+        "description": "An asset as a timeline shows it.",
+        "required": [
+          "id",
+          "captured_at",
+          "width",
+          "height",
+          "type",
+          "state"
+        ],
+        "properties": {
+          "captured_at": {
+            "type": "string",
+            "description": "The local capture date-time, `YYYY-MM-DDTHH:MM:SS.sss`."
+          },
+          "height": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Display height in pixels.",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/AssetState"
+          },
+          "type": {
+            "$ref": "#/components/schemas/AssetType"
+          },
+          "width": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Display width in pixels.",
+            "minimum": 0
+          }
+        }
+      },
+      "AssetState": {
+        "type": "string",
+        "description": "Whether an asset's thumbnail and preview can be shown.",
+        "enum": [
+          "processing",
+          "ready",
+          "failed"
+        ]
+      },
+      "AssetType": {
+        "type": "string",
+        "description": "What an asset is.",
+        "enum": [
+          "photo"
+        ]
+      },
       "ErrorBody": {
         "type": "object",
         "description": "The body of every error answer.",
@@ -270,6 +439,13 @@
           "message"
         ],
         "properties": {
+          "asset_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Only on `asset.duplicate`: the asset the user already has."
+          },
           "code": {
             "type": "string"
           },
@@ -299,6 +475,11 @@
             "minimum": 0
           }
         }
+      },
+      "FileBytes": {
+        "type": "string",
+        "format": "binary",
+        "description": "The raw bytes of a file, streamed as the request body."
       },
       "LoginKind": {
         "type": "string",

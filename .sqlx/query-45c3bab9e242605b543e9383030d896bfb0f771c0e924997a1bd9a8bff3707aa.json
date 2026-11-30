@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS (\n               SELECT 1 FROM jobs WHERE content_hash = ? AND stage = ? AND state = 'failed'\n           ) AS \"failed!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "failed!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "45c3bab9e242605b543e9383030d896bfb0f771c0e924997a1bd9a8bff3707aa"
+}

@@ -22,6 +22,13 @@ impl Id {
         Self(Uuid::from_bytes(bytes))
     }
 
+    /// The millisecond it was generated in, as Unix time: its first 48 bits.
+    #[must_use]
+    pub const fn unix_millis(&self) -> i64 {
+        let id = self.as_bytes();
+        i64::from_be_bytes([0, 0, id[0], id[1], id[2], id[3], id[4], id[5]])
+    }
+
     /// The 16 bytes it is stored as.
     #[must_use]
     pub const fn as_bytes(&self) -> &[u8; 16] {
@@ -51,6 +58,18 @@ mod tests {
     #[test]
     fn ids_are_version_7() {
         assert_eq!(Id::generate().0.get_version_num(), 7);
+    }
+
+    #[test]
+    fn ids_carry_the_millisecond_they_were_generated_in() {
+        let now = || jiff::Timestamp::now().as_millisecond();
+        let before = now();
+        let millis = Id::generate().unix_millis();
+        // Generating many ids in one millisecond can run slightly ahead of the clock.
+        assert!(
+            (before - 1..=now() + 1000).contains(&millis),
+            "{millis} from {before}"
+        );
     }
 
     #[test]

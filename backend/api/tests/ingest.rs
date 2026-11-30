@@ -1,0 +1,671 @@
+//! Uploads through the real router: the gates, staging, checks, duplicates,
+//! the re-check before the insert and what ends up stored.
+
+use std::{
+    io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use api::{
+    accounts::{auth::now_ms, token::Secret},
+    app::{AppState, Settings, router},
+    ingest,
+    jobs::{MAX_ATTEMPTS, Stage},
+    repository::{Claim, NewSession, NewUser, Repository},
+};
+use axum::body::Body;
+use bytes::Bytes;
+use common::{
+    config::{Limits, PublicUrl},
+    id::Id,
+    storage::Store,
+};
+use futures_util::{StreamExt, stream};
+use http::{Request, Response, StatusCode, header};
+use http_body_util::BodyExt;
+use serde_json::Value;
+use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+use tower::ServiceExt;
+
+const ORIGIN: &str = "https://photos.example.com";
+/// 2024-06-15T10:30:05.250Z.
+const MTIME: i64 = 1_718_447_405_250;
+const QUERY: &str = "filename=IMG_0001.jpg&mtime=1718447405250";
+
+struct Instance {
+    state: AppState,
+    data: PathBuf,
+    owner: Id,
+    session: Secret,
+}
+
+fn fixture(name: &str) -> Vec<u8> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../common/tests/fixtures")
+        .join(name);
+    std::fs::read(path).expect("read the fixture")
+}
+
+impl Instance {
+    async fn new() -> Self {
+        let data =
+            Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("ingest-{}", Id::generate()));
+        let repository = Repository::open(&data).await.expect("open the database");
+        let owner = Id::generate();
+        repository
+            .create_owner(NewUser {
+                id: owner,
+                name: "owner",
+                name_key: "owner",
+                password_hash: "not checked by these tests",
+                now: now_ms(),
+            })
+            .await
+            .expect("create the owner");
+        let settings = Settings {
+            public_url: PublicUrl::parse(ORIGIN).expect("public_url"),
+            trusted_proxies: vec![],
+            limits: Limits::default(),
+        };
+        let state = AppState::new(repository, Store::new(data.clone()), settings, None);
+        let mut instance = Self {
+            state,
+            data,
+            owner,
+            session: Secret::generate(),
+        };
+        instance.session = instance.session(owner).await;
+        instance
+    }
+
+    async fn session(&self, user_id: Id) -> Secret {
+        let secret = Secret::generate();
+        let now = now_ms();
+        self.state
+            .repository()
+            .create_session(NewSession {
+                id: Id::generate(),
+                user_id,
+                secret_hash: &secret.hash(),
+                name: "Firefox on Linux",
+                now,
+                expires_at: now + 1_000_000,
+                keep: 10,
+            })
+            .await
+            .expect("create a session");
+        secret
+    }
+
+    /// Another active user with a session.
+    async fn other_user(&self) -> (Id, Secret) {
+        let id = Id::generate();
+        sqlx::query(
+            "INSERT INTO users (id, name, name_key, password_hash, created_at)
+             VALUES (?, 'other', 'other', 'x', 0)",
+        )
+        .bind(id.as_bytes().as_slice())
+        .execute(&mut self.database().await)
+        .await
+        .expect("insert a user");
+        (id, self.session(id).await)
+    }
+
+    async fn send(&self, request: Request<Body>) -> (Response<Body>, Value) {
+        send(self.state.clone(), request).await
+    }
+
+    async fn upload(&self, query: &str, bytes: Vec<u8>) -> (Response<Body>, Value) {
+        self.send(upload_request(&self.session, query, bytes)).await
+    }
+
+    async fn database(&self) -> SqliteConnection {
+        let options = SqliteConnectOptions::new().filename(self.data.join("db/kura.sqlite"));
+        SqliteConnection::connect_with(&options)
+            .await
+            .expect("connect")
+    }
+
+    async fn count(&self, table: &str) -> i64 {
+        let query = format!("SELECT COUNT(*) FROM {table}");
+        sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+            .fetch_one(&mut self.database().await)
+            .await
+            .expect("count")
+    }
+
+    async fn files(&self, prefix: &str) -> Vec<String> {
+        let mut files: Vec<String> = self
+            .state
+            .store()
+            .list(prefix)
+            .map(|key| key.expect("list").to_string())
+            .collect()
+            .await;
+        files.sort();
+        files
+    }
+
+    /// Nothing was kept of a refused upload.
+    async fn assert_nothing_stored(&self, case: &str) {
+        assert_eq!(self.files("staging").await, [""; 0], "staging, {case}");
+        assert_eq!(self.files("library").await, [""; 0], "library, {case}");
+        for table in ["assets", "contents", "jobs"] {
+            assert_eq!(self.count(table).await, 0, "{table}, {case}");
+        }
+    }
+}
+
+async fn send(state: AppState, request: Request<Body>) -> (Response<Body>, Value) {
+    let response = router(state)
+        .oneshot(request)
+        .await
+        .expect("the router never fails");
+    let (parts, body) = response.into_parts();
+    let bytes = body.collect().await.expect("body").to_bytes();
+    let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (Response::from_parts(parts, Body::empty()), json)
+}
+
+fn request(session: &Secret, query: &str, length: Option<&str>, body: Body) -> Request<Body> {
+    let mut builder = Request::post(format!("/api/v1/assets?{query}"))
+        .header(header::ORIGIN, ORIGIN)
+        .header(
+            header::COOKIE,
+            format!("__Host-kura_session={}", session.expose()),
+        );
+    if let Some(length) = length {
+        builder = builder.header(header::CONTENT_LENGTH, length);
+    }
+    builder.body(body).expect("request")
+}
+
+fn upload_request(session: &Secret, query: &str, bytes: Vec<u8>) -> Request<Body> {
+    let length = bytes.len().to_string();
+    request(session, query, Some(&length), Body::from(bytes))
+}
+
+fn code(body: &Value) -> &str {
+    body["errors"][0]["code"].as_str().unwrap_or_default()
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct StoredAsset {
+    id: Vec<u8>,
+    key: String,
+    file_name: String,
+    search_text: String,
+    size: i64,
+    uploaded_at: i64,
+    captured_at: String,
+    capture_offset: Option<i64>,
+    captured_at_file: String,
+    capture_offset_file: Option<i64>,
+}
+
+async fn stored_asset(instance: &Instance) -> StoredAsset {
+    sqlx::query_as("SELECT * FROM assets")
+        .fetch_one(&mut instance.database().await)
+        .await
+        .expect("the only asset")
+}
+
+#[tokio::test]
+async fn an_upload_is_stored_and_queued() {
+    let instance = Instance::new().await;
+    let bytes = fixture("full-exif.jpg");
+    let hash = blake3::hash(&bytes);
+    let (response, body) = instance
+        .upload(
+            "filename=Jose%CC%81.JPG&mtime=0&tz=Asia%2FTokyo",
+            bytes.clone(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::CREATED, "{body}");
+    assert_eq!(body["type"], "photo");
+    assert_eq!(body["state"], "processing");
+
+    let asset = stored_asset(&instance).await;
+    let id = Id::from_bytes(asset.id.as_slice().try_into().expect("16 bytes"));
+    assert_eq!(body["id"], id.to_string());
+    assert_eq!(asset.uploaded_at, id.unix_millis());
+    assert_eq!(asset.file_name, "José.JPG");
+    assert_eq!(asset.search_text, "jose.jpg");
+    assert_eq!(asset.size, i64::try_from(bytes.len()).expect("small"));
+    assert_eq!(body["captured_at"], asset.captured_at.as_str());
+    assert_eq!(asset.captured_at, asset.captured_at_file);
+    assert_eq!(asset.capture_offset, asset.capture_offset_file);
+    let date = &asset.captured_at[..10];
+    assert_eq!(
+        asset.key,
+        format!("library/{}/{}/{date}/José.JPG", instance.owner, &date[..4]),
+        "EXIF wins over mtime"
+    );
+    assert_ne!(&date[..4], "1970", "EXIF wins over mtime");
+    assert_eq!(
+        std::fs::read(instance.data.join(&asset.key)).expect("original"),
+        bytes
+    );
+    assert_eq!(instance.files("staging").await, [""; 0], "moved out");
+
+    let (content, format): (Vec<u8>, String) = sqlx::query_as("SELECT hash, format FROM contents")
+        .fetch_one(&mut instance.database().await)
+        .await
+        .expect("the content");
+    assert_eq!(
+        (content.as_slice(), format.as_str()),
+        (hash.as_bytes().as_slice(), "jpeg")
+    );
+    let (job, priority, user): (Vec<u8>, String, Vec<u8>) =
+        sqlx::query_as("SELECT content_hash, priority, user_id FROM jobs")
+            .fetch_one(&mut instance.database().await)
+            .await
+            .expect("the job");
+    assert_eq!(job, hash.as_bytes());
+    assert_eq!(priority, "interactive", "a session upload");
+    assert_eq!(user, instance.owner.as_bytes());
+}
+
+#[tokio::test]
+async fn a_photo_without_exif_takes_its_mtime_in_the_clients_zone() {
+    let instance = Instance::new().await;
+    let query = format!("filename=a.png&mtime={MTIME}&tz=Asia%2FTokyo");
+    let (response, body) = instance.upload(&query, fixture("plain.png")).await;
+    assert_eq!(response.status(), StatusCode::CREATED, "{body}");
+    assert_eq!(body["captured_at"], "2024-06-15T19:30:05.250");
+    let asset = stored_asset(&instance).await;
+    assert_eq!(asset.capture_offset, Some(9 * 3600));
+    assert!(
+        asset.key.ends_with("/2024/2024-06-15/a.png"),
+        "{}",
+        asset.key
+    );
+}
+
+#[tokio::test]
+async fn the_size_is_the_displayed_one() {
+    let instance = Instance::new().await;
+    let (_, plain) = instance.upload(QUERY, fixture("plain.jpg")).await;
+    let (_, rotated) = instance.upload(QUERY, fixture("rotated-plain.jpg")).await;
+    assert_eq!(plain["width"], rotated["height"], "{plain} {rotated}");
+    assert_eq!(plain["height"], rotated["width"], "{plain} {rotated}");
+}
+
+#[tokio::test]
+async fn name_clashes_get_a_suffix_ignoring_case() {
+    let instance = Instance::new().await;
+    for (name, file) in [("a.jpg", "plain.jpg"), ("A.jpg", "progressive.jpg")] {
+        let query = format!("filename={name}&mtime={MTIME}");
+        let (response, body) = instance.upload(&query, fixture(file)).await;
+        assert_eq!(response.status(), StatusCode::CREATED, "{body}");
+    }
+    let names: Vec<String> = instance
+        .files("library")
+        .await
+        .iter()
+        .map(|key| key.rsplit('/').next().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(names, ["A_1.jpg", "a.jpg"]);
+}
+
+#[tokio::test]
+async fn uploads_need_a_token_and_the_site_origin() {
+    let instance = Instance::new().await;
+    let mut no_token = upload_request(&instance.session, QUERY, fixture("plain.jpg"));
+    no_token.headers_mut().remove(header::COOKIE);
+    assert_eq!(
+        instance.send(no_token).await.0.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let mut foreign = upload_request(&instance.session, QUERY, fixture("plain.jpg"));
+    foreign.headers_mut().remove(header::ORIGIN);
+    let (response, body) = instance.send(foreign).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(code(&body), "request.origin_invalid");
+    instance
+        .assert_nothing_stored("refused before the body")
+        .await;
+}
+
+#[tokio::test]
+async fn the_gates_answer_before_the_body_is_read() {
+    let instance = Instance::new().await;
+    let unread = || Body::from_stream(stream::pending::<Result<Bytes, io::Error>>());
+    for (query, length, status, expected) in [
+        (
+            QUERY,
+            None,
+            StatusCode::LENGTH_REQUIRED,
+            "request.length_required",
+        ),
+        (QUERY, Some("0"), StatusCode::BAD_REQUEST, "asset.empty"),
+        (
+            QUERY,
+            Some("ten"),
+            StatusCode::BAD_REQUEST,
+            "request.invalid",
+        ),
+        (
+            "mtime=1",
+            Some("9"),
+            StatusCode::BAD_REQUEST,
+            "request.invalid",
+        ),
+        (
+            "filename=a",
+            Some("9"),
+            StatusCode::BAD_REQUEST,
+            "request.invalid",
+        ),
+    ] {
+        let sent = instance.send(request(&instance.session, query, length, unread()));
+        let (response, body) = tokio::time::timeout(Duration::from_secs(5), sent)
+            .await
+            .expect("answered without the body");
+        assert_eq!(
+            (response.status(), code(&body)),
+            (status, expected),
+            "{query} {length:?}"
+        );
+    }
+    instance.assert_nothing_stored("gates").await;
+}
+
+#[tokio::test]
+async fn a_body_that_is_not_its_declared_length_is_refused() {
+    let instance = Instance::new().await;
+    let bytes = fixture("plain.jpg");
+    for (case, length) in [
+        ("too long", bytes.len() - 1),
+        ("too short", bytes.len() + 1),
+    ] {
+        let length = length.to_string();
+        let sent = request(
+            &instance.session,
+            QUERY,
+            Some(&length),
+            Body::from(bytes.clone()),
+        );
+        let (response, body) = instance.send(sent).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{case}");
+        assert_eq!(code(&body), "request.invalid", "{case}");
+        instance.assert_nothing_stored(case).await;
+    }
+    let length = bytes.len().to_string();
+    let broken = Body::from_stream(stream::iter([
+        Ok(Bytes::from(bytes)),
+        Err(io::Error::other("connection reset")),
+    ]));
+    let (response, _) = instance
+        .send(request(&instance.session, QUERY, Some(&length), broken))
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    instance.assert_nothing_stored("broken").await;
+}
+
+#[tokio::test]
+async fn an_upload_whose_client_goes_away_leaves_nothing() {
+    let instance = Instance::new().await;
+    let (started, has_started) = tokio::sync::oneshot::channel();
+    let mut started = Some(started);
+    let body = Body::from_stream(
+        stream::once(async { Ok::<_, io::Error>(Bytes::from_static(b"\xFF\xD8\xFF")) }).chain(
+            stream::poll_fn(move |_| {
+                if let Some(started) = started.take() {
+                    let _ = started.send(());
+                }
+                std::task::Poll::Pending
+            }),
+        ),
+    );
+    let sent = request(&instance.session, QUERY, Some("1000"), body);
+    let upload = tokio::spawn(send(instance.state.clone(), sent));
+    has_started.await.expect("the first chunk was read");
+    assert_eq!(instance.files("staging").await.len(), 1, "in progress");
+    upload.abort();
+    let _ = upload.await;
+    instance.assert_nothing_stored("client gone").await;
+}
+
+#[tokio::test]
+async fn a_stop_waits_for_the_uploads_being_finalized() {
+    let instance = Instance::new().await;
+    let stopping = instance.state.finish_uploads().await;
+    let upload = tokio::spawn(send(
+        instance.state.clone(),
+        upload_request(&instance.session, QUERY, fixture("plain.jpg")),
+    ));
+    while instance.files("staging").await.is_empty() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        instance.files("library").await,
+        [""; 0],
+        "nothing is committed once stopping"
+    );
+    drop(stopping);
+    let (response, _) = upload.await.expect("the upload goes on");
+    assert_eq!(response.status(), StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn unsupported_files_are_refused_whatever_their_name() {
+    let instance = Instance::new().await;
+    let jpeg = fixture("plain.jpg");
+    for (case, bytes) in [
+        ("gif", b"GIF89a, not supported".to_vec()),
+        ("one byte", vec![0xFF]),
+        ("no dimensions", jpeg[..20].to_vec()),
+    ] {
+        let (response, body) = instance.upload(QUERY, bytes).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "{case}"
+        );
+        assert_eq!(code(&body), "asset.unsupported_format", "{case}");
+        instance.assert_nothing_stored(case).await;
+    }
+}
+
+#[tokio::test]
+async fn a_second_upload_of_the_same_bytes_is_a_duplicate() {
+    let instance = Instance::new().await;
+    let (_, first) = instance.upload(QUERY, fixture("plain.jpg")).await;
+    let (response, body) = instance
+        .upload("filename=other.jpg&mtime=1", fixture("plain.jpg"))
+        .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(code(&body), "asset.duplicate");
+    assert_eq!(body["errors"][0]["asset_id"], first["id"]);
+    assert_eq!(instance.files("library").await.len(), 1);
+    assert_eq!(instance.files("staging").await, [""; 0]);
+}
+
+#[tokio::test]
+async fn concurrent_uploads_of_the_same_bytes_store_one() {
+    let instance = Instance::new().await;
+    let bytes = fixture("plain.jpg");
+    let answers =
+        futures_util::future::join_all((0..8).map(|_| instance.upload(QUERY, bytes.clone()))).await;
+    let created = answers
+        .iter()
+        .filter(|(response, _)| response.status() == StatusCode::CREATED)
+        .count();
+    let duplicates = answers
+        .iter()
+        .filter(|(_, body)| code(body) == "asset.duplicate")
+        .count();
+    assert_eq!((created, duplicates), (1, 7));
+    assert_eq!(instance.files("library").await.len(), 1);
+    assert_eq!(instance.files("staging").await, [""; 0]);
+}
+
+#[tokio::test]
+async fn each_user_keeps_a_copy_and_the_processing_is_shared() {
+    let instance = Instance::new().await;
+    let (other, session) = instance.other_user().await;
+    let bytes = fixture("plain.jpg");
+    instance.upload(QUERY, bytes.clone()).await;
+    let (response, body) = instance.send(upload_request(&session, QUERY, bytes)).await;
+    assert_eq!(response.status(), StatusCode::CREATED, "{body}");
+    assert_eq!(body["state"], "processing");
+    assert_eq!(instance.files(&format!("library/{other}")).await.len(), 1);
+    assert_eq!(instance.count("assets").await, 2);
+    assert_eq!(instance.count("contents").await, 1);
+    assert_eq!(instance.count("jobs").await, 1);
+}
+
+#[tokio::test]
+async fn a_shared_content_shows_its_result_or_its_failure() {
+    let instance = Instance::new().await;
+    let (_, session) = instance.other_user().await;
+    instance.upload(QUERY, fixture("plain.jpg")).await;
+    instance.upload(QUERY, fixture("plain.png")).await;
+    let done = blake3::hash(&fixture("plain.jpg"));
+    let mut database = instance.database().await;
+    sqlx::query(
+        "UPDATE contents SET thumb_key = 'derived/thumbs/a', preview_key = 'derived/previews/a',
+                             thumbhash = x'00' WHERE hash = ?",
+    )
+    .bind(done.as_bytes().as_slice())
+    .execute(&mut database)
+    .await
+    .expect("store a result");
+    sqlx::query("DELETE FROM jobs WHERE content_hash = ?")
+        .bind(done.as_bytes().as_slice())
+        .execute(&mut database)
+        .await
+        .expect("finish its job");
+    let mut now = now_ms();
+    for _ in 0..MAX_ATTEMPTS {
+        let lease = Secret::generate();
+        let claim = Claim {
+            stage: Stage::Codec,
+            worker_id: "host-a1b2",
+            slots: 1,
+            lease_hash: &lease.hash(),
+            now,
+        };
+        let repository = instance.state.repository();
+        let job = repository.claim_jobs(claim).await.expect("claim")[0];
+        repository
+            .fail_job(job.id, &lease.hash(), "cannot decode", now)
+            .await
+            .expect("fail");
+        now += 60 * 60 * 1000;
+    }
+    for (file, state) in [("plain.jpg", "ready"), ("plain.png", "failed")] {
+        let (response, body) = instance
+            .send(upload_request(&session, QUERY, fixture(file)))
+            .await;
+        assert_eq!(response.status(), StatusCode::CREATED, "{body}");
+        assert_eq!(body["state"], state, "{file}");
+    }
+    assert_eq!(instance.count("jobs").await, 1, "nothing was queued again");
+}
+
+/// A body that runs `sql` on the database once its bytes are sent.
+fn body_then(instance: &Instance, bytes: Vec<u8>, sql: &'static str) -> Body {
+    let options = SqliteConnectOptions::new().filename(instance.data.join("db/kura.sqlite"));
+    let after = stream::once(async move {
+        let mut database = SqliteConnection::connect_with(&options)
+            .await
+            .expect("connect");
+        sqlx::query(sql)
+            .execute(&mut database)
+            .await
+            .expect("execute");
+        Ok(Bytes::new())
+    });
+    Body::from_stream(stream::once(async { Ok::<_, io::Error>(Bytes::from(bytes)) }).chain(after))
+}
+
+#[tokio::test]
+async fn a_token_or_user_that_stops_being_valid_during_the_upload_is_refused() {
+    for sql in [
+        "DELETE FROM tokens",
+        "UPDATE tokens SET expires_at = 1",
+        "UPDATE users SET state = 'disabled'",
+    ] {
+        let instance = Instance::new().await;
+        let bytes = fixture("plain.jpg");
+        let length = bytes.len().to_string();
+        let body = body_then(&instance, bytes, sql);
+        let (response, _) = instance
+            .send(request(&instance.session, QUERY, Some(&length), body))
+            .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{sql}");
+        let cleared = response.headers()[header::SET_COOKIE]
+            .to_str()
+            .expect("text");
+        assert!(cleared.contains("Max-Age=0"), "{cleared}");
+        assert_eq!(response.headers()["clear-site-data"], "\"cache\"", "{sql}");
+        instance.assert_nothing_stored(sql).await;
+    }
+}
+
+#[tokio::test]
+async fn an_insert_that_fails_deletes_the_committed_file() {
+    let instance = Instance::new().await;
+    sqlx::query(
+        "CREATE TRIGGER fail BEFORE INSERT ON jobs BEGIN SELECT RAISE(ABORT, 'broken'); END",
+    )
+    .execute(&mut instance.database().await)
+    .await
+    .expect("create the trigger");
+    let (response, body) = instance.upload(QUERY, fixture("plain.jpg")).await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(code(&body), "server.internal");
+    instance.assert_nothing_stored("one transaction").await;
+}
+
+#[tokio::test]
+async fn an_api_key_upload_is_bulk_and_needs_no_origin() {
+    let instance = Instance::new().await;
+    sqlx::query("UPDATE tokens SET kind = 'api_key', expires_at = NULL")
+        .execute(&mut instance.database().await)
+        .await
+        .expect("turn the session into a key");
+    let mut sent = upload_request(&instance.session, QUERY, fixture("plain.jpg"));
+    sent.headers_mut().remove(header::COOKIE);
+    sent.headers_mut().remove(header::ORIGIN);
+    let bearer = format!("Bearer {}", instance.session.expose());
+    sent.headers_mut()
+        .insert(header::AUTHORIZATION, bearer.parse().expect("header"));
+    let (response, body) = instance.send(sent).await;
+    assert_eq!(response.status(), StatusCode::CREATED, "{body}");
+    let priority: String = sqlx::query_scalar("SELECT priority FROM jobs")
+        .fetch_one(&mut instance.database().await)
+        .await
+        .expect("the job");
+    assert_eq!(priority, "bulk");
+}
+
+#[tokio::test]
+async fn uploads_are_not_held_to_the_request_body_limit() {
+    let instance = Instance::new().await;
+    let mut bytes = fixture("plain.jpg");
+    bytes.resize(api::app::BODY_LIMIT * 4, 0);
+    let (response, body) = instance.upload(QUERY, bytes).await;
+    assert_eq!(response.status(), StatusCode::CREATED, "{body}");
+}
+
+#[tokio::test]
+async fn staging_is_emptied_at_start_and_nothing_else() {
+    let instance = Instance::new().await;
+    instance.upload(QUERY, fixture("plain.jpg")).await;
+    let staging = instance.data.join("staging");
+    std::fs::write(staging.join(Id::generate().to_string()), b"cut").expect("leftover");
+    ingest::empty_staging(instance.state.store())
+        .await
+        .expect("empty staging");
+    assert_eq!(instance.files("staging").await, [""; 0]);
+    assert_eq!(instance.files("library").await.len(), 1);
+    let fresh = Store::new(instance.data.join("no-such-folder"));
+    ingest::empty_staging(&fresh)
+        .await
+        .expect("nothing to empty");
+}

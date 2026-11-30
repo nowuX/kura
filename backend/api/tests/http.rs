@@ -16,7 +16,10 @@ use axum::{
     extract::ConnectInfo,
     routing::{get, post},
 };
-use common::config::{Limits, PublicUrl};
+use common::{
+    config::{Limits, PublicUrl},
+    storage::Store,
+};
 use http::{Request, Response, StatusCode, header};
 use http_body_util::BodyExt;
 use serde::Deserialize;
@@ -32,7 +35,7 @@ async fn state(trusted_proxies: Vec<IpAddr>) -> AppState {
         trusted_proxies,
         limits: Limits::default(),
     };
-    AppState::new(repository, settings, None)
+    AppState::new(repository, Store::new(data), settings, None)
 }
 
 async fn send(app: Router, request: Request<Body>) -> (Response<Body>, Vec<u8>) {

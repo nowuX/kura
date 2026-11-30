@@ -28,7 +28,7 @@ pub fn request_id() -> String {
 #[derive(Debug)]
 pub struct ApiError {
     status: StatusCode,
-    entry: ErrorEntry,
+    entry: Box<ErrorEntry>,
 }
 
 /// The body of every error answer.
@@ -51,6 +51,9 @@ pub struct ErrorEntry {
     /// Only on `auth.*` waits: seconds to wait before trying again.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry_after: Option<u64>,
+    /// Only on `asset.duplicate`: the asset the user already has.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<String>,
 }
 
 impl ApiError {
@@ -110,6 +113,24 @@ impl ApiError {
         &self.entry.message
     }
 
+    /// The field the error names, if it belongs to one.
+    #[must_use]
+    pub fn field(&self) -> Option<&str> {
+        self.entry.field.as_deref()
+    }
+
+    /// `409 asset.duplicate`: the user already has that content, in `asset`.
+    #[must_use]
+    pub fn duplicate(asset: Id) -> Self {
+        let mut error = Self::new(
+            StatusCode::CONFLICT,
+            "asset.duplicate",
+            "The library already has this file",
+        );
+        error.entry.asset_id = Some(asset.to_string());
+        error
+    }
+
     /// `413 request.body_too_large`: a body over the 256 KiB request limit.
     #[must_use]
     pub fn body_too_large() -> Self {
@@ -129,13 +150,14 @@ impl ApiError {
         tracing::error!(%request_id, %error, "internal error");
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
-            entry: ErrorEntry {
+            entry: Box::new(ErrorEntry {
                 code: "server.internal",
                 field: None,
                 message: "Internal server error".to_owned(),
                 request_id: Some(request_id),
                 retry_after: None,
-            },
+                asset_id: None,
+            }),
         }
     }
 
@@ -147,13 +169,14 @@ impl ApiError {
     ) -> Self {
         Self {
             status,
-            entry: ErrorEntry {
+            entry: Box::new(ErrorEntry {
                 code,
                 field,
                 message: message.into(),
                 request_id: None,
                 retry_after: None,
-            },
+                asset_id: None,
+            }),
         }
     }
 
@@ -168,7 +191,7 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let retry_after = self.entry.retry_after;
         let body = ErrorBody {
-            errors: vec![self.entry],
+            errors: vec![*self.entry],
         };
         let json = serde_json::to_vec(&body).expect("an error body always serializes");
         let mut response = (

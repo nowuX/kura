@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO assets (id, user_id, content_hash, key, file_name, search_text, size, width,\n                             height, uploaded_at, captured_at, capture_offset, captured_at_file,\n                             capture_offset_file)\n         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?11, ?12)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 12
+    },
+    "nullable": []
+  },
+  "hash": "6046c12b3805e8f5269351e57b44ae1e3d6f76e92de596f3cda5606e12e00da2"
+}

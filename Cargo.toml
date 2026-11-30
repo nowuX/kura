@@ -26,6 +26,7 @@ http-body-util = "=0.1.5"
 jiff = { version = "=1.0.3", default-features = false, features = ["std", "tzdb-bundle-always"] }
 kamadak-exif = "=0.6.2"
 num_cpus = "=1.17.0"
+percent-encoding = "=2.3.2"
 rustix = { version = "=1.1.6", default-features = false, features = ["fs", "std", "termios"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
@@ -40,6 +41,7 @@ tower-http = { version = "=0.7.1", default-features = false, features = ["fs"] }
 tracing = "=0.1.44"
 tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["ansi", "fmt", "std"] }
 unicode-normalization = "=0.1.26"
+unicode-properties = { version = "=0.1.5", default-features = false, features = ["general-category"] }
 url = "=2.5.9"
 utoipa = "=6.0.0"
 uuid = { version = "=1.29.3", features = ["v7"] }

@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS (\n               SELECT 1 FROM tokens t JOIN users u ON u.id = t.user_id\n               WHERE t.id = ? AND u.id = ? AND u.state = 'active'\n                 AND (t.expires_at IS NULL OR t.expires_at > ?)\n           ) AS \"valid!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "valid!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "e893e4906d40f5d6891a33f59e6db2836ffc96429850d83c497c022dbb8c298a"
+}

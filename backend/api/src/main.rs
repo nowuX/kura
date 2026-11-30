@@ -4,6 +4,7 @@
 use std::{
     io::{self, BufRead},
     process::ExitCode,
+    time::Duration,
 };
 
 use anyhow::Context;
@@ -15,10 +16,15 @@ use api::{
     app::{AppState, Settings},
     background,
     cli::{Args, Command, USAGE},
+    ingest,
     repository::Repository,
     server,
 };
-use common::{config::ApiConfig, logging};
+use common::{config::ApiConfig, logging, storage::Store};
+
+/// How long a stop waits for uploads being finalized, after the drain and
+/// still inside Docker's 10 s grace period.
+const FINISH_UPLOADS: Duration = Duration::from_secs(2);
 
 fn main() -> ExitCode {
     logging::init();
@@ -69,6 +75,10 @@ fn serve(config: &ApiConfig) -> anyhow::Result<()> {
         let listener = tokio::net::TcpListener::bind(config.listen)
             .await
             .with_context(|| format!("listening on {}", config.listen))?;
+        let store = Store::new(config.data_dir.clone());
+        ingest::empty_staging(&store)
+            .await
+            .context("emptying staging/")?;
         if !config.public_url.is_https() {
             tracing::warn!(
                 public_url = config.public_url.as_str(),
@@ -92,7 +102,7 @@ fn serve(config: &ApiConfig) -> anyhow::Result<()> {
             trusted_proxies: config.trusted_proxies.clone(),
             limits: config.limits.clone(),
         };
-        let state = AppState::new(repository.clone(), settings, setup_code);
+        let state = AppState::new(repository.clone(), store, settings, setup_code);
         // The loop stops starting passes at the signal, not after the drain;
         // if serving fails first, dropping the sender stops it too.
         let (stopping, stop) = tokio::sync::watch::channel(false);
@@ -101,9 +111,14 @@ fn serve(config: &ApiConfig) -> anyhow::Result<()> {
             server::stop_signal().await;
             let _ = stopping.send(true);
         };
-        let result = server::run(listener, state, signal).await;
+        let result = server::run(listener, state.clone(), signal).await;
         if let Err(error) = passes.await {
             tracing::error!(%error, "the background loop failed");
+        }
+        // Uploads whose client went away finalize on their own.
+        let uploads = tokio::time::timeout(FINISH_UPLOADS, state.finish_uploads()).await;
+        if uploads.is_err() {
+            tracing::warn!("uploads still being stored; stopping anyway");
         }
         repository.close().await;
         result

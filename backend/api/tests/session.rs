@@ -13,6 +13,7 @@ use axum::{Router, body::Body};
 use common::{
     config::{Limits, PublicUrl},
     id::Id,
+    storage::Store,
 };
 use http::{Method, Request, Response, StatusCode, header};
 use http_body_util::BodyExt;
@@ -44,7 +45,7 @@ impl Instance {
         let code = SetupCode::generate();
         let text = code.expose();
         Self {
-            state: AppState::new(repository, settings, Some(code)),
+            state: AppState::new(repository, Store::new(data.clone()), settings, Some(code)),
             data,
             code: text,
         }

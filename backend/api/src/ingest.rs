@@ -1,0 +1,294 @@
+//! Getting a file into a library (design/ingest.md), in two steps: receiving
+//! its bytes into `staging/` while hashing them, and a finalize step that
+//! checks, places and records the file.
+
+use std::{
+    fs, io,
+    task::{Poll, ready},
+};
+
+use axum::body::Body;
+use futures_util::{StreamExt, stream};
+use http::StatusCode;
+use jiff::Timestamp;
+
+use common::{
+    id::Id,
+    metadata::{self, CaptureDate, Dimensions, ImageMetadata, ReadError},
+    storage::{Key, PortableName, Store, StoreError},
+};
+
+use crate::{
+    accounts::auth::now_ms,
+    app::AppState,
+    error::ApiError,
+    jobs::Priority,
+    repository::{AssetState, InsertedAsset, NewAsset},
+    search_text,
+};
+
+/// An upload whose bytes are in `staging/`.
+#[derive(Debug)]
+pub struct Received {
+    staging: Key,
+    hash: [u8; 32],
+    length: u64,
+}
+
+/// What finalize needs to know about an upload besides its bytes.
+#[derive(Debug, Clone)]
+pub struct Upload {
+    /// The name to store, already clean ([`common::storage::stored_file_name`]).
+    pub file_name: String,
+    /// The client's file time, Unix milliseconds.
+    pub mtime_ms: i64,
+    /// The client's IANA time zone.
+    pub tz: Option<String>,
+    pub user_id: Id,
+    pub token_id: Id,
+    pub priority: Priority,
+}
+
+/// An asset just stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stored {
+    pub id: Id,
+    pub capture_date: CaptureDate,
+    /// As displayed.
+    pub dimensions: Dimensions,
+    pub state: AssetState,
+}
+
+/// Why finalize refused an upload.
+#[derive(Debug)]
+pub enum Refused {
+    /// The token or its user stopped being valid while the file uploaded.
+    Unauthorized,
+    Error(ApiError),
+}
+
+impl From<ApiError> for Refused {
+    fn from(error: ApiError) -> Self {
+        Self::Error(error)
+    }
+}
+
+/// The body ended the upload: it failed, or is not as long as declared.
+#[derive(Debug, thiserror::Error)]
+#[error("the upload's body was cut")]
+struct BodyCut;
+
+/// Streams `body` into `staging/` while computing its BLAKE3. If the body
+/// fails or is not `declared_length` long, or this future is dropped (the client
+/// went away), nothing is left in `staging/`.
+///
+/// # Errors
+///
+/// `400 request.invalid` for a cut body, `500 server.internal` when the disk fails.
+pub async fn receive(
+    store: &Store,
+    body: Body,
+    declared_length: u64,
+) -> Result<Received, ApiError> {
+    let mut hasher = blake3::Hasher::new();
+    let mut length: u64 = 0;
+    let mut cut = false;
+    let mut body = body.into_data_stream();
+    let chunks = stream::poll_fn(|context| {
+        let chunk = match ready!(body.poll_next_unpin(context)) {
+            None if length == declared_length => return Poll::Ready(None),
+            Some(Ok(chunk)) => chunk,
+            None | Some(Err(_)) => {
+                cut = true;
+                return Poll::Ready(Some(Err(BodyCut)));
+            }
+        };
+        length = u64::try_from(chunk.len()).map_or(u64::MAX, |len| length.saturating_add(len));
+        if length > declared_length {
+            cut = true;
+            return Poll::Ready(Some(Err(BodyCut)));
+        }
+        hasher.update(&chunk);
+        Poll::Ready(Some(Ok(chunk)))
+    });
+    match store.write_staging(Id::generate(), chunks).await {
+        Ok(staging) => Ok(Received {
+            staging,
+            hash: *hasher.finalize().as_bytes(),
+            length,
+        }),
+        Err(_) if cut => Err(wrong_length()),
+        Err(error) => Err(ApiError::internal(error)),
+    }
+}
+
+/// Everything after the bytes: checks the file, commits it to `library/` and
+/// records it. A refused upload leaves nothing behind. Run it in its own task:
+/// dropped halfway, it could leave a file in `library/` with no row.
+///
+/// # Errors
+///
+/// [`Refused`], with `400 request.invalid`, `409 asset.duplicate`, `415
+/// asset.unsupported_format` or `500 server.internal`.
+///
+/// # Panics
+///
+/// Never in practice: a UUIDv7 carries a valid time.
+pub async fn finalize(
+    state: &AppState,
+    received: Received,
+    upload: Upload,
+) -> Result<Stored, Refused> {
+    let _finalizing = state.finalizing().await;
+    let image = match check(state, &received, &upload).await {
+        Ok(image) => image,
+        Err(error) => {
+            discard(state.store(), &received.staging).await;
+            return Err(error.into());
+        }
+    };
+    let id = Id::generate();
+    let uploaded_at = Timestamp::from_millisecond(id.unix_millis())
+        .expect("the milliseconds of a UUIDv7 made from the clock are a valid time");
+    let capture_date = metadata::resolve_capture_date(
+        image.exif_capture_date,
+        upload.mtime_ms,
+        upload.tz.as_deref(),
+        uploaded_at,
+    );
+    let name = PortableName::new(&upload.file_name, id);
+    let key = commit(state.store(), &received.staging, |suffix| {
+        name.library_key(upload.user_id, capture_date.local.date(), suffix)
+    })
+    .await
+    .map_err(ApiError::internal)?;
+
+    let dimensions = image.display_dimensions();
+    let inserted = state
+        .repository()
+        .insert_asset(NewAsset {
+            id,
+            user_id: upload.user_id,
+            token_id: upload.token_id,
+            content_hash: &received.hash,
+            format: image.format,
+            key: &key,
+            file_name: &upload.file_name,
+            search_text: &search_text::normalize(&upload.file_name),
+            size: received.length,
+            dimensions,
+            capture_date,
+            priority: upload.priority,
+            now: now_ms(),
+        })
+        .await;
+    match inserted {
+        Ok(InsertedAsset::Inserted(asset_state)) => Ok(Stored {
+            id,
+            capture_date,
+            dimensions,
+            state: asset_state,
+        }),
+        Ok(InsertedAsset::Unauthorized) => {
+            discard(state.store(), &key).await;
+            Err(Refused::Unauthorized)
+        }
+        Ok(InsertedAsset::Duplicate(existing)) => {
+            discard(state.store(), &key).await;
+            Err(ApiError::duplicate(existing).into())
+        }
+        Err(error) => {
+            discard_unrecorded(state, id, &key).await;
+            Err(ApiError::internal(error).into())
+        }
+    }
+}
+
+/// Deletes what uploads cut by a crash left in `staging/`. Only safe at start,
+/// before any upload: there is exactly one `api`.
+///
+/// # Errors
+///
+/// Any I/O error.
+pub async fn empty_staging(store: &Store) -> Result<(), StoreError> {
+    let mut leftovers = store.list("staging");
+    while let Some(key) = leftovers.next().await {
+        store.delete(&key?).await?;
+    }
+    Ok(())
+}
+
+/// The checks before the file takes its place: its format and dimensions, and
+/// that the user does not have it.
+async fn check(
+    state: &AppState,
+    received: &Received,
+    upload: &Upload,
+) -> Result<ImageMetadata, ApiError> {
+    let path = state.store().local_file(&received.staging);
+    // Blocking and over an untrusted file: off the async workers.
+    let read = tokio::task::spawn_blocking(move || metadata::read_image(fs::File::open(path)?))
+        .await
+        .map_err(ApiError::internal)?;
+    let image = match read {
+        Ok(image) => image,
+        Err(ReadError::Io(error)) => return Err(ApiError::internal(error)),
+        Err(ReadError::Unsupported | ReadError::Malformed(_)) => {
+            return Err(ApiError::new(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "asset.unsupported_format",
+                "The file is not a supported format",
+            ));
+        }
+    };
+    let existing = state
+        .repository()
+        .find_asset_by_content(upload.user_id, &received.hash)
+        .await
+        .map_err(ApiError::internal)?;
+    match existing {
+        Some(existing) => Err(ApiError::duplicate(existing)),
+        None => Ok(image),
+    }
+}
+
+/// Commits the staging file under the first free name.
+async fn commit(
+    store: &Store,
+    staging: &Key,
+    key_with_suffix: impl Fn(u32) -> Key,
+) -> Result<Key, StoreError> {
+    for suffix in 0..u32::MAX {
+        let key = key_with_suffix(suffix);
+        match store.commit(staging, &key).await {
+            Ok(()) => return Ok(key),
+            Err(StoreError::KeyExists(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    discard(store, staging).await;
+    Err(io::Error::other("no free name for the file").into())
+}
+
+/// Deletes the committed file of an insert that failed, unless its row is
+/// there after all or that cannot be told: an orphan file is better than a
+/// row whose original is gone.
+async fn discard_unrecorded(state: &AppState, id: Id, key: &Key) {
+    match state.repository().asset_exists(id).await {
+        Ok(false) => discard(state.store(), key).await,
+        Ok(true) => {}
+        Err(error) => {
+            tracing::error!(%key, %error, "an upload failed and its file may have no row");
+        }
+    }
+}
+
+async fn discard(store: &Store, key: &Key) {
+    if let Err(error) = store.delete(key).await {
+        tracing::error!(%key, %error, "could not delete the file of a refused upload");
+    }
+}
+
+fn wrong_length() -> ApiError {
+    ApiError::invalid("The body does not have its declared length", None)
+}

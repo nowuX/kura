@@ -131,7 +131,7 @@ fn bearer(value: &HeaderValue) -> Option<&str> {
 
 /// `401`; a session cookie that no longer works is also cleared, with the
 /// browser's cache, so a session ended elsewhere leaves nothing behind.
-fn unauthorized(transport: Transport, public_url: &PublicUrl) -> Response {
+pub(crate) fn unauthorized(transport: Transport, public_url: &PublicUrl) -> Response {
     let mut response = StatusCode::UNAUTHORIZED.into_response();
     if transport == Transport::Cookie {
         let headers = response.headers_mut();

@@ -19,6 +19,7 @@ use axum::{
 use common::{
     config::{Limits, PublicUrl},
     id::Id,
+    storage::Store,
 };
 use http::{Request, Response, StatusCode, header};
 use http_body_util::BodyExt;
@@ -57,7 +58,7 @@ impl Instance {
             limits,
         };
         Self {
-            state: AppState::new(repository, settings, None),
+            state: AppState::new(repository, Store::new(data.clone()), settings, None),
             data,
             owner,
         }

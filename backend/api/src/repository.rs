@@ -21,8 +21,10 @@ use common::id::Id;
 
 use crate::local_disk::{self, LocalDiskError};
 
+mod assets;
 mod queue;
 
+pub use assets::{AssetState, InsertedAsset, NewAsset};
 pub use queue::{Claim, ClaimedJob, Enqueued, NewJob, Swept};
 
 /// The schema migrations, embedded in the binary.

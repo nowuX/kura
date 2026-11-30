@@ -26,11 +26,13 @@ dependencies = [
  "caseless",
  "common",
  "form_urlencoded",
+ "futures-util",
  "getrandom",
  "http",
  "http-body-util",
  "jiff",
  "num_cpus",
+ "percent-encoding",
  "rustix",
  "serde",
  "serde_json",
@@ -43,6 +45,7 @@ dependencies = [
  "tower-http",
  "tracing",
  "unicode-normalization",
+ "unicode-properties",
  "utoipa",
 ]
 

@@ -14,16 +14,20 @@ use axum::{
     routing::{get, post},
 };
 use http::{HeaderValue, header};
+use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use tower_http::set_header::SetResponseHeaderLayer;
 
-use common::config::{Limits, PublicUrl};
+use common::{
+    config::{Limits, PublicUrl},
+    storage::Store,
+};
 
 use crate::{
     accounts::{auth, password::Hasher, setup_code::SetupCode},
     error::not_found,
     health, middleware,
     repository::Repository,
-    routes::{account, session, setup},
+    routes::{account, assets, session, setup},
 };
 
 /// Largest request body outside uploads (design/api.md, conventions).
@@ -38,8 +42,11 @@ struct Inner {
     ready: AtomicBool,
     settings: Settings,
     repository: Repository,
+    store: Store,
     hasher: Hasher,
     setup_code: Option<SetupCode>,
+    /// Read-held by each upload being finalized.
+    finalizing: RwLock<()>,
 }
 
 /// What requests need from `kura.toml`.
@@ -52,16 +59,23 @@ pub struct Settings {
 }
 
 impl AppState {
-    /// A ready state over `repository`. `setup_code` is the code printed at
+    /// A ready state over `repository` and `store`. `setup_code` is the code printed at
     /// start while the instance has no users.
     #[must_use]
-    pub fn new(repository: Repository, settings: Settings, setup_code: Option<SetupCode>) -> Self {
+    pub fn new(
+        repository: Repository,
+        store: Store,
+        settings: Settings,
+        setup_code: Option<SetupCode>,
+    ) -> Self {
         Self(Arc::new(Inner {
             ready: AtomicBool::new(true),
             settings,
             repository,
+            store,
             hasher: Hasher::default(),
             setup_code,
+            finalizing: RwLock::new(()),
         }))
     }
 
@@ -95,6 +109,23 @@ impl AppState {
         &self.0.repository
     }
 
+    /// The files.
+    #[must_use]
+    pub fn store(&self) -> &Store {
+        &self.0.store
+    }
+
+    /// Held while an upload is placed and recorded, so a stop can wait for it.
+    pub(crate) async fn finalizing(&self) -> RwLockReadGuard<'_, ()> {
+        self.0.finalizing.read().await
+    }
+
+    /// Waits for the uploads being finalized; none starts while the guard
+    /// lives, so a stop never leaves a file in `library/` with no row.
+    pub async fn finish_uploads(&self) -> RwLockWriteGuard<'_, ()> {
+        self.0.finalizing.write().await
+    }
+
     /// Whether `/health` answers `200`.
     #[must_use]
     pub fn is_ready(&self) -> bool {
@@ -123,6 +154,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/auth/login", post(session::login));
     let protected = Router::new()
         .route("/api/v1/auth/logout", post(session::logout))
+        .route("/api/v1/assets", post(assets::upload))
         .route("/api/v1/me", get(account::me))
         .route("/api/v1/server", get(account::server));
     with_layers(public.merge(auth::protect(protected, state.clone())), state)

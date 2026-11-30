@@ -7,7 +7,7 @@ use utoipa::OpenApi;
 use crate::{
     error::{ErrorBody, ErrorEntry},
     health,
-    routes::{account, session, setup},
+    routes::{account, assets, session, setup},
 };
 
 /// Every route and schema of the public API.
@@ -22,6 +22,7 @@ use crate::{
         session::logout,
         account::me,
         account::server,
+        assets::upload,
     ),
     components(schemas(ErrorBody, ErrorEntry))
 )]
