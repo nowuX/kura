@@ -5,7 +5,7 @@
 Login and first-run setup, albums, sharing and shared links, search, library and trash, account and the admin panel. The grid they reuse is in [frontend-grid](frontend-grid.md); technologies and navigation are in [frontend](frontend.md).
 
 **Login** (`/login`):
-- A centered card (full width on phones) with the logo (the name "Kura" until there is one), user name and password fields, and the sign-in button. Theme and language use the choices stored on this device, if any, and otherwise follow the system and the browser; a language selector in the corner stores its choice in `localStorage`, since there is no account yet.
+- A centered card (full width on phones) with the logo and the name "Kura", user name and password fields, and the sign-in button. Theme and language use the choices stored on this device, if any, and otherwise follow the system and the browser; a language selector in the corner stores its choice in `localStorage`, since there is no account yet.
 - Native `<form>` with `autocomplete="username"` and `autocomplete="current-password"`, so password managers fill it.
 - No sign-up link (no open registration) and no email recovery (no SMTP): only the note "Forgot your password? Ask the server's owner to reset it". The owner recovers with a command on the server ([accounts](accounts.md#owner-and-setup)).
 - OIDC (1.0): below the form, one "Sign in with <name>" button per provider in `GET /api/v1/auth/providers`, none when there are none ([oidc](oidc.md)). Errors from a provider sign-in come back as `?error=`: `oidc_no_account` shows "No active Kura account is linked to this external account. Sign in with your password and link it from your account page." and `oidc_failed` "Could not sign in. Try again."

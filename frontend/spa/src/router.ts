@@ -16,10 +16,12 @@ import { Photos } from "./screens/photos";
 import { Setup, SetupFailure, SetupLoading } from "./screens/setup";
 import type { Session } from "./session";
 import { Shell, ShellFailure, ShellLoading } from "./shell/shell";
+import type { Uploads } from "./uploads/uploads";
 
 const root = createRootRouteWithContext<{
   queryClient: QueryClient;
   session: Session;
+  uploads: Uploads;
 }>()({
   notFoundComponent: NotFoundPage,
 });
@@ -118,11 +120,12 @@ async function hasSession(queryClient: QueryClient): Promise<boolean> {
 export function createAppRouter(
   queryClient: QueryClient,
   session: Session,
+  uploads: Uploads,
   history?: RouterHistory,
 ) {
   return createRouter({
     routeTree,
-    context: { queryClient, session },
+    context: { queryClient, session, uploads },
     history,
     // An unknown address has no shell around it.
     notFoundMode: "root",

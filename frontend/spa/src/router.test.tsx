@@ -6,12 +6,17 @@ import { client } from "@/api/client.gen";
 import { overwriteGetLocale } from "@/paraglide/runtime";
 import { configureApi, createQueryClient } from "./query";
 import { createAppRouter } from "./router";
+import { createUploads } from "./uploads/uploads";
 
 // They live on the browser's storage; the end-to-end tests cover them.
 vi.mock("@/components/language-selector", () => ({
   LanguageSelector: () => null,
 }));
 vi.mock("@/grid/timeline", () => ({ Timeline: () => null }));
+
+vi.stubGlobal("window", new EventTarget());
+const uploads = createUploads(() => {});
+vi.unstubAllGlobals();
 
 const session = { start: vi.fn(), finish: vi.fn(), lost: vi.fn() };
 
@@ -52,7 +57,7 @@ function signedOut() {
 async function open(path: string) {
   const queryClient = createQueryClient();
   const history = createMemoryHistory({ initialEntries: [path] });
-  const router = createAppRouter(queryClient, session, history);
+  const router = createAppRouter(queryClient, session, uploads, history);
   await router.load();
   const html = renderToString(
     <QueryClientProvider client={queryClient}>

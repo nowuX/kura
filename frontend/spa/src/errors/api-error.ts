@@ -28,7 +28,10 @@ export function isUnauthorized(error: unknown): boolean {
  * What the client throws in place of `thrown`: the parsed body of an error
  * answer, or why no answer arrived. A canceled request stays as it is.
  */
-export function toApiError(thrown: unknown, response?: Response): unknown {
+export function toApiError(
+  thrown: unknown,
+  response?: { status: number },
+): unknown {
   const isCanceled =
     thrown instanceof DOMException && thrown.name === "AbortError";
   if (isCanceled || thrown instanceof ApiError) {

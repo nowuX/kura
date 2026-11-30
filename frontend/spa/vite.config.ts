@@ -25,6 +25,8 @@ export default defineConfig({
       strategy: ["baseLocale"],
     }),
   ],
+  // The logo is outside this folder.
+  server: { fs: { allow: [".", "../../assets"] } },
   resolve: {
     alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },
   },

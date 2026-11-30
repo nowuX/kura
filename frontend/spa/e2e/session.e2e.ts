@@ -32,6 +32,14 @@ test("password managers know the fields", async ({ page, kura }) => {
   );
 });
 
+test("the tab has the logo as its icon", async ({ page, kura }) => {
+  await page.goto(`${kura}/login`);
+  const href = await page.locator('link[rel="icon"]').getAttribute("href");
+  const icon = await page.request.get(`${kura}${href}`);
+  expect(icon.headers()["content-type"]).toBe("image/svg+xml");
+  expect(await icon.text()).toContain("<svg");
+});
+
 test("the source code is one click away", async ({ page, kura }) => {
   await page.goto(`${kura}/login`);
   await expect(page.getByRole("link", { name: "Source code" })).toHaveAttribute(
@@ -87,7 +95,7 @@ test("a session ended elsewhere leads to the login and back", async ({
   });
   expect(answer.status()).toBe(204);
 
-  await logOut(page);
+  // The end of its event stream tells it.
   await expect(page).toHaveURL(`${kura}/login?next=%2Fphotos%2F0193`);
   await signIn(page);
   await expect(photos(page)).toBeAttached();

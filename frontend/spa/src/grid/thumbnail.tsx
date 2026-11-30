@@ -2,6 +2,8 @@ import { Hourglass, ImageOff } from "lucide-react";
 import { memo, useMemo, useState } from "react";
 import { thumbHashToDataURL } from "thumbhash";
 import type { Asset } from "@/api/types.gen";
+import { useStore } from "@/lib/store";
+import { connection } from "@/live/connection";
 import { m } from "@/paraglide/messages";
 import { momentLabel } from "./dates";
 
@@ -25,9 +27,11 @@ export const Thumbnail = memo(function Thumbnail({ asset }: { asset: Asset }) {
 
 /** The ThumbHash shows through until the image loads, or if it never does. */
 function ThumbnailImage({ asset }: { asset: Asset }) {
-  const [hasFailed, setHasFailed] = useState(false);
+  const { opens } = useStore(connection);
+  const [failedAt, setFailedAt] = useState<number>();
   const label = m.photo_label({ date: momentLabel(asset.captured_at) });
-  if (hasFailed) {
+  // Tried again when the connection returns.
+  if (failedAt === opens) {
     return <div role="img" aria-label={label} className="size-full" />;
   }
   return (
@@ -38,7 +42,7 @@ function ThumbnailImage({ asset }: { asset: Asset }) {
       draggable={false}
       // The alternative text is not drawn over the ThumbHash.
       className="size-full text-transparent"
-      onError={() => setHasFailed(true)}
+      onError={() => setFailedAt(opens)}
     />
   );
 }

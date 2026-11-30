@@ -1,5 +1,6 @@
 import { Link, useMatch } from "@tanstack/react-router";
 import { Images } from "lucide-react";
+import { Logo } from "@/components/logo";
 import { m } from "@/paraglide/messages";
 
 /**
@@ -14,10 +15,11 @@ export function Navigation() {
       aria-label={m.nav_main()}
       className="fixed inset-x-0 bottom-0 z-10 border-t bg-background pb-[env(safe-area-inset-bottom)] md:sticky md:inset-x-auto md:top-0 md:h-dvh md:w-16 md:border-t-0 md:border-r md:bg-sidebar md:pb-0 lg:w-56"
     >
-      <div className="hidden h-14 items-center px-5 font-medium lg:flex">
-        {m.app_name()}
+      <div className="hidden h-14 items-center gap-2 font-medium md:flex md:max-lg:justify-center lg:px-4">
+        <Logo className="size-8" />
+        <span className="md:max-lg:sr-only">{m.app_name()}</span>
       </div>
-      <ul className="flex md:flex-col md:gap-1 md:p-2 md:max-lg:pt-14">
+      <ul className="flex md:flex-col md:gap-1 md:p-2">
         <li className="flex-1">
           <Link
             to="/"

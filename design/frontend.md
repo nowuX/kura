@@ -26,6 +26,7 @@ The base every screen shares: technologies, navigation and routes, session, pref
 **Navigation**:
 - Desktop: a flat sidebar (collapsing to a rail of icons on medium widths, under 1024 px) with **Photos** and **Albums**, then a **Library** group (Favorites, Recently added, Archive, Trash) and, from 1.0, a **Utilities** group for rarely used screens (Shared links; later, duplicates). A group with no screens yet is not shown.
 - Phones (under 768 px): a bottom bar with three destinations, **Photos**, **Albums** and **Library**. Library opens a page listing the Library and Utilities screens. Anything added later goes into Library or Utilities, so the bar stays at three (Material guidance: 3 to 5).
+- The logo and the name "Kura" head the sidebar; the rail shows the logo alone, and on phones both are in the top bar. The logo is also the icon of the tab.
 - Top bar: upload button, search field (1.0, `/` focuses it from anywhere), the [notifications](notifications.md) bell (1.0) and the avatar menu with Account, Administration (owner only), Keyboard shortcuts (1.0, the same dialog as `?`, [frontend-grid](frontend-grid.md)) and Log out. Account and admin never take sidebar space.
 - Upload is not a screen: the button and dropping files on a grid open a progress panel that stays visible while navigating.
 - There is no Explore page ([roadmap](roadmap.md)): people (planned) would be a Library screen and semantic search goes through the search field.

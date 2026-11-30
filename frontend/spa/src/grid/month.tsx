@@ -1,7 +1,6 @@
 import { type InfiniteData, useInfiniteQuery } from "@tanstack/react-query";
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import { useCallback, useEffect, useLayoutEffect } from "react";
-import { bucketInfiniteOptions } from "@/api/@tanstack/react-query.gen";
 import type { Bucket, BucketPage } from "@/api/types.gen";
 import { ErrorNotice } from "@/components/error-notice";
 import { dayLabel, monthLabel } from "./dates";
@@ -11,19 +10,11 @@ import {
   layoutMonth,
   type MonthLayout,
 } from "./layout";
+import { monthOptions } from "./month-query";
 import { Thumbnail } from "./thumbnail";
 
 /** Lines drawn beyond the window, so a scroll finds them ready. */
 const OVERSCAN = 4;
-
-/** Loads page by page; the layout keeps the space of what is not loaded. */
-export function monthOptions(month: string) {
-  return {
-    ...bucketInfiniteOptions({ path: { month } }),
-    initialPageParam: { path: { month } },
-    getNextPageParam: ({ next_cursor }: BucketPage) => next_cursor ?? undefined,
-  };
-}
 
 const NO_LINES: Line[] = [];
 

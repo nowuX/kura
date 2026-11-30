@@ -24,6 +24,8 @@ Server-sent events that tell open web clients what to refetch: the stream, who r
 
 ## In the web
 
-- `EventSource` cannot see status codes and retries forever, so when the connection fails the web checks `GET /api/v1/me`: a `401` there sends the user to the login page ([frontend](frontend.md)), and a network error shows a "No connection, retrying" notice until it comes back (thumbnails already fall back to their ThumbHash, [media](media.md)).
+- `EventSource` cannot see status codes and retries forever, so when the connection fails the web checks `GET /api/v1/me`: a `401` there sends the user to the login page ([frontend](frontend.md)), and a network error, an error answer or none in 10 s shows a "No connection, retrying" notice until it comes back (thumbnails already fall back to their ThumbHash, [media](media.md)). The web opens another stream 3 s after each check.
+- The first stream of a page opens before its screens ask for their data, so nothing is refetched when it opens, unless it failed before.
+- A refetch is never cut short by the next event: what changes meanwhile is asked for once more when it ends, so a long import cannot keep a month from loading.
 - A tab hidden for a minute closes its stream, unless it has uploads running, and reopens it when visible again, refetching everything as on any reconnect; so many open tabs never use up the browser's connections per host (six over HTTP/1.1).
 - Logging out and any `401` close the stream ([frontend](frontend.md)).
