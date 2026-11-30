@@ -101,6 +101,13 @@ pub fn catch_panic() -> CatchPanicLayer<PanicHandler> {
     CatchPanicLayer::custom(handler)
 }
 
+/// [`catch_panic`] for the worker API, which answers with bare statuses.
+#[must_use]
+pub fn catch_panic_bare() -> CatchPanicLayer<PanicHandler> {
+    let handler: PanicHandler = |payload| panic_response(payload).status().into_response();
+    CatchPanicLayer::custom(handler)
+}
+
 /// What [`catch_panic`] calls with the panic payload.
 pub type PanicHandler = fn(Box<dyn Any + Send + 'static>) -> Response;
 

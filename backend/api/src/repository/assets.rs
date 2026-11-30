@@ -46,6 +46,14 @@ pub enum InsertedAsset {
     Duplicate(Id),
 }
 
+/// Where a job reads its content from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobSource {
+    pub key: Key,
+    /// Detected at ingest.
+    pub format: Format,
+}
+
 /// What an asset's derived images look like from outside (design/pipeline.md).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AssetState {
@@ -107,6 +115,7 @@ impl Repository {
             pending_state(&mut transaction, content_hash).await?
         };
         transaction.commit().await?;
+        self.job_queued.notify_waiters();
         Ok(InsertedAsset::Inserted(state))
     }
 
@@ -121,6 +130,33 @@ impl Repository {
         content_hash: &[u8; 32],
     ) -> Result<Option<Id>, sqlx::Error> {
         find(&self.reader, user_id, content_hash).await
+    }
+
+    /// The original a job on that content reads, any of its copies; `None`
+    /// when the content has none left.
+    ///
+    /// # Errors
+    ///
+    /// Any SQLite error.
+    pub async fn job_source(
+        &self,
+        content_hash: &[u8; 32],
+    ) -> Result<Option<JobSource>, sqlx::Error> {
+        let content_hash = content_hash.as_slice();
+        let row = sqlx::query!(
+            "SELECT a.key, c.format FROM assets a JOIN contents c ON c.hash = a.content_hash
+             WHERE a.content_hash = ? LIMIT 1",
+            content_hash,
+        )
+        .fetch_optional(&self.reader)
+        .await?;
+        row.map(|row| {
+            Ok(JobSource {
+                key: Key::parse(row.key).map_err(|error| sqlx::Error::Decode(error.into()))?,
+                format: format_from(&row.format)?,
+            })
+        })
+        .transpose()
     }
 
     /// Whether the asset has a row.
@@ -243,5 +279,16 @@ const fn stored_format(format: Format) -> &'static str {
         Format::Jpeg => "jpeg",
         Format::Png => "png",
         Format::Webp => "webp",
+    }
+}
+
+fn format_from(stored: &str) -> Result<Format, sqlx::Error> {
+    match stored {
+        "jpeg" => Ok(Format::Jpeg),
+        "png" => Ok(Format::Png),
+        "webp" => Ok(Format::Webp),
+        other => Err(sqlx::Error::Decode(
+            format!("unknown format {other:?}").into(),
+        )),
     }
 }

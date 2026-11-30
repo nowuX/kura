@@ -1,6 +1,7 @@
 //! User names (design/accounts.md, design/api.md conventions).
 
 use caseless::Caseless;
+use common::text::is_control_or_bidi;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::error::ApiError;
@@ -70,10 +71,6 @@ fn invalid(field: &str) -> ApiError {
         "The user name is empty or has forbidden characters",
     )
     .with_field(field)
-}
-
-fn is_control_or_bidi(c: char) -> bool {
-    c.is_control() || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
 #[cfg(test)]

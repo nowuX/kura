@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE contents SET thumb_key = ?, preview_key = ?, thumbhash = ?, camera = ?\n             WHERE hash = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "148edde980d0016ee4fa678aaf9d53ecb9908f53887ef64b5827e6188a1697cd"
+}

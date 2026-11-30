@@ -1,12 +1,6 @@
 //! The application: shared state, routes and the layers every response passes.
 
-use std::{
-    net::IpAddr,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-};
+use std::{net::IpAddr, sync::Arc};
 
 use axum::{
     Router,
@@ -14,7 +8,7 @@ use axum::{
     routing::{get, post},
 };
 use http::{HeaderValue, header};
-use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
+use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard, watch};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use common::{
@@ -39,7 +33,7 @@ pub struct AppState(Arc<Inner>);
 
 #[derive(Debug)]
 struct Inner {
-    ready: AtomicBool,
+    stopping: watch::Sender<bool>,
     settings: Settings,
     repository: Repository,
     store: Store,
@@ -69,7 +63,7 @@ impl AppState {
         setup_code: Option<SetupCode>,
     ) -> Self {
         Self(Arc::new(Inner {
-            ready: AtomicBool::new(true),
+            stopping: watch::Sender::new(false),
             settings,
             repository,
             store,
@@ -129,12 +123,19 @@ impl AppState {
     /// Whether `/health` answers `200`.
     #[must_use]
     pub fn is_ready(&self) -> bool {
-        self.0.ready.load(Ordering::Relaxed)
+        !*self.0.stopping.borrow()
     }
 
-    /// Marks the instance as stopping: `/health` answers `503` from now on.
+    /// Marks the instance as stopping: `/health` answers `503`, open claims
+    /// end and no background pass starts from now on.
     pub fn stop(&self) {
-        self.0.ready.store(false, Ordering::Relaxed);
+        self.0.stopping.send_replace(true);
+    }
+
+    /// Turns `true` once the instance is stopping.
+    #[must_use]
+    pub fn stopping(&self) -> watch::Receiver<bool> {
+        self.0.stopping.subscribe()
     }
 
     pub(crate) fn trusted_proxies(&self) -> &[IpAddr] {

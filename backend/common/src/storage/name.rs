@@ -4,7 +4,10 @@ use jiff::civil::Date;
 use unicode_normalization::UnicodeNormalization;
 
 use super::Key;
-use crate::id::Id;
+use crate::{
+    id::Id,
+    text::{is_control_or_bidi, replace_control_or_bidi},
+};
 
 /// Longest file name in a key, in bytes: the limit of every common filesystem.
 const MAX_NAME_BYTES: usize = 255;
@@ -22,13 +25,7 @@ const RESERVED: [&str; 30] = [
 /// reaches a terminal as an escape sequence.
 #[must_use]
 pub fn stored_file_name(name: &str) -> String {
-    name.nfc()
-        .map(|c| if is_control_or_bidi(c) { '_' } else { c })
-        .collect()
-}
-
-fn is_control_or_bidi(c: char) -> bool {
-    c.is_control() || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+    name.nfc().map(replace_control_or_bidi).collect()
 }
 
 /// Longest extension kept apart from the stem; anything longer is no real

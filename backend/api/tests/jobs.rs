@@ -6,9 +6,9 @@ use std::path::PathBuf;
 use api::{
     accounts::token::Secret,
     jobs::{AfterFailure, LEASE, LEASE_EXPIRED_ERROR, LeaseError, MAX_ATTEMPTS, Priority, Stage},
-    repository::{Claim, ClaimedJob, Enqueued, NewJob, Repository, Swept},
+    repository::{Claim, ClaimedJob, CodecOutcome, Enqueued, NewJob, Repository, Swept},
 };
-use common::id::Id;
+use common::{id::Id, storage::Key};
 use http::StatusCode;
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 
@@ -70,6 +70,11 @@ impl Queue {
         priority: Priority,
         now: i64,
     ) -> Enqueued {
+        sqlx::query("INSERT OR IGNORE INTO contents (hash, format) VALUES (?, 'jpeg')")
+            .bind([content; 32].as_slice())
+            .execute(&mut self.connection().await)
+            .await
+            .expect("insert the content");
         self.repository
             .enqueue_job(NewJob {
                 id: Id::generate(),
@@ -107,6 +112,19 @@ impl Queue {
             .collect();
         contents.sort_unstable();
         contents
+    }
+
+    /// Delivers a result for a job.
+    async fn complete(&self, id: Id, lease_hash: &[u8; 32], now: i64) -> Result<(), LeaseError> {
+        let job = self.repository.begin_result(id, lease_hash, now).await?;
+        job.complete(CodecOutcome {
+            thumb_key: &Key::parse("derived/thumbs/a").expect("key"),
+            preview_key: &Key::parse("derived/previews/a").expect("key"),
+            thumbhash: &[1],
+            camera: None,
+        })
+        .await?;
+        Ok(())
     }
 
     async fn row(&self, content: u8) -> Option<Row> {
@@ -289,12 +307,7 @@ async fn an_active_lease_is_extended_and_an_expired_one_is_refused() {
             .extend_lease(job.id, &lease.hash(), extended)
             .await,
     );
-    expired(
-        queue
-            .repository
-            .complete_job(job.id, &lease.hash(), extended)
-            .await,
-    );
+    expired(queue.complete(job.id, &lease.hash(), extended).await);
     expired(
         queue
             .repository
@@ -421,17 +434,11 @@ async fn a_completed_job_leaves_no_row() {
     let lease = Secret::generate();
     let job = queue.claim(1, &lease, T0).await[0];
     queue
-        .repository
-        .complete_job(job.id, &lease.hash(), T0 + 1)
+        .complete(job.id, &lease.hash(), T0 + 1)
         .await
         .expect("complete");
     assert_eq!(queue.row(1).await, None);
-    expired(
-        queue
-            .repository
-            .complete_job(job.id, &lease.hash(), T0 + 2)
-            .await,
-    );
+    expired(queue.complete(job.id, &lease.hash(), T0 + 2).await);
 }
 
 #[tokio::test]
@@ -473,13 +480,11 @@ async fn the_sweep_requeues_expired_leases_and_counts_an_attempt() {
     );
     expired(
         queue
-            .repository
-            .complete_job(stale_job.id, &stale.hash(), T0 + LEASE_MS)
+            .complete(stale_job.id, &stale.hash(), T0 + LEASE_MS)
             .await,
     );
     queue
-        .repository
-        .complete_job(fresh_job.id, &fresh.hash(), T0 + LEASE_MS)
+        .complete(fresh_job.id, &fresh.hash(), T0 + LEASE_MS)
         .await
         .expect("the active lease still completes");
 }

@@ -14,12 +14,16 @@ blake3.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
 http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 jiff.workspace = true
 kamadak-exif.workspace = true
 num_cpus.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "time"] }
 toml.workspace = true
 tower-http.workspace = true
 tower.workspace = true
@@ -30,5 +34,4 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-http-body-util.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

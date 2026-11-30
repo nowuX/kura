@@ -1,6 +1,9 @@
+use serde::{Deserialize, Serialize};
+
 /// An accepted upload format, detected from the file's first bytes, never from
 /// its name or the client's `Content-Type`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Format {
     Jpeg,
     Png,

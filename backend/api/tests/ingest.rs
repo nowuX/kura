@@ -268,6 +268,17 @@ async fn an_upload_is_stored_and_queued() {
 }
 
 #[tokio::test]
+async fn an_upload_wakes_the_waiting_claims() {
+    let instance = Instance::new().await;
+    let mut queued = std::pin::pin!(instance.state.repository().job_queued());
+    queued.as_mut().enable();
+    instance.upload(QUERY, fixture("full-exif.jpg")).await;
+    tokio::time::timeout(Duration::from_secs(5), queued)
+        .await
+        .expect("woken");
+}
+
+#[tokio::test]
 async fn a_photo_without_exif_takes_its_mtime_in_the_clients_zone() {
     let instance = Instance::new().await;
     let query = format!("filename=a.png&mtime={MTIME}&tz=Asia%2FTokyo");

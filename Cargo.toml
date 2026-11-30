@@ -14,7 +14,7 @@ publish = false
 [workspace.dependencies]
 anyhow = "=1.0.105"
 argon2 = "=0.6.0"
-axum = { version = "=0.8.9", default-features = false, features = ["http1", "tokio"] }
+axum = { version = "=0.8.9", default-features = false, features = ["http1", "multipart", "tokio"] }
 blake3 = "=1.8.8"
 bytes = "=1.12.2"
 caseless = "=0.2.2"
@@ -23,11 +23,13 @@ futures-util = { version = "=0.3.34", default-features = false, features = ["std
 getrandom = "=0.4.3"
 http = "=1.5.0"
 http-body-util = "=0.1.5"
+hyper = { version = "=1.13.0", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "=0.1.21", default-features = false, features = ["tokio"] }
 jiff = { version = "=1.0.3", default-features = false, features = ["std", "tzdb-bundle-always"] }
 kamadak-exif = "=0.6.2"
 num_cpus = "=1.17.0"
 percent-encoding = "=2.3.2"
-rustix = { version = "=1.1.6", default-features = false, features = ["fs", "std", "termios"] }
+rustix = { version = "=1.1.6", default-features = false, features = ["fs", "process", "std", "termios"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
 serde_path_to_error = "=0.1.20"

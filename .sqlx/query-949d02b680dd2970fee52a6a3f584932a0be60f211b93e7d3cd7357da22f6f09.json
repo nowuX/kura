@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT MIN(run_after) AS \"due: i64\" FROM jobs WHERE state = 'queued' AND stage = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "due: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "949d02b680dd2970fee52a6a3f584932a0be60f211b93e7d3cd7357da22f6f09"
+}

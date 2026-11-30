@@ -8,13 +8,21 @@ use std::{
 };
 
 use anyhow::Context;
-use tokio::{net::TcpListener, sync::oneshot};
+use axum::Router;
+use tokio::{
+    net::{TcpListener, UnixListener},
+    sync::{oneshot, watch},
+};
 
 use crate::app::{AppState, router};
 
 /// How long requests in flight may finish after a stop signal, well inside
 /// Docker's 10 s grace period.
 const DRAIN: Duration = Duration::from_secs(5);
+/// How long the worker API keeps accepting releases after a stop signal.
+const RELEASE_GRACE: Duration = Duration::from_secs(3);
+/// How long its requests in flight may finish after that.
+const WORKER_DRAIN: Duration = Duration::from_secs(1);
 /// How long the healthcheck waits for an answer.
 const HEALTHCHECK_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -58,6 +66,29 @@ pub async fn run(
         () = drain_deadline => {
             tracing::warn!("requests still running after the drain period; stopping anyway");
             Ok(())
+        }
+    }
+}
+
+/// Serves the worker API on `listener`. Once `stop` turns `true` it keeps
+/// accepting requests for [`RELEASE_GRACE`], so stopping workers can release
+/// their jobs, and then stops.
+pub async fn run_workers(listener: UnixListener, router: Router, stop: watch::Receiver<bool>) {
+    let grace = |mut stop: watch::Receiver<bool>, length| async move {
+        // An error means the sender is gone: the instance is over too.
+        let _ = stop.wait_for(|stopping| *stopping).await;
+        tokio::time::sleep(length).await;
+    };
+    let server =
+        axum::serve(listener, router).with_graceful_shutdown(grace(stop.clone(), RELEASE_GRACE));
+    tokio::select! {
+        result = server => {
+            if let Err(error) = result {
+                tracing::error!(%error, "serving the worker API failed");
+            }
+        }
+        () = grace(stop, RELEASE_GRACE + WORKER_DRAIN) => {
+            tracing::warn!("worker requests still running; stopping anyway");
         }
     }
 }

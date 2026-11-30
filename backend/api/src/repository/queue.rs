@@ -2,9 +2,10 @@
 //! release and the sweep of expired leases. The rules (lease length, retry
 //! delays) come from [`crate::jobs`].
 
-use sqlx::SqliteConnection;
+use sqlx::{Sqlite, SqliteConnection, Transaction};
+use tokio::sync::futures::Notified;
 
-use common::id::Id;
+use common::{id::Id, storage::Key};
 
 use super::{Repository, id_from};
 use crate::jobs::{self, AfterFailure, LeaseError, Priority, Stage};
@@ -73,6 +74,7 @@ impl Repository {
         let mut transaction = self.begin_write().await?;
         let enqueued = enqueue(&mut transaction, job).await?;
         transaction.commit().await?;
+        self.job_queued.notify_waiters();
         Ok(enqueued)
     }
 
@@ -201,6 +203,7 @@ impl Repository {
             return Err(LeaseError::Expired);
         }
         transaction.commit().await?;
+        self.job_queued.notify_waiters();
         Ok(())
     }
 
@@ -233,40 +236,63 @@ impl Repository {
         .ok_or(LeaseError::Expired)?;
         let next = record_failure(&mut transaction, id, attempts, error, now).await?;
         transaction.commit().await?;
+        self.job_queued.notify_waiters();
         Ok(next)
     }
 
-    /// Finishes a leased job: its row is deleted, so the content counts as
-    /// done.
+    /// Takes the writer to store a leased job's result, after checking that
+    /// the lease is still active and its content still exists. Until the returned job is completed or
+    /// dropped, nothing else writes.
     ///
     /// # Errors
     ///
     /// [`LeaseError::Expired`] when the lease is no longer active, or an
     /// SQLite error.
-    pub async fn complete_job(
+    pub async fn begin_result(
         &self,
         job_id: Id,
         lease_hash: &[u8; 32],
         now: i64,
-    ) -> Result<(), LeaseError> {
+    ) -> Result<LeasedJob, LeaseError> {
         let id = job_id.as_bytes().as_slice();
         let lease_hash = lease_hash.as_slice();
         let mut transaction = self.begin_write().await?;
-        let deleted = sqlx::query!(
-            "DELETE FROM jobs
+        let content_hash = sqlx::query_scalar!(
+            "SELECT content_hash FROM jobs
+             JOIN contents ON contents.hash = jobs.content_hash
              WHERE id = ?1 AND state = 'leased' AND lease_hash = ?2 AND lease_expires_at > ?3",
             id,
             lease_hash,
             now,
         )
-        .execute(&mut *transaction)
+        .fetch_optional(&mut *transaction)
         .await?
-        .rows_affected();
-        if deleted == 0 {
-            return Err(LeaseError::Expired);
-        }
-        transaction.commit().await?;
-        Ok(())
+        .ok_or(LeaseError::Expired)?;
+        Ok(LeasedJob {
+            transaction,
+            id: job_id,
+            content_hash,
+        })
+    }
+
+    /// Completes when a job is queued or its due time changes.
+    pub fn job_queued(&self) -> Notified<'_> {
+        self.job_queued.notified()
+    }
+
+    /// When the earliest queued job of `stage` is due, in Unix milliseconds.
+    ///
+    /// # Errors
+    ///
+    /// Any SQLite error.
+    pub async fn next_due(&self, stage: Stage) -> Result<Option<i64>, sqlx::Error> {
+        let stage = stage.as_str();
+        sqlx::query_scalar!(
+            r#"SELECT MIN(run_after) AS "due: i64" FROM jobs WHERE state = 'queued' AND stage = ?"#,
+            stage,
+        )
+        .fetch_one(&self.reader)
+        .await
     }
 
     /// Ends every lease that expired by `now`, counting an attempt for each:
@@ -300,7 +326,56 @@ impl Repository {
             }
         }
         transaction.commit().await?;
+        if swept.retried > 0 {
+            self.job_queued.notify_waiters();
+        }
         Ok(swept)
+    }
+}
+
+/// A leased job whose result is being stored, holding the writer.
+#[derive(Debug)]
+pub struct LeasedJob {
+    transaction: Transaction<'static, Sqlite>,
+    id: Id,
+    content_hash: Vec<u8>,
+}
+
+/// What a `codec` job produced, with its files already in the store.
+#[derive(Debug, Clone, Copy)]
+pub struct CodecOutcome<'a> {
+    pub thumb_key: &'a Key,
+    pub preview_key: &'a Key,
+    pub thumbhash: &'a [u8],
+    pub camera: Option<&'a str>,
+}
+
+impl LeasedJob {
+    /// Stores the result and deletes the job's row, so the content is done.
+    ///
+    /// # Errors
+    ///
+    /// Any SQLite error; nothing is stored then.
+    pub async fn complete(mut self, outcome: CodecOutcome<'_>) -> Result<(), sqlx::Error> {
+        let thumb_key = outcome.thumb_key.as_str();
+        let preview_key = outcome.preview_key.as_str();
+        sqlx::query!(
+            "UPDATE contents SET thumb_key = ?, preview_key = ?, thumbhash = ?, camera = ?
+             WHERE hash = ?",
+            thumb_key,
+            preview_key,
+            outcome.thumbhash,
+            outcome.camera,
+            self.content_hash,
+        )
+        .execute(&mut *self.transaction)
+        .await?;
+        let id = self.id.as_bytes().as_slice();
+        sqlx::query!("DELETE FROM jobs WHERE id = ?", id)
+            .execute(&mut *self.transaction)
+            .await?;
+        self.transaction.commit().await?;
+        Ok(())
     }
 }
 

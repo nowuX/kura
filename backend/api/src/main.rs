@@ -18,7 +18,7 @@ use api::{
     cli::{Args, Command, USAGE},
     ingest,
     repository::Repository,
-    server,
+    server, workers,
 };
 use common::{config::ApiConfig, logging, storage::Store};
 
@@ -79,6 +79,9 @@ fn serve(config: &ApiConfig) -> anyhow::Result<()> {
         ingest::empty_staging(&store)
             .await
             .context("emptying staging/")?;
+        let worker_socket = workers::bind(&config.workers.socket).with_context(|| {
+            format!("listening on {}", config.workers.socket.display())
+        })?;
         if !config.public_url.is_https() {
             tracing::warn!(
                 public_url = config.public_url.as_str(),
@@ -103,17 +106,22 @@ fn serve(config: &ApiConfig) -> anyhow::Result<()> {
             limits: config.limits.clone(),
         };
         let state = AppState::new(repository.clone(), store, settings, setup_code);
-        // The loop stops starting passes at the signal, not after the drain;
-        // if serving fails first, dropping the sender stops it too.
-        let (stopping, stop) = tokio::sync::watch::channel(false);
-        let passes = tokio::spawn(background::run(repository.clone(), stop));
-        let signal = async move {
-            server::stop_signal().await;
-            let _ = stopping.send(true);
-        };
-        let result = server::run(listener, state.clone(), signal).await;
-        if let Err(error) = passes.await {
-            tracing::error!(%error, "the background loop failed");
+        let passes = tokio::spawn(background::run(repository.clone(), state.stopping()));
+        let worker_api = tokio::spawn(server::run_workers(
+            worker_socket,
+            workers::router(state.clone(), &config.workers.codec_token),
+            state.stopping(),
+        ));
+        let result = server::run(listener, state.clone(), server::stop_signal()).await;
+        // Already so after a signal; this is for serving having failed.
+        state.stop();
+        for (task, ended) in [
+            ("background loop", passes.await),
+            ("worker API", worker_api.await),
+        ] {
+            if let Err(error) = ended {
+                tracing::error!(%error, "the {task} failed");
+            }
         }
         // Uploads whose client went away finalize on their own.
         let uploads = tokio::time::timeout(FINISH_UPLOADS, state.finish_uploads()).await;

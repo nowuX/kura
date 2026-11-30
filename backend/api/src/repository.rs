@@ -5,6 +5,7 @@
 use std::{
     io,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -17,6 +18,8 @@ use sqlx::{
     },
 };
 
+use tokio::sync::Notify;
+
 use common::id::Id;
 
 use crate::local_disk::{self, LocalDiskError};
@@ -24,8 +27,8 @@ use crate::local_disk::{self, LocalDiskError};
 mod assets;
 mod queue;
 
-pub use assets::{AssetState, InsertedAsset, NewAsset};
-pub use queue::{Claim, ClaimedJob, Enqueued, NewJob, Swept};
+pub use assets::{AssetState, InsertedAsset, JobSource, NewAsset};
+pub use queue::{Claim, ClaimedJob, CodecOutcome, Enqueued, LeasedJob, NewJob, Swept};
 
 /// The schema migrations, embedded in the binary.
 static MIGRATIONS: Migrator = sqlx::migrate!("./migrations");
@@ -43,6 +46,8 @@ const SNAPSHOTS_KEPT: usize = 3;
 pub struct Repository {
     writer: SqlitePool,
     reader: SqlitePool,
+    /// Wakes the claims waiting for a job.
+    job_queued: Arc<Notify>,
 }
 
 /// Why the database could not be opened.
@@ -100,7 +105,11 @@ impl Repository {
             .max_connections(READERS)
             .connect_with(base.read_only(true))
             .await?;
-        Ok(Self { writer, reader })
+        Ok(Self {
+            writer,
+            reader,
+            job_queued: Arc::default(),
+        })
     }
 
     /// Opens an existing database for `api reset-owner-password`, which runs
@@ -121,6 +130,7 @@ impl Repository {
         Ok(Self {
             reader: writer.clone(),
             writer,
+            job_queued: Arc::default(),
         })
     }
 

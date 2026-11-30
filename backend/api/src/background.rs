@@ -15,8 +15,8 @@ use crate::{accounts::auth::now_ms, repository::Repository};
 /// crashed worker's jobs come back soon after their lease ends.
 const SWEEP_EVERY: Duration = Duration::from_secs(10);
 
-/// Runs the background passes until `stop` turns `true` or its sender is
-/// dropped. A pass in progress then finishes; no new one starts.
+/// Runs the background passes until `stop` turns `true`. A pass in progress
+/// then finishes; no new one starts.
 pub async fn run(repository: Repository, stop: watch::Receiver<bool>) {
     every(SWEEP_EVERY, stop, "lease sweep", move || {
         sweep_leases(repository.clone())
