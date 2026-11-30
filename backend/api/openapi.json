@@ -124,6 +124,162 @@
         }
       }
     },
+    "/api/v1/assets/{id}": {
+      "get": {
+        "tags": [
+          "assets"
+        ],
+        "summary": "One asset's detail.",
+        "description": "# Errors\n\n`404` when the caller may not see it, or `500 server.internal` when the\ndatabase fails.",
+        "operationId": "detail",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The asset's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetDetail"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid token"
+          },
+          "404": {
+            "description": "No such asset, or not the caller's to see"
+          }
+        }
+      }
+    },
+    "/api/v1/assets/{id}/preview": {
+      "get": {
+        "tags": [
+          "media"
+        ],
+        "summary": "An asset's preview.",
+        "description": "# Errors\n\n`404` when the caller may not see it or there is no preview yet, or\n`500 server.internal` when the database fails.",
+        "operationId": "preview",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The asset's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "v",
+            "in": "query",
+            "description": "The hash of the preview",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The image, WebP or AVIF",
+            "content": {
+              "image/*": {}
+            }
+          },
+          "206": {
+            "description": "The range asked for",
+            "content": {
+              "image/*": {}
+            }
+          },
+          "302": {
+            "description": "`v` is missing or stale: to the current URL"
+          },
+          "304": {
+            "description": "`If-None-Match` names the image"
+          },
+          "401": {
+            "description": "No valid token"
+          },
+          "404": {
+            "description": "No such asset, not the caller's to see, or no image yet"
+          },
+          "416": {
+            "description": "The range is outside the image"
+          }
+        }
+      }
+    },
+    "/api/v1/assets/{id}/thumb": {
+      "get": {
+        "tags": [
+          "media"
+        ],
+        "summary": "An asset's thumbnail.",
+        "description": "# Errors\n\n`404` when the caller may not see it or there is no thumbnail yet, or\n`500 server.internal` when the database fails.",
+        "operationId": "thumb",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The asset's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "v",
+            "in": "query",
+            "description": "The hash of the thumbnail",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The image, WebP or AVIF",
+            "content": {
+              "image/*": {}
+            }
+          },
+          "206": {
+            "description": "The range asked for",
+            "content": {
+              "image/*": {}
+            }
+          },
+          "302": {
+            "description": "`v` is missing or stale: to the current URL"
+          },
+          "304": {
+            "description": "`If-None-Match` names the image"
+          },
+          "401": {
+            "description": "No valid token"
+          },
+          "404": {
+            "description": "No such asset, not the caller's to see, or no image yet"
+          },
+          "416": {
+            "description": "The range is outside the image"
+          }
+        }
+      }
+    },
     "/api/v1/auth/login": {
       "post": {
         "tags": [
@@ -341,6 +497,84 @@
         }
       }
     },
+    "/api/v1/timeline/buckets": {
+      "get": {
+        "tags": [
+          "timeline"
+        ],
+        "summary": "Every month with its asset count.",
+        "description": "# Errors\n\n`500 server.internal` when the database fails.",
+        "operationId": "buckets",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Buckets"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid token"
+          }
+        }
+      }
+    },
+    "/api/v1/timeline/buckets/{month}": {
+      "get": {
+        "tags": [
+          "timeline"
+        ],
+        "summary": "One month's assets, at most 1000 per page.",
+        "description": "# Errors\n\n`400 request.invalid` for a malformed month or cursor, or\n`500 server.internal` when the database fails.",
+        "operationId": "bucket",
+        "parameters": [
+          {
+            "name": "month",
+            "in": "path",
+            "description": "`YYYY-MM`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The previous page's next_cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BucketPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "request.invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid token"
+          }
+        }
+      }
+    },
     "/health": {
       "get": {
         "tags": [
@@ -389,14 +623,52 @@
           "state": {
             "$ref": "#/components/schemas/AssetState"
           },
+          "thumbhash": {
+            "type": "string",
+            "description": "The ThumbHash in base64, once `ready`."
+          },
           "type": {
             "$ref": "#/components/schemas/AssetType"
+          },
+          "v": {
+            "type": "string",
+            "description": "The thumbnail's `v`, once `ready`."
           },
           "width": {
             "type": "integer",
             "format": "int32",
             "description": "Display width in pixels.",
             "minimum": 0
+          }
+        }
+      },
+      "AssetDetail": {
+        "type": "object",
+        "description": "What the viewer needs of an asset beyond its timeline item.",
+        "required": [
+          "file_name",
+          "type",
+          "captured_at",
+          "uploaded_at"
+        ],
+        "properties": {
+          "captured_at": {
+            "type": "string",
+            "description": "The local capture date-time, `YYYY-MM-DDTHH:MM:SS.sss`."
+          },
+          "file_name": {
+            "type": "string"
+          },
+          "preview_v": {
+            "type": "string",
+            "description": "The preview's `v`, once there is one."
+          },
+          "type": {
+            "$ref": "#/components/schemas/AssetType"
+          },
+          "uploaded_at": {
+            "type": "string",
+            "description": "When it was uploaded, RFC 3339 in UTC."
           }
         }
       },
@@ -415,6 +687,63 @@
         "enum": [
           "photo"
         ]
+      },
+      "Bucket": {
+        "type": "object",
+        "description": "A month with assets.",
+        "required": [
+          "month",
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "month": {
+            "type": "string",
+            "description": "`YYYY-MM`."
+          }
+        }
+      },
+      "BucketPage": {
+        "type": "object",
+        "description": "A page of a month's assets, newest first.",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Asset"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Asks for the next page; null on the last one."
+          }
+        }
+      },
+      "Buckets": {
+        "type": "object",
+        "description": "Every month with assets, newest first.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Bucket"
+            }
+          }
+        }
       },
       "ErrorBody": {
         "type": "object",

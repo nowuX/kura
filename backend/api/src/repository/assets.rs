@@ -5,11 +5,15 @@ use sqlx::SqliteConnection;
 use common::{
     id::Id,
     metadata::{CaptureDate, Dimensions, Format},
-    storage::Key,
+    storage::{DerivedKind, Key},
+    worker::DerivedFormat,
 };
 
 use super::{Repository, id_from, queue};
-use crate::jobs::{Priority, Stage};
+use crate::{
+    access::ReadableAsset,
+    jobs::{Priority, Stage},
+};
 
 /// An uploaded asset to store, whose original is already in `library/`.
 #[derive(Debug, Clone, Copy)]
@@ -37,7 +41,7 @@ pub struct NewAsset<'a> {
 }
 
 /// What became of a [`NewAsset`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InsertedAsset {
     Inserted(AssetState),
     /// The token was revoked or expired, or its user is no longer active.
@@ -55,14 +59,71 @@ pub struct JobSource {
 }
 
 /// What an asset's derived images look like from outside (design/pipeline.md).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AssetState {
     /// No result yet and its job is pending.
     Processing,
     /// A result is stored, even while a regeneration is pending or failed.
-    Ready,
+    Ready(Thumb),
     /// No result, and its job has no attempts left.
     Failed,
+}
+
+/// What a grid needs to show a thumbnail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Thumb {
+    /// The hash of the thumbnail's bytes, its `v`.
+    pub hash: String,
+    pub thumbhash: Vec<u8>,
+}
+
+impl AssetState {
+    /// `Ready`, from the columns of `contents`; `None` when they hold no result.
+    pub(super) fn ready(
+        thumb_key: Option<String>,
+        thumbhash: Option<Vec<u8>>,
+    ) -> Result<Option<Self>, sqlx::Error> {
+        thumb_key
+            .zip(thumbhash)
+            .map(|(key, thumbhash)| {
+                let hash = DerivedFile::parse(key)?.hash;
+                Ok(Self::Ready(Thumb { hash, thumbhash }))
+            })
+            .transpose()
+    }
+}
+
+/// A thumbnail or preview as stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DerivedFile {
+    pub key: Key,
+    /// The BLAKE3 hex of its bytes.
+    pub hash: String,
+    pub format: DerivedFormat,
+}
+
+impl DerivedFile {
+    fn parse(key: String) -> Result<Self, sqlx::Error> {
+        let key = Key::parse(key).map_err(|error| sqlx::Error::Decode(error.into()))?;
+        let name = key.derived_name().and_then(|(hash, extension)| {
+            Some((hash.to_owned(), DerivedFormat::from_extension(extension)?))
+        });
+        let (hash, format) =
+            name.ok_or_else(|| sqlx::Error::Decode(format!("not a derived file: {key:?}").into()))?;
+        Ok(Self { key, hash, format })
+    }
+}
+
+/// What the viewer needs of an asset beyond its timeline item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssetDetail {
+    pub file_name: String,
+    /// The local capture date-time as stored.
+    pub captured_at: String,
+    /// Unix milliseconds.
+    pub uploaded_at: i64,
+    /// The preview's hash, once there is one.
+    pub preview_hash: Option<String>,
 }
 
 impl Repository {
@@ -91,14 +152,15 @@ impl Repository {
         .execute(&mut *transaction)
         .await?;
         insert_row(&mut transaction, &asset).await?;
-        let has_result = sqlx::query_scalar!(
-            r#"SELECT thumb_key IS NOT NULL AS "has_result!: bool" FROM contents WHERE hash = ?"#,
+        let content = sqlx::query!(
+            "SELECT thumb_key, thumbhash FROM contents WHERE hash = ?",
             content_hash,
         )
         .fetch_one(&mut *transaction)
         .await?;
-        let state = if has_result {
-            AssetState::Ready
+        let ready = AssetState::ready(content.thumb_key, content.thumbhash)?;
+        let state = if let Some(ready) = ready {
+            ready
         } else {
             queue::enqueue(
                 &mut transaction,
@@ -156,6 +218,78 @@ impl Repository {
                 format: format_from(&row.format)?,
             })
         })
+        .transpose()
+    }
+
+    /// Whose asset it is; `None` when there is no such asset. For
+    /// [`crate::access`], which decides who may see it.
+    ///
+    /// # Errors
+    ///
+    /// Any SQLite error.
+    pub(crate) async fn asset_owner(&self, asset_id: Id) -> Result<Option<Id>, sqlx::Error> {
+        let id = asset_id.as_bytes().as_slice();
+        sqlx::query_scalar!("SELECT user_id FROM assets WHERE id = ?", id)
+            .fetch_optional(&self.reader)
+            .await?
+            .map(|owner| id_from(&owner))
+            .transpose()
+    }
+
+    /// The asset's detail; `None` when it was just purged.
+    ///
+    /// # Errors
+    ///
+    /// Any SQLite error.
+    pub async fn asset_detail(
+        &self,
+        asset: ReadableAsset,
+    ) -> Result<Option<AssetDetail>, sqlx::Error> {
+        let id = asset.id();
+        let id = id.as_bytes().as_slice();
+        let row = sqlx::query!(
+            "SELECT a.file_name, a.captured_at, a.uploaded_at, c.preview_key
+             FROM assets a JOIN contents c ON c.hash = a.content_hash WHERE a.id = ?",
+            id,
+        )
+        .fetch_optional(&self.reader)
+        .await?;
+        row.map(|row| {
+            let preview = row.preview_key.map(DerivedFile::parse).transpose()?;
+            Ok(AssetDetail {
+                file_name: row.file_name,
+                captured_at: row.captured_at,
+                uploaded_at: row.uploaded_at,
+                preview_hash: preview.map(|preview| preview.hash),
+            })
+        })
+        .transpose()
+    }
+
+    /// The asset's current thumbnail or preview; `None` until there is one.
+    ///
+    /// # Errors
+    ///
+    /// Any SQLite error.
+    pub async fn derived_file(
+        &self,
+        asset: ReadableAsset,
+        kind: DerivedKind,
+    ) -> Result<Option<DerivedFile>, sqlx::Error> {
+        let id = asset.id();
+        let id = id.as_bytes().as_slice();
+        let row = sqlx::query!(
+            "SELECT c.thumb_key, c.preview_key
+             FROM assets a JOIN contents c ON c.hash = a.content_hash WHERE a.id = ?",
+            id,
+        )
+        .fetch_optional(&self.reader)
+        .await?;
+        row.and_then(|row| match kind {
+            DerivedKind::Thumb => row.thumb_key,
+            DerivedKind::Preview => row.preview_key,
+        })
+        .map(DerivedFile::parse)
         .transpose()
     }
 
@@ -257,7 +391,7 @@ async fn pending_state(
     content_hash: &[u8],
 ) -> Result<AssetState, sqlx::Error> {
     let stage = Stage::Codec.as_str();
-    let failed = sqlx::query_scalar!(
+    let job_failed = sqlx::query_scalar!(
         r#"SELECT EXISTS (
                SELECT 1 FROM jobs WHERE content_hash = ? AND stage = ? AND state = 'failed'
            ) AS "failed!: bool""#,
@@ -266,7 +400,7 @@ async fn pending_state(
     )
     .fetch_one(connection)
     .await?;
-    Ok(if failed {
+    Ok(if job_failed {
         AssetState::Failed
     } else {
         AssetState::Processing

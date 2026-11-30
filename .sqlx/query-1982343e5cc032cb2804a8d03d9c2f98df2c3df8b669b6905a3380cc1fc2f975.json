@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT c.thumb_key, c.preview_key\n             FROM assets a JOIN contents c ON c.hash = a.content_hash WHERE a.id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "thumb_key",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "contents",
+            "name": "thumb_key"
+          }
+        }
+      },
+      {
+        "name": "preview_key",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "contents",
+            "name": "preview_key"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "1982343e5cc032cb2804a8d03d9c2f98df2c3df8b669b6905a3380cc1fc2f975"
+}

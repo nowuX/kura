@@ -1,6 +1,7 @@
 //! `api`: the public HTTP API, the single database writer, and the worker API
 //! that `codec` claims jobs from. The binary in `main.rs` only wires this up.
 
+pub mod access;
 pub mod accounts;
 pub mod app;
 pub mod background;

@@ -10,7 +10,6 @@ use futures_util::{
 };
 use http::{Request, Response};
 use tokio::{fs, io::AsyncWriteExt, sync::Mutex};
-use tower::ServiceExt;
 use tower_http::services::{ServeFile, fs::ServeFileSystemResponseBody};
 
 use super::{DerivedKind, InvalidKey, Key};
@@ -232,14 +231,20 @@ impl Store {
 
     /// Answers `request` with the file, Range requests included. Media routes
     /// set their own `ETag` and must remove `If-None-Match` before calling it.
-    pub async fn serve<B>(&self, key: &Key, request: Request<B>) -> Response<ServeBody>
+    ///
+    /// # Errors
+    ///
+    /// Any I/O error, the file not existing included.
+    pub async fn serve<B>(
+        &self,
+        key: &Key,
+        request: Request<B>,
+    ) -> Result<Response<ServeBody>, StoreError>
     where
         B: Send + 'static,
     {
-        match ServeFile::new(self.path(key)).oneshot(request).await {
-            Ok(response) => response,
-            Err(never) => match never {},
-        }
+        let response = ServeFile::new(self.path(key)).try_call(request).await?;
+        Ok(response)
     }
 
     /// Deletes a file; one already missing counts as deleted.

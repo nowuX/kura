@@ -123,6 +123,23 @@ impl DerivedFormat {
             Self::Avif => "avif",
         }
     }
+
+    /// The format with that extension, if there is one.
+    #[must_use]
+    pub fn from_extension(extension: &str) -> Option<Self> {
+        [Self::Webp, Self::Avif]
+            .into_iter()
+            .find(|format| format.extension() == extension)
+    }
+
+    /// The `Content-Type` its files are served with.
+    #[must_use]
+    pub const fn content_type(self) -> &'static str {
+        match self {
+            Self::Webp => "image/webp",
+            Self::Avif => "image/avif",
+        }
+    }
 }
 
 /// `POST /internal/v1/jobs/<id>/fail`.
@@ -144,6 +161,17 @@ mod tests {
         for id in ["", "a b", "a/b", "é", "a\n", &"x".repeat(129)] {
             assert!(!is_valid_worker_id(id), "{id:?}");
         }
+    }
+
+    #[test]
+    fn derived_formats_are_found_by_their_extension() {
+        for format in [DerivedFormat::Webp, DerivedFormat::Avif] {
+            assert_eq!(
+                DerivedFormat::from_extension(format.extension()),
+                Some(format)
+            );
+        }
+        assert_eq!(DerivedFormat::from_extension("svg"), None);
     }
 
     #[test]

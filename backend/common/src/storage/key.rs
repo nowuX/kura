@@ -48,6 +48,15 @@ impl Key {
         &self.0
     }
 
+    /// The hash and extension in a derived file's name; `None` for any other key.
+    #[must_use]
+    pub fn derived_name(&self) -> Option<(&str, &str)> {
+        if self.root() != "derived" {
+            return None;
+        }
+        self.0.rsplit('/').next()?.split_once('.')
+    }
+
     /// Checks a listing prefix: a layout folder alone (`staging`) or followed
     /// by safe components (`library/<user>`), with an optional trailing `/`.
     pub(crate) fn check_prefix(prefix: &str) -> Result<&str, InvalidKey> {
@@ -179,5 +188,8 @@ mod tests {
     fn derived_keys_are_sharded_by_hash() {
         let key = Key::derived(DerivedKind::Preview, "c0ffee", "avif");
         assert_eq!(key.as_str(), "derived/previews/c0/c0ffee.avif");
+        assert_eq!(key.derived_name(), Some(("c0ffee", "avif")));
+        let original = Key::parse("library/u/2026/a.jpg").expect("valid");
+        assert_eq!(original.derived_name(), None);
     }
 }

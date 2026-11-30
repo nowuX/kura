@@ -12,7 +12,11 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Response},
 };
-use tower_http::catch_panic::CatchPanicLayer;
+use http::HeaderValue;
+use tower_http::{
+    catch_panic::CatchPanicLayer,
+    compression::{CompressionLayer, predicate::SizeAbove},
+};
 
 use crate::{
     app::AppState,
@@ -27,6 +31,22 @@ use common::id::Id;
 pub const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; \
     img-src 'self' data: blob:; media-src 'self'; style-src 'self' 'unsafe-inline'; \
     object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
+
+/// Smallest body compressed: anything above 1 KiB (design/deployment.md).
+const MIN_COMPRESSED: u64 = 1024 + 1;
+
+/// Gzip for the JSON API routes, when the client accepts it.
+#[must_use]
+pub fn compress_json() -> CompressionLayer<SizeAbove> {
+    CompressionLayer::new().compress_when(SizeAbove::new(MIN_COMPRESSED))
+}
+
+/// `Cache-Control: no-store` for a `4xx` or `5xx`, nothing otherwise.
+pub fn no_store_on_errors<B>(response: &http::Response<B>) -> Option<HeaderValue> {
+    let status = response.status();
+    (status.is_client_error() || status.is_server_error())
+        .then(|| HeaderValue::from_static("no-store"))
+}
 
 /// Gives the request an id and its client address, runs it with that id in
 /// scope, and logs one line for it: method, path (redacted, never the query),

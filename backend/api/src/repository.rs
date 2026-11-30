@@ -26,9 +26,11 @@ use crate::local_disk::{self, LocalDiskError};
 
 mod assets;
 mod queue;
+mod timeline;
 
-pub use assets::{AssetState, InsertedAsset, JobSource, NewAsset};
+pub use assets::{AssetDetail, AssetState, DerivedFile, InsertedAsset, JobSource, NewAsset, Thumb};
 pub use queue::{Claim, ClaimedJob, CodecOutcome, Enqueued, LeasedJob, NewJob, Swept};
+pub use timeline::{Month, MonthCount, Position, TimelineItem};
 
 /// The schema migrations, embedded in the binary.
 static MIGRATIONS: Migrator = sqlx::migrate!("./migrations");

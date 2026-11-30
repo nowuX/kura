@@ -1,23 +1,26 @@
-//! Assets (design/api.md): the upload request (design/ingest.md).
+//! Assets (design/api.md): the upload request (design/ingest.md) and the detail.
 
 use axum::{
     extract::{Request, State},
     response::{IntoResponse, Response},
 };
-use common::storage::stored_file_name;
+use base64::prelude::{BASE64_STANDARD, Engine};
+use common::{id::Id, storage::stored_file_name};
 use http::{HeaderMap, StatusCode, header};
+use jiff::Timestamp;
 use percent_encoding::percent_decode_str;
 use serde::Serialize;
 use utoipa::ToSchema;
 
 use crate::{
+    access,
     accounts::auth::{Auth, unauthorized},
     app::AppState,
     error::{ApiError, REQUEST_ID, request_id},
-    extract::Json,
+    extract::{Json, Path},
     ingest::{self, Refused, Stored, Upload},
     jobs::Priority,
-    repository::{self, TokenKind},
+    repository::{self, TimelineItem, TokenKind},
 };
 
 /// Longest decoded file name, in bytes of UTF-8 (design/api.md, conventions).
@@ -36,6 +39,14 @@ pub struct Asset {
     #[serde(rename = "type")]
     pub kind: AssetType,
     pub state: AssetState,
+    /// The ThumbHash in base64, once `ready`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub thumbhash: Option<String>,
+    /// The thumbnail's `v`, once `ready`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub v: Option<String>,
 }
 
 /// What an asset is.
@@ -54,27 +65,93 @@ pub enum AssetState {
     Failed,
 }
 
-impl From<repository::AssetState> for AssetState {
-    fn from(state: repository::AssetState) -> Self {
-        match state {
-            repository::AssetState::Processing => Self::Processing,
-            repository::AssetState::Ready => Self::Ready,
-            repository::AssetState::Failed => Self::Failed,
+impl From<TimelineItem> for Asset {
+    fn from(item: TimelineItem) -> Self {
+        let (state, thumb) = match item.state {
+            repository::AssetState::Processing => (AssetState::Processing, None),
+            repository::AssetState::Ready(thumb) => (AssetState::Ready, Some(thumb)),
+            repository::AssetState::Failed => (AssetState::Failed, None),
+        };
+        let (thumbhash, v) = thumb
+            .map(|thumb| (BASE64_STANDARD.encode(thumb.thumbhash), thumb.hash))
+            .unzip();
+        Self {
+            id: item.id.to_string(),
+            captured_at: item.captured_at,
+            width: item.dimensions.width,
+            height: item.dimensions.height,
+            kind: AssetType::Photo,
+            state,
+            thumbhash,
+            v,
         }
     }
 }
 
 impl From<Stored> for Asset {
     fn from(stored: Stored) -> Self {
-        Self {
-            id: stored.id.to_string(),
+        Self::from(TimelineItem {
+            id: stored.id,
             captured_at: format!("{:.3}", stored.capture_date.local),
-            width: stored.dimensions.width,
-            height: stored.dimensions.height,
-            kind: AssetType::Photo,
-            state: stored.state.into(),
-        }
+            dimensions: stored.dimensions,
+            state: stored.state,
+        })
     }
+}
+
+/// What the viewer needs of an asset beyond its timeline item.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AssetDetail {
+    pub file_name: String,
+    #[serde(rename = "type")]
+    pub kind: AssetType,
+    /// The local capture date-time, `YYYY-MM-DDTHH:MM:SS.sss`.
+    pub captured_at: String,
+    /// When it was uploaded, RFC 3339 in UTC.
+    pub uploaded_at: String,
+    /// The preview's `v`, once there is one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub preview_v: Option<String>,
+}
+
+/// One asset's detail.
+///
+/// # Errors
+///
+/// `404` when the caller may not see it, or `500 server.internal` when the
+/// database fails.
+#[utoipa::path(
+    get,
+    path = "/api/v1/assets/{id}",
+    params(("id" = String, Path, description = "The asset's id")),
+    responses(
+        (status = 200, body = AssetDetail),
+        (status = 401, description = "No valid token"),
+        (status = 404, description = "No such asset, or not the caller's to see"),
+    ),
+)]
+pub async fn detail(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(id): Path<Id>,
+) -> Result<Json<AssetDetail>, access::Refused> {
+    let asset = access::readable_asset(state.repository(), auth, id).await?;
+    let detail = state
+        .repository()
+        .asset_detail(asset)
+        .await
+        .map_err(ApiError::internal)?
+        .ok_or(access::Refused::NotFound)?;
+    let uploaded_at =
+        Timestamp::from_millisecond(detail.uploaded_at).map_err(ApiError::internal)?;
+    Ok(Json(AssetDetail {
+        file_name: detail.file_name,
+        kind: AssetType::Photo,
+        captured_at: detail.captured_at,
+        uploaded_at: format!("{uploaded_at:.3}"),
+        preview_v: detail.preview_hash,
+    }))
 }
 
 /// The raw bytes of a file, streamed as the request body.

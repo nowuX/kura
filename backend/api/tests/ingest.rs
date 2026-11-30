@@ -538,8 +538,9 @@ async fn a_shared_content_shows_its_result_or_its_failure() {
     let done = blake3::hash(&fixture("plain.jpg"));
     let mut database = instance.database().await;
     sqlx::query(
-        "UPDATE contents SET thumb_key = 'derived/thumbs/a', preview_key = 'derived/previews/a',
-                             thumbhash = x'00' WHERE hash = ?",
+        "UPDATE contents SET thumb_key = 'derived/thumbs/ab/abc.webp',
+                             preview_key = 'derived/previews/de/def.webp',
+                             thumbhash = x'fb0102' WHERE hash = ?",
     )
     .bind(done.as_bytes().as_slice())
     .execute(&mut database)
@@ -568,12 +569,17 @@ async fn a_shared_content_shows_its_result_or_its_failure() {
             .expect("fail");
         now += 60 * 60 * 1000;
     }
-    for (file, state) in [("plain.jpg", "ready"), ("plain.png", "failed")] {
+    for (file, state, v, thumbhash) in [
+        ("plain.jpg", "ready", Some("abc"), Some("+wEC")),
+        ("plain.png", "failed", None, None),
+    ] {
         let (response, body) = instance
             .send(upload_request(&session, QUERY, fixture(file)))
             .await;
         assert_eq!(response.status(), StatusCode::CREATED, "{body}");
         assert_eq!(body["state"], state, "{file}");
+        assert_eq!(body["v"].as_str(), v, "{file}");
+        assert_eq!(body["thumbhash"].as_str(), thumbhash, "{file}");
     }
     assert_eq!(instance.count("jobs").await, 1, "nothing was queued again");
 }

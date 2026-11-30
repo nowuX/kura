@@ -2,5 +2,7 @@
 
 pub mod account;
 pub mod assets;
+pub mod media;
 pub mod session;
 pub mod setup;
+pub mod timeline;

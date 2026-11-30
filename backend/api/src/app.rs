@@ -21,7 +21,7 @@ use crate::{
     error::not_found,
     health, middleware,
     repository::Repository,
-    routes::{account, assets, session, setup},
+    routes::{account, assets, media, session, setup, timeline},
 };
 
 /// Largest request body outside uploads (design/api.md, conventions).
@@ -153,17 +153,29 @@ pub fn router(state: AppState) -> Router {
             get(setup::status).post(setup::create_owner),
         )
         .route("/api/v1/auth/login", post(session::login));
+    let json = Router::new()
+        .route("/api/v1/assets", post(assets::upload))
+        .route("/api/v1/assets/{id}", get(assets::detail))
+        .route("/api/v1/me", get(account::me))
+        .route("/api/v1/server", get(account::server))
+        .route("/api/v1/timeline/buckets", get(timeline::buckets))
+        .route("/api/v1/timeline/buckets/{month}", get(timeline::bucket))
+        .route_layer(middleware::compress_json());
+    let media = Router::new()
+        .route("/api/v1/assets/{id}/thumb", get(media::thumb))
+        .route("/api/v1/assets/{id}/preview", get(media::preview))
+        .route_layer(media::sandbox());
+    // Never compressed: responses that carry secrets, and media.
     let protected = Router::new()
         .route("/api/v1/auth/logout", post(session::logout))
-        .route("/api/v1/assets", post(assets::upload))
-        .route("/api/v1/me", get(account::me))
-        .route("/api/v1/server", get(account::server));
+        .merge(media)
+        .merge(json);
     with_layers(public.merge(auth::protect(protected, state.clone())), state)
 }
 
 /// Wraps `routes` in what every response needs: the request id, client
 /// address and request log; the security headers; the body limit; `500
-/// server.internal` for a panic; `404` with no body for a path that does not
+/// server.internal` for a panic; `no-store` on every error; `404` with no body for a path that does not
 /// exist and `405` with no body for a method a route does not have.
 pub fn with_layers(routes: Router<AppState>, state: AppState) -> Router {
     routes
@@ -182,6 +194,11 @@ pub fn with_layers(routes: Router<AppState>, state: AppState) -> Router {
         .layer(SetResponseHeaderLayer::if_not_present(
             header::REFERRER_POLICY,
             HeaderValue::from_static("same-origin"),
+        ))
+        // No error is ever cached (design/media.md).
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::CACHE_CONTROL,
+            middleware::no_store_on_errors,
         ))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),

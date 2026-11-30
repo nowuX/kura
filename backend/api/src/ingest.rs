@@ -50,7 +50,7 @@ pub struct Upload {
 }
 
 /// An asset just stored.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stored {
     pub id: Id,
     pub capture_date: CaptureDate,

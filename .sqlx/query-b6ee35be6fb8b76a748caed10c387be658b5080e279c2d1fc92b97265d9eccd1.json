@@ -1,0 +1,28 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT substr(captured_at, 1, 7) AS \"month!: String\", COUNT(*) AS \"count!: u32\"\n               FROM assets WHERE user_id = ? GROUP BY 1 ORDER BY 1 DESC",
+  "describe": {
+    "columns": [
+      {
+        "name": "month!: String",
+        "ordinal": 0,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "count!: u32",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "b6ee35be6fb8b76a748caed10c387be658b5080e279c2d1fc92b97265d9eccd1"
+}

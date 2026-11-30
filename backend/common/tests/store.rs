@@ -249,7 +249,7 @@ async fn serve_answers_range_requests() {
         .header(header::RANGE, "bytes=2-5")
         .body(())
         .expect("request");
-    let response = store.serve(&key, request).await;
+    let response = store.serve(&key, request).await.expect("serve");
     assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
     let content = response
         .into_body()
@@ -262,7 +262,11 @@ async fn serve_answers_range_requests() {
     let missing = store
         .serve(&photo_key("missing.jpg"), Request::new(()))
         .await;
-    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    assert!(
+        matches!(&missing, Err(StoreError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound),
+        "{:?}",
+        missing.err()
+    );
 }
 
 #[tokio::test]
