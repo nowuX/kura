@@ -389,6 +389,8 @@ async fn failures_retry_with_growing_delays_then_stay_failed() {
             .fail_job(job.id, &lease.hash(), "decode failed", now)
             .await
             .expect("fail");
+        assert_eq!(next.content_hash, job.content_hash);
+        let next = next.next;
         let row = queue.row(1).await.expect("row");
         assert_eq!(row.attempts, i64::from(attempt));
         assert_eq!(row.error.as_deref(), Some("decode failed"));
@@ -459,7 +461,7 @@ async fn the_sweep_requeues_expired_leases_and_counts_an_attempt() {
         swept,
         Swept {
             retried: 1,
-            failed: 0
+            failed: vec![]
         }
     );
     let row = queue.row(1).await.expect("row");

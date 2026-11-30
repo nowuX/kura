@@ -19,9 +19,10 @@ use common::{
 use crate::{
     accounts::{auth, password::Hasher, setup_code::SetupCode},
     error::not_found,
+    events::Events,
     health, middleware,
     repository::Repository,
-    routes::{account, assets, media, session, setup, timeline},
+    routes::{account, assets, events, media, session, setup, timeline},
 };
 
 /// Largest request body outside uploads (design/api.md, conventions).
@@ -39,6 +40,7 @@ struct Inner {
     store: Store,
     hasher: Hasher,
     setup_code: Option<SetupCode>,
+    events: Events,
     /// Read-held by each upload being finalized.
     finalizing: RwLock<()>,
 }
@@ -69,6 +71,7 @@ impl AppState {
             store,
             hasher: Hasher::default(),
             setup_code,
+            events: Events::default(),
             finalizing: RwLock::new(()),
         }))
     }
@@ -107,6 +110,12 @@ impl AppState {
     #[must_use]
     pub fn store(&self) -> &Store {
         &self.0.store
+    }
+
+    /// The open event streams.
+    #[must_use]
+    pub fn events(&self) -> &Events {
+        &self.0.events
     }
 
     /// Held while an upload is placed and recorded, so a stop can wait for it.
@@ -165,9 +174,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/assets/{id}/thumb", get(media::thumb))
         .route("/api/v1/assets/{id}/preview", get(media::preview))
         .route_layer(media::sandbox());
-    // Never compressed: responses that carry secrets, and media.
+    // Never compressed: responses that carry secrets, media and event streams.
     let protected = Router::new()
         .route("/api/v1/auth/logout", post(session::logout))
+        .route("/api/v1/events", get(events::events))
         .merge(media)
         .merge(json);
     with_layers(public.merge(auth::protect(protected, state.clone())), state)

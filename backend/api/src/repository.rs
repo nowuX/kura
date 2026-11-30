@@ -28,8 +28,11 @@ mod assets;
 mod queue;
 mod timeline;
 
-pub use assets::{AssetDetail, AssetState, DerivedFile, InsertedAsset, JobSource, NewAsset, Thumb};
-pub use queue::{Claim, ClaimedJob, CodecOutcome, Enqueued, LeasedJob, NewJob, Swept};
+pub use assets::{
+    AssetDetail, AssetMonths, AssetState, DerivedFile, InsertedAsset, JobSource, NewAsset,
+    OwnedAsset, Thumb,
+};
+pub use queue::{Claim, ClaimedJob, CodecOutcome, Enqueued, FailedJob, LeasedJob, NewJob, Swept};
 pub use timeline::{Month, MonthCount, Position, TimelineItem};
 
 /// The schema migrations, embedded in the binary.
@@ -190,7 +193,7 @@ impl Repository {
     /// # Errors
     ///
     /// Any SQLite error.
-    pub async fn create_session(&self, session: NewSession<'_>) -> Result<(), sqlx::Error> {
+    pub async fn create_session(&self, session: NewSession<'_>) -> Result<Vec<Id>, sqlx::Error> {
         let id = session.id.as_bytes().as_slice();
         let user_id = session.user_id.as_bytes().as_slice();
         let secret_hash = session.secret_hash.as_slice();
@@ -209,21 +212,37 @@ impl Repository {
         )
         .execute(&mut *transaction)
         .await?;
-        sqlx::query!(
-            "DELETE FROM tokens
-             WHERE user_id = ?1 AND kind = 'session'
-               AND (expires_at <= ?2 OR id NOT IN (
-                   SELECT id FROM tokens
-                   WHERE user_id = ?1 AND kind = 'session' AND expires_at > ?2
-                   ORDER BY last_used_at DESC, id DESC
-                   LIMIT ?3))",
+        let ended = sqlx::query_scalar!(
+            r#"DELETE FROM tokens
+               WHERE user_id = ?1 AND kind = 'session'
+                 AND (expires_at <= ?2 OR id NOT IN (
+                     SELECT id FROM tokens
+                     WHERE user_id = ?1 AND kind = 'session' AND expires_at > ?2
+                     ORDER BY last_used_at DESC, id DESC
+                     LIMIT ?3))
+               RETURNING id AS "id!: Vec<u8>""#,
             user_id,
             session.now,
             keep,
         )
-        .execute(&mut *transaction)
+        .fetch_all(&mut *transaction)
         .await?;
-        transaction.commit().await
+        transaction.commit().await?;
+        ended.iter().map(|id| id_from(id)).collect()
+    }
+
+    /// Whether the token is still valid and its user still active.
+    ///
+    /// # Errors
+    ///
+    /// Any SQLite error.
+    pub async fn is_token_valid(
+        &self,
+        token_id: Id,
+        user_id: Id,
+        now: i64,
+    ) -> Result<bool, sqlx::Error> {
+        assets::is_authorized(&self.reader, token_id, user_id, now).await
     }
 
     /// The token whose secret hashes to `secret_hash`, if it has not expired

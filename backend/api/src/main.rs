@@ -106,7 +106,7 @@ fn serve(config: &ApiConfig) -> anyhow::Result<()> {
             limits: config.limits.clone(),
         };
         let state = AppState::new(repository.clone(), store, settings, setup_code);
-        let passes = tokio::spawn(background::run(repository.clone(), state.stopping()));
+        let passes = tokio::spawn(background::run(state.clone()));
         let worker_api = tokio::spawn(server::run_workers(
             worker_socket,
             workers::router(state.clone(), &config.workers.codec_token),

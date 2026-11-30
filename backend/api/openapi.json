@@ -350,7 +350,7 @@
         "tags": [
           "session"
         ],
-        "summary": "Signs out: revokes the token that made the request (session or API key),\nclears the cookie and the browser's cache, so cached thumbnails do not stay\non a shared computer.",
+        "summary": "Signs out: revokes the token that made the request (session or API key),\ncloses its event streams, clears the cookie and the browser's cache, so cached thumbnails do not stay\non a shared computer.",
         "description": "# Errors\n\n`500 server.internal` when the database fails.",
         "operationId": "logout",
         "responses": {
@@ -369,6 +369,30 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/v1/events": {
+      "get": {
+        "tags": [
+          "events"
+        ],
+        "summary": "The events of the caller's assets, until the stream is closed. Each\n`asset.created` and `asset.updated` carries\n`{ \"assets\": [{ \"id\", \"capture_month\", \"upload_month\" }] }`.",
+        "operationId": "events",
+        "responses": {
+          "200": {
+            "description": "The stream",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid token"
           }
         }
       }

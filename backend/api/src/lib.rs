@@ -8,6 +8,7 @@ pub mod background;
 pub mod cli;
 pub mod client_ip;
 pub mod error;
+pub mod events;
 pub mod extract;
 pub mod health;
 pub mod ingest;

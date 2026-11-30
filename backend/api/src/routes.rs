@@ -2,6 +2,7 @@
 
 pub mod account;
 pub mod assets;
+pub mod events;
 pub mod media;
 pub mod session;
 pub mod setup;

@@ -7,12 +7,17 @@ use std::{
 };
 
 use api::{
-    accounts::{auth::now_ms, token::Secret},
+    accounts::{
+        auth::{Auth, Transport, now_ms},
+        token::Secret,
+    },
     app::{AppState, Settings},
+    events::{self, Timing},
     jobs::{LEASE, Priority, Stage},
-    repository::{Enqueued, NewJob, Repository},
+    repository::{Enqueued, NewJob, Repository, TokenKind},
     server, workers,
 };
+use axum::response::{IntoResponse, sse::Sse};
 use bytes::Bytes;
 use common::{
     config::{Limits, PublicUrl, WorkerToken},
@@ -290,6 +295,76 @@ fn payload() -> Vec<u8> {
 
 fn is_status(error: &ClientError, expected: StatusCode) -> bool {
     matches!(error, ClientError::Status(status) if *status == expected)
+}
+
+#[tokio::test]
+async fn results_and_last_failures_are_sent_as_events() {
+    let instance = Instance::new().await;
+    let job = instance.leased(1).await;
+    sqlx::query(
+        "INSERT INTO tokens (id, user_id, kind, secret_hash, name, created_at, last_used_at,
+             expires_at)
+         VALUES (zeroblob(16), zeroblob(16), 'session', zeroblob(32), 's', 0, 0, 1 << 60)",
+    )
+    .execute(&mut instance.database().await)
+    .await
+    .expect("insert a session");
+    let auth = Auth {
+        token_id: Id::from_bytes([0; 16]),
+        user_id: Id::from_bytes([0; 16]),
+        kind: TokenKind::Session,
+        is_owner: false,
+        transport: Transport::Cookie,
+    };
+    let timing = Timing {
+        batch: Duration::ZERO,
+        ..Timing::default()
+    };
+    let response = Sse::new(events::stream(instance.state.clone(), auth, timing)).into_response();
+    let mut stream = response.into_body().into_data_stream();
+    let mut next = async || {
+        let chunk = timeout(SOON, stream.next()).await.expect("in time");
+        let chunk = chunk.expect("open").expect("the body does not fail");
+        String::from_utf8(chunk.to_vec()).expect("text")
+    };
+    assert_eq!(next().await, ": keepalive\n\n");
+
+    instance
+        .client
+        .result(&job, &codec_result(None), b"t", b"p")
+        .await
+        .expect("result");
+    let updated = next().await;
+    assert!(updated.starts_with("event: asset.updated\n"), "{updated}");
+
+    instance.job(2).await;
+    instance
+        .execute(
+            "UPDATE jobs SET attempts = 2 WHERE content_hash = ? AND attempts = 0",
+            2,
+        )
+        .await;
+    let job = instance.claim("w").await;
+    instance
+        .client
+        .fail(&job, "cannot decode")
+        .await
+        .expect("fail");
+    let failed = next().await;
+    assert!(failed.starts_with("event: asset.updated\n"), "{failed}");
+    assert_ne!(failed, updated, "another asset");
+
+    // A failure with attempts left changes nothing to show.
+    let job = instance.leased(3).await;
+    instance
+        .client
+        .fail(&job, "cannot decode")
+        .await
+        .expect("fail");
+    assert!(
+        timeout(MOMENT, stream.next()).await.is_err(),
+        "no event for a retry"
+    );
 }
 
 #[tokio::test]

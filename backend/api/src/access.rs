@@ -1,6 +1,8 @@
 //! Access control (design/sharing.md): the only place that decides who may see
 //! an asset. An asset is seen by its owner; to anyone else it does not exist.
 
+use std::collections::BTreeSet;
+
 use axum::response::{IntoResponse, Response};
 
 use common::id::Id;
@@ -62,9 +64,34 @@ pub async fn readable_asset(
         .asset_owner(asset_id)
         .await
         .map_err(ApiError::internal)?;
-    if owner == Some(auth.user_id) {
-        Ok(ReadableAsset(asset_id))
-    } else {
-        Err(Refused::NotFound)
-    }
+    owner
+        .filter(|owner| may_read(auth, *owner))
+        .map(|_| ReadableAsset(asset_id))
+        .ok_or(Refused::NotFound)
+}
+
+/// The assets of `asset_ids` the caller may see; the others are left out.
+///
+/// # Errors
+///
+/// `500 server.internal` when the database fails.
+pub async fn readable_assets(
+    repository: &Repository,
+    auth: Auth,
+    asset_ids: &BTreeSet<Id>,
+) -> Result<Vec<ReadableAsset>, ApiError> {
+    let assets = repository
+        .asset_owners(asset_ids)
+        .await
+        .map_err(ApiError::internal)?;
+    Ok(assets
+        .into_iter()
+        .filter(|asset| may_read(auth, asset.user_id))
+        .map(|asset| ReadableAsset(asset.id))
+        .collect())
+}
+
+/// The access rule, for an asset of `owner`.
+fn may_read(auth: Auth, owner: Id) -> bool {
+    owner == auth.user_id
 }

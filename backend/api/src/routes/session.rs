@@ -130,7 +130,8 @@ fn invalid_credentials() -> ApiError {
 }
 
 /// Creates a session for `user_id` and answers `204` with its cookie. A user
-/// already at `sessions_per_user` loses the least recently used one.
+/// already at `sessions_per_user` loses the least recently used one, with its
+/// event streams.
 pub(crate) async fn signed_in(
     state: &AppState,
     user_id: Id,
@@ -140,7 +141,7 @@ pub(crate) async fn signed_in(
     let now = now_ms();
     let limits = state.limits();
     let name = device::session_name(user_agent);
-    state
+    let ended = state
         .repository()
         .create_session(NewSession {
             id: Id::generate(),
@@ -153,6 +154,9 @@ pub(crate) async fn signed_in(
         })
         .await
         .map_err(ApiError::internal)?;
+    for token_id in ended {
+        state.events().close_session(token_id);
+    }
     let mut response = StatusCode::NO_CONTENT.into_response();
     response.headers_mut().insert(
         header::SET_COOKIE,
@@ -162,7 +166,7 @@ pub(crate) async fn signed_in(
 }
 
 /// Signs out: revokes the token that made the request (session or API key),
-/// clears the cookie and the browser's cache, so cached thumbnails do not stay
+/// closes its event streams, clears the cookie and the browser's cache, so cached thumbnails do not stay
 /// on a shared computer.
 ///
 /// # Errors
@@ -183,6 +187,7 @@ pub async fn logout(State(state): State<AppState>, auth: Auth) -> Result<Respons
         .delete_token(auth.token_id)
         .await
         .map_err(ApiError::internal)?;
+    state.events().close_session(auth.token_id);
     let mut response = StatusCode::NO_CONTENT.into_response();
     let headers = response.headers_mut();
     headers.insert(header::SET_COOKIE, clearing_cookie(state.public_url()));

@@ -55,12 +55,19 @@ pub struct ClaimedJob {
 }
 
 /// What a sweep of expired leases did.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Swept {
     /// Jobs queued again, after their retry delay.
     pub retried: u64,
-    /// Jobs with no attempts left, now `failed`.
-    pub failed: u64,
+    /// The contents whose job has no attempts left and is now `failed`.
+    pub failed: Vec<[u8; 32]>,
+}
+
+/// A failed attempt of a job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FailedJob {
+    pub content_hash: [u8; 32],
+    pub next: AfterFailure,
 }
 
 impl Repository {
@@ -220,12 +227,12 @@ impl Repository {
         lease_hash: &[u8; 32],
         error: &str,
         now: i64,
-    ) -> Result<AfterFailure, LeaseError> {
+    ) -> Result<FailedJob, LeaseError> {
         let id = job_id.as_bytes().as_slice();
         let lease_hash = lease_hash.as_slice();
         let mut transaction = self.begin_write().await?;
-        let attempts = sqlx::query_scalar!(
-            "SELECT attempts FROM jobs
+        let job = sqlx::query!(
+            "SELECT content_hash, attempts FROM jobs
              WHERE id = ?1 AND state = 'leased' AND lease_hash = ?2 AND lease_expires_at > ?3",
             id,
             lease_hash,
@@ -234,10 +241,13 @@ impl Repository {
         .fetch_optional(&mut *transaction)
         .await?
         .ok_or(LeaseError::Expired)?;
-        let next = record_failure(&mut transaction, id, attempts, error, now).await?;
+        let next = record_failure(&mut transaction, id, job.attempts, error, now).await?;
         transaction.commit().await?;
         self.job_queued.notify_waiters();
-        Ok(next)
+        Ok(FailedJob {
+            content_hash: hash_from(&job.content_hash)?,
+            next,
+        })
     }
 
     /// Takes the writer to store a leased job's result, after checking that
@@ -304,7 +314,7 @@ impl Repository {
     pub async fn sweep_expired_leases(&self, now: i64) -> Result<Swept, sqlx::Error> {
         let mut transaction = self.begin_write().await?;
         let expired = sqlx::query!(
-            r#"SELECT id AS "id!: Vec<u8>", attempts FROM jobs
+            r#"SELECT id AS "id!: Vec<u8>", content_hash, attempts FROM jobs
                WHERE state = 'leased' AND lease_expires_at <= ?"#,
             now,
         )
@@ -322,7 +332,7 @@ impl Repository {
             .await?;
             match next {
                 AfterFailure::Retry { .. } => swept.retried += 1,
-                AfterFailure::Fail => swept.failed += 1,
+                AfterFailure::Fail => swept.failed.push(hash_from(&row.content_hash)?),
             }
         }
         transaction.commit().await?;
@@ -351,12 +361,13 @@ pub struct CodecOutcome<'a> {
 }
 
 impl LeasedJob {
-    /// Stores the result and deletes the job's row, so the content is done.
+    /// Stores the result and deletes the job's row, so the content is done;
+    /// returns the content's hash.
     ///
     /// # Errors
     ///
     /// Any SQLite error; nothing is stored then.
-    pub async fn complete(mut self, outcome: CodecOutcome<'_>) -> Result<(), sqlx::Error> {
+    pub async fn complete(mut self, outcome: CodecOutcome<'_>) -> Result<[u8; 32], sqlx::Error> {
         let thumb_key = outcome.thumb_key.as_str();
         let preview_key = outcome.preview_key.as_str();
         sqlx::query!(
@@ -375,7 +386,7 @@ impl LeasedJob {
             .execute(&mut *self.transaction)
             .await?;
         self.transaction.commit().await?;
-        Ok(())
+        hash_from(&self.content_hash)
     }
 }
 

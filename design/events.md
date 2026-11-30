@@ -8,9 +8,9 @@ Server-sent events that tell open web clients what to refetch: the stream, who r
 
 - `GET /api/v1/events`, authenticated by the session cookie (`EventSource` cannot send headers; same origin, so the cookie goes along).
 - A user only receives events about assets they can see, checked when each event is sent, not when the stream opens, so unsharing an album (1.0) stops its events at once. Events that take access away (unsharing, leaving, trashing or purging an asset) also go to whoever could see the asset or album just before the change, so their screens drop it ([sharing](sharing.md#shared-albums-10)).
-- **Streams follow revocation**: revoking the stream's session (logout, ending other sessions), disabling or deleting its user closes the stream at once. As a second barrier, `api` revalidates the stream's session with every `:keepalive` and closes it if the session is no longer valid.
-- **No replay**: after a reconnect the web invalidates every query instead of asking for missed events, so `api` keeps no event buffer.
-- During bulk imports `api` batches events (for example once per second), so 10,000 CLI uploads do not cause 10,000 refetches.
+- **Streams follow revocation**: revoking the stream's session (logout, ending other sessions), disabling or deleting its user closes the stream at once. As a second barrier, `api` revalidates the stream's session with every `:keepalive` and closes it if the session is no longer valid. The first `:keepalive` is sent as the stream opens.
+- **No replay**: after a reconnect the web invalidates every query instead of asking for missed events, so `api` keeps no event buffer beyond what a stream has yet to send; a stream more than 10,000 changes behind is closed, which makes its client reconnect.
+- Each stream sends its events in batches, at most one per second, the first at once, so 10,000 CLI uploads do not cause 10,000 refetches. A batch is one message per event type, whose data is `{ "assets": [{ "id", … }] }` for the asset events.
 - At most `sse_streams_per_user` streams per user (20 by default, [configuration](configuration.md#limits)); opening another closes that user's oldest one, so no user can exhaust `api`'s connections.
 - `api` sends a `:keepalive` comment every ~30 s, since proxies close idle connections, and `X-Accel-Buffering: no`, since nginx would otherwise buffer the stream.
 

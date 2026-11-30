@@ -1,5 +1,7 @@
 //! The `contents` and `assets` tables (design/data-model.md).
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use sqlx::SqliteConnection;
 
 use common::{
@@ -126,6 +128,21 @@ pub struct AssetDetail {
     pub preview_hash: Option<String>,
 }
 
+/// The timeline months an asset is in, `YYYY-MM`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssetMonths {
+    pub capture_month: String,
+    /// In UTC.
+    pub upload_month: String,
+}
+
+/// An asset and its owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OwnedAsset {
+    pub id: Id,
+    pub user_id: Id,
+}
+
 impl Repository {
     /// Stores an asset, its content and, unless the content has a result or a
     /// job already, its `codec` job, in one transaction that first checks the
@@ -136,7 +153,7 @@ impl Repository {
     /// Any SQLite error.
     pub async fn insert_asset(&self, asset: NewAsset<'_>) -> Result<InsertedAsset, sqlx::Error> {
         let mut transaction = self.begin_write().await?;
-        if !is_authorized(&mut transaction, asset.token_id, asset.user_id, asset.now).await? {
+        if !is_authorized(&mut *transaction, asset.token_id, asset.user_id, asset.now).await? {
             return Ok(InsertedAsset::Unauthorized);
         }
         if let Some(existing) = find(&mut *transaction, asset.user_id, asset.content_hash).await? {
@@ -266,6 +283,90 @@ impl Repository {
         .transpose()
     }
 
+    /// The owners of those assets that exist. For [`crate::access`], as
+    /// [`Self::asset_owner`].
+    ///
+    /// # Errors
+    ///
+    /// Any SQLite error.
+    pub(crate) async fn asset_owners(
+        &self,
+        asset_ids: &BTreeSet<Id>,
+    ) -> Result<Vec<OwnedAsset>, sqlx::Error> {
+        let ids = json_ids(asset_ids.iter().copied())?;
+        let rows = sqlx::query!(
+            r#"SELECT a.id, a.user_id
+               FROM json_each(?) ids JOIN assets a ON a.id = unhex(ids.value, '-')"#,
+            ids,
+        )
+        .fetch_all(&self.reader)
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(OwnedAsset {
+                    id: id_from(&row.id)?,
+                    user_id: id_from(&row.user_id)?,
+                })
+            })
+            .collect()
+    }
+
+    /// The timeline months of each asset, without the ones just purged.
+    ///
+    /// # Errors
+    ///
+    /// Any SQLite error.
+    pub async fn asset_months(
+        &self,
+        assets: &[ReadableAsset],
+    ) -> Result<BTreeMap<Id, AssetMonths>, sqlx::Error> {
+        let ids = json_ids(assets.iter().map(|asset| asset.id()))?;
+        let rows = sqlx::query!(
+            r#"SELECT a.id, substr(a.captured_at, 1, 7) AS "capture_month!: String",
+                      strftime('%Y-%m', a.uploaded_at / 1000, 'unixepoch')
+                          AS "upload_month!: String"
+               FROM json_each(?) ids JOIN assets a ON a.id = unhex(ids.value, '-')"#,
+            ids,
+        )
+        .fetch_all(&self.reader)
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                let months = AssetMonths {
+                    capture_month: row.capture_month,
+                    upload_month: row.upload_month,
+                };
+                Ok((id_from(&row.id)?, months))
+            })
+            .collect()
+    }
+
+    /// Every asset with that content, of any user, with its owner.
+    ///
+    /// # Errors
+    ///
+    /// Any SQLite error.
+    pub async fn assets_of_content(
+        &self,
+        content_hash: &[u8; 32],
+    ) -> Result<Vec<OwnedAsset>, sqlx::Error> {
+        let content_hash = content_hash.as_slice();
+        let rows = sqlx::query!(
+            "SELECT id, user_id FROM assets WHERE content_hash = ?",
+            content_hash,
+        )
+        .fetch_all(&self.reader)
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(OwnedAsset {
+                    id: id_from(&row.id)?,
+                    user_id: id_from(&row.user_id)?,
+                })
+            })
+            .collect()
+    }
+
     /// The asset's current thumbnail or preview; `None` until there is one.
     ///
     /// # Errors
@@ -309,9 +410,15 @@ impl Repository {
     }
 }
 
+/// The ids as a JSON array, one bound parameter for any number of them.
+fn json_ids(ids: impl Iterator<Item = Id>) -> Result<String, sqlx::Error> {
+    serde_json::to_string(&ids.collect::<Vec<_>>())
+        .map_err(|error| sqlx::Error::Encode(error.into()))
+}
+
 /// Whether the token is still valid and its user still active.
-async fn is_authorized(
-    connection: &mut SqliteConnection,
+pub(super) async fn is_authorized<'c>(
+    executor: impl sqlx::SqliteExecutor<'c>,
     token_id: Id,
     user_id: Id,
     now: i64,
@@ -328,7 +435,7 @@ async fn is_authorized(
         user_id,
         now,
     )
-    .fetch_one(connection)
+    .fetch_one(executor)
     .await
 }
 

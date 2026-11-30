@@ -9,29 +9,35 @@ use tokio::{
     time::{self, MissedTickBehavior},
 };
 
-use crate::{accounts::auth::now_ms, repository::Repository};
+use crate::{accounts::auth::now_ms, app::AppState, events};
 
 /// How often expired leases are swept, a fraction of the lease length so a
 /// crashed worker's jobs come back soon after their lease ends.
 const SWEEP_EVERY: Duration = Duration::from_secs(10);
 
-/// Runs the background passes until `stop` turns `true`. A pass in progress
+/// Runs the background passes until the instance is stopping. A pass in progress
 /// then finishes; no new one starts.
-pub async fn run(repository: Repository, stop: watch::Receiver<bool>) {
+pub async fn run(state: AppState) {
+    let stop = state.stopping();
     every(SWEEP_EVERY, stop, "lease sweep", move || {
-        sweep_leases(repository.clone())
+        sweep_leases(state.clone())
     })
     .await;
 }
 
 /// Ends the expired leases and logs what it did.
-async fn sweep_leases(repository: Repository) {
-    match repository.sweep_expired_leases(now_ms()).await {
-        Ok(swept) if swept.failed > 0 => tracing::warn!(
-            retried = swept.retried,
-            failed = swept.failed,
-            "expired leases: jobs queued again or failed"
-        ),
+async fn sweep_leases(state: AppState) {
+    match state.repository().sweep_expired_leases(now_ms()).await {
+        Ok(swept) if !swept.failed.is_empty() => {
+            tracing::warn!(
+                retried = swept.retried,
+                failed = swept.failed.len(),
+                "expired leases: jobs queued again or failed"
+            );
+            for content_hash in &swept.failed {
+                events::content_changed(&state, content_hash).await;
+            }
+        }
         Ok(swept) if swept.retried > 0 => {
             tracing::info!(retried = swept.retried, "expired leases: jobs queued again");
         }

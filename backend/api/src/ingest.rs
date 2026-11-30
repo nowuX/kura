@@ -22,6 +22,7 @@ use crate::{
     accounts::auth::now_ms,
     app::AppState,
     error::ApiError,
+    events::Change,
     jobs::Priority,
     repository::{AssetState, InsertedAsset, NewAsset},
     search_text,
@@ -183,12 +184,15 @@ pub async fn finalize(
         })
         .await;
     match inserted {
-        Ok(InsertedAsset::Inserted(asset_state)) => Ok(Stored {
-            id,
-            capture_date,
-            dimensions,
-            state: asset_state,
-        }),
+        Ok(InsertedAsset::Inserted(asset_state)) => {
+            state.events().publish(upload.user_id, Change::Created(id));
+            Ok(Stored {
+                id,
+                capture_date,
+                dimensions,
+                state: asset_state,
+            })
+        }
         Ok(InsertedAsset::Unauthorized) => {
             discard(state.store(), &key).await;
             Err(Refused::Unauthorized)

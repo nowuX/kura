@@ -34,10 +34,11 @@ use crate::{
     accounts::{auth::now_ms, token::Secret},
     app::{AppState, BODY_LIMIT},
     error::ApiError,
+    events,
     extract::{Json, Path},
-    jobs::{self, LeaseError, Stage},
+    jobs::{self, AfterFailure, LeaseError, Stage},
     middleware,
-    repository::{Claim, CodecOutcome},
+    repository::{Claim, CodecOutcome, FailedJob},
 };
 
 /// Longest wait between two looks at the queue, so a change of the clock
@@ -243,13 +244,16 @@ async fn fail(
     let lease = lease(&headers)?;
     let Json(request) = request.map_err(|error| error.status())?;
     let error = clean_error(&request.error);
-    let next = workers
+    let FailedJob { content_hash, next } = workers
         .state
         .repository()
         .fail_job(id, &lease.hash(), &error, now_ms())
         .await
         .map_err(refused)?;
     tracing::warn!(job = %id, %error, ?next, "a job failed");
+    if next == AfterFailure::Fail {
+        events::content_changed(&workers.state, &content_hash).await;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -286,14 +290,16 @@ async fn result(
         .put_derived(DerivedKind::Preview, result.preview.extension(), preview)
         .await
         .map_err(internal)?;
-    job.complete(CodecOutcome {
-        thumb_key: &thumb_key,
-        preview_key: &preview_key,
-        thumbhash: &result.thumbhash,
-        camera: camera.as_deref(),
-    })
-    .await
-    .map_err(internal)?;
+    let content_hash = job
+        .complete(CodecOutcome {
+            thumb_key: &thumb_key,
+            preview_key: &preview_key,
+            thumbhash: &result.thumbhash,
+            camera: camera.as_deref(),
+        })
+        .await
+        .map_err(internal)?;
+    events::content_changed(&workers.state, &content_hash).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
