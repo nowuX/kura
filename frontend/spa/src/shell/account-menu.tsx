@@ -1,9 +1,5 @@
-import {
-  useMutation,
-  useQueryClient,
-  useSuspenseQuery,
-} from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
+import { useMutation, useSuspenseQuery } from "@tanstack/react-query";
+import { getRouteApi } from "@tanstack/react-router";
 import { LogOut } from "lucide-react";
 import { logoutMutation, meOptions } from "@/api/@tanstack/react-query.gen";
 import { Button } from "@/components/ui/button";
@@ -18,16 +14,14 @@ import {
 import { errorMessage } from "@/errors/messages";
 import { m } from "@/paraglide/messages";
 
+const shell = getRouteApi("/shell");
+
 export function AccountMenu() {
   const { data: me } = useSuspenseQuery(meOptions());
-  const queryClient = useQueryClient();
-  const navigate = useNavigate();
+  const { session } = shell.useRouteContext();
   const logout = useMutation({
     ...logoutMutation(),
-    onSuccess: async () => {
-      await navigate({ to: "/login" });
-      queryClient.clear();
-    },
+    onSuccess: () => session.finish(),
   });
   return (
     <DropdownMenu onOpenChange={() => logout.isError && logout.reset()}>

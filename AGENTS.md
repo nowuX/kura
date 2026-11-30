@@ -45,6 +45,8 @@ Run from the repo root; CI (`.github/workflows/ci.yml`) runs the same ones.
 - SPA test: `pnpm -C frontend/spa test` (the license check, then Vitest)
 - SPA build: `pnpm -C frontend/spa build` (Vite first: it compiles `messages/` into the gitignored
   `src/paraglide`, which the type check needs)
+- End-to-end tests (Playwright, against `api` and `codec` built here, each test with its own
+  instance): `pnpm -C frontend/spa e2e` (once: `pnpm -C frontend/spa exec playwright install --only-shell chromium`)
 
 ## Dependencies
 - Exact versions only, each published at least one day before it is added.

@@ -1,16 +1,21 @@
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { me } from "@/api/sdk.gen";
 import { overwriteGetLocale } from "@/paraglide/runtime";
 import { configureApi } from "../query";
 import { ApiError } from "./api-error";
 import { entryMessage, errorMessage } from "./messages";
 
+const onUnauthorized = vi.fn();
+
 overwriteGetLocale(() => "en");
-afterEach(() => overwriteGetLocale(() => "en"));
+afterEach(() => {
+  overwriteGetLocale(() => "en");
+  onUnauthorized.mockClear();
+});
 
 /** What a screen receives when `api` gives this answer. */
 async function failure(answer: () => Promise<Response>) {
-  configureApi();
+  configureApi(onUnauthorized);
   const options = { baseUrl: "https://photos.example.com", fetch: answer };
   return me({ ...options, throwOnError: true }).then(
     () => undefined,
@@ -69,4 +74,19 @@ test("anything else thrown shows the generic message", () => {
   expect(errorMessage(new Error("bug"))).toBe(
     "Something went wrong. Try again.",
   );
+});
+
+test("a 429 without a code is the limit of a proxy", async () => {
+  const error = await failure(async () => new Response("", { status: 429 }));
+  expect(errorMessage(error)).toBe("Too many attempts, wait a moment.");
+});
+
+test("only a 401 without a code means there is no session", async () => {
+  await failure(async () => new Response("", { status: 401 }));
+  expect(onUnauthorized).toHaveBeenCalledOnce();
+  const errors = [{ code: "auth.invalid_credentials", message: "" }];
+  await failure(async () => Response.json({ errors }, { status: 401 }));
+  await failure(async () => new Response("", { status: 404 }));
+  await failure(() => Promise.reject(new TypeError("failed")));
+  expect(onUnauthorized).toHaveBeenCalledOnce();
 });

@@ -10,7 +10,8 @@
     "build": "pnpm generate && vite build && tsc -p tsconfig.json && tsc -p tsconfig.node.json",
     "lint": "biome check .",
     "format": "biome check --write .",
-    "test": "node scripts/licenses.ts && pnpm generate && vitest run"
+    "test": "node scripts/licenses.ts && pnpm generate && vitest run",
+    "e2e": "cargo build --locked -p api -p codec && pnpm build && playwright test"
   },
   "dependencies": {
     "@tanstack/react-query": "5.108.4",
@@ -28,6 +29,7 @@
     "@hey-api/openapi-ts": "0.99.0",
     "@inlang/paraglide-js": "3.2.2",
     "@inlang/plugin-message-format": "4.6.2",
+    "@playwright/test": "1.65.1",
     "@tailwindcss/vite": "4.3.5",
     "@types/node": "26.6.11",
     "@types/react": "19.3.3",

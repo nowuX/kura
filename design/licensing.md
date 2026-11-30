@@ -19,4 +19,4 @@ Kura is **AGPL-3.0-or-later** ([LICENSE](../LICENSE)). Every dependency must be 
 
 **Source for network users (AGPL section 13)**
 - The web shows a "Source code" link on the login page footer, in the account page and on public link pages (1.0), so every user can reach the source of the version they are using.
-- The URL is set at build time (`KURA_SOURCE_URL`, default the official repository). Anyone who runs a modified Kura for others must point it to their modified source, which is what the AGPL asks of them.
+- The URL is set at build time (`KURA_SOURCE_URL`, an `http` or `https` URL, default the official repository, `https://github.com/nowuX/kura`). Anyone who runs a modified Kura for others must point it to their modified source, which is what the AGPL asks of them.

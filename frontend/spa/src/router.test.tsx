@@ -2,40 +2,71 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
 import { renderToString } from "react-dom/server";
 import { beforeEach, expect, test, vi } from "vitest";
-import { meQueryKey } from "@/api/@tanstack/react-query.gen";
 import { client } from "@/api/client.gen";
 import { overwriteGetLocale } from "@/paraglide/runtime";
 import { configureApi, createQueryClient } from "./query";
 import { createAppRouter } from "./router";
 
+// It lives on the browser's storage; the end-to-end tests cover it.
+vi.mock("@/components/language-selector", () => ({
+  LanguageSelector: () => null,
+}));
+
+const session = { start: vi.fn(), finish: vi.fn(), lost: vi.fn() };
+
+/** What `api` answers: who is signed in, and whether setup is needed. */
+let me: () => Response;
+let needsSetup: boolean;
+
 beforeEach(() => {
   overwriteGetLocale(() => "en");
-  configureApi();
+  me = signedOut;
+  needsSetup = false;
+  configureApi(session.lost);
   client.setConfig({
     baseUrl: "https://photos.example.com",
-    fetch: () => Promise.reject(new TypeError("no request expected")),
+    fetch: async (request) => {
+      const { pathname } = new URL((request as Request).url);
+      switch (pathname) {
+        case "/api/v1/me":
+          return me();
+        case "/api/v1/setup":
+          return Response.json({ needed: needsSetup });
+        default:
+          throw new TypeError(`no request expected to ${pathname}`);
+      }
+    },
   });
 });
 
-/** The page at `path` for the user `name`, or for one `api` cannot tell. */
-async function open(path: string, name?: string) {
+function signedIn(name: string) {
+  return () => Response.json({ name, is_owner: true });
+}
+
+function signedOut() {
+  return new Response(null, { status: 401 });
+}
+
+/** The page at `path`. Redirects need a browser: see the end-to-end tests. */
+async function open(path: string) {
   const queryClient = createQueryClient();
-  if (name !== undefined) {
-    queryClient.setQueryData(meQueryKey(), { name, is_owner: true });
-  }
   const history = createMemoryHistory({ initialEntries: [path] });
-  const router = createAppRouter(queryClient, history);
+  const router = createAppRouter(queryClient, session, history);
   await router.load();
   const html = renderToString(
     <QueryClientProvider client={queryClient}>
       <RouterProvider router={router} />
     </QueryClientProvider>,
   );
-  return { html, routes: router.state.matches.map(({ routeId }) => routeId) };
+  return {
+    html,
+    routes: router.state.matches.map(({ routeId }) => routeId),
+  };
 }
 
 test("the photos are the home, inside the shell", async () => {
-  const { html, routes } = await open("/", "élise");
+  me = signedIn("élise");
+  const { html, routes } = await open("/");
   expect(routes).toEqual([
     "__root__",
     "/shell",
@@ -48,38 +79,35 @@ test("the photos are the home, inside the shell", async () => {
 });
 
 test("the viewer is nested under the photos", async () => {
-  const { html, routes } = await open("/photos/0193", "ana");
+  me = signedIn("ana");
+  const { html, routes } = await open("/photos/0193");
   expect(routes.at(-2)).toBe("/shell/photos");
   expect(routes.at(-1)).toBe("/shell/photos/photos/$assetId");
   expect(html).toContain('aria-current="page"');
 });
 
-test.each([
-  ["/login", "Sign in to Kura"],
-  ["/setup", "Set up Kura"],
-])("%s needs no session", async (path, title) => {
-  const fetch = vi.fn();
-  client.setConfig({ fetch });
-  const { html } = await open(path);
-  expect(html).toContain(title);
-  expect(html).not.toContain("Upload");
-  expect(fetch).not.toHaveBeenCalled();
+test("the login and the setup need no session", async () => {
+  const login = await open("/login");
+  expect(login.html).toContain("Forgot your password?");
+  expect(login.html).not.toContain("Upload");
+  needsSetup = true;
+  const setup = await open("/setup");
+  expect(setup.html).toContain("docker compose logs api");
+  expect(setup.html).not.toContain("Upload");
 });
 
 test("any other address is not found", async () => {
   for (const path of ["/nothing", "/photos", "/photos/0193/more"]) {
-    const { html } = await open(path, "ana");
+    const { html } = await open(path);
     expect(html, path).toContain("Nothing here");
     expect(html, path).not.toContain("Upload");
   }
 });
 
-test("a shell that cannot load says why", async () => {
+test.each(["/", "/login"])("%s says why it cannot load", async (path) => {
   const errors = [{ code: "auth.busy", message: "" }];
-  client.setConfig({
-    fetch: async () => Response.json({ errors }, { status: 429 }),
-  });
-  const { html } = await open("/");
+  me = () => Response.json({ errors }, { status: 429 });
+  const { html } = await open(path);
   expect(html).toContain("Too many attempts, wait a moment.");
   expect(html).toContain("Try again");
 });

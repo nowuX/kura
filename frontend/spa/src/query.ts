@@ -1,6 +1,6 @@
 import { QueryClient } from "@tanstack/react-query";
 import { client } from "@/api/client.gen";
-import { ApiError, toApiError } from "./errors/api-error";
+import { ApiError, isUnauthorized, toApiError } from "./errors/api-error";
 
 const MAX_RETRIES = 3;
 
@@ -10,10 +10,19 @@ declare module "@tanstack/react-query" {
   }
 }
 
-/** Makes every failed request throw an `ApiError`. */
-export function configureApi() {
+/**
+ * Makes every failed request throw an `ApiError`. `onUnauthorized` hears of
+ * each one `api` refused for want of a valid session.
+ */
+export function configureApi(onUnauthorized: () => void) {
   client.interceptors.error.clear();
-  client.interceptors.error.use(toApiError);
+  client.interceptors.error.use((thrown, response) => {
+    const error = toApiError(thrown, response);
+    if (isUnauthorized(error)) {
+      onUnauthorized();
+    }
+    return error;
+  });
 }
 
 /** Whether a failed query is worth repeating: not when `api` refused it. */

@@ -43,5 +43,9 @@ export function errorMessage(error: unknown): string {
     return m["error.no_connection"]();
   }
   const [entry] = error.entries;
-  return entry ? entryMessage(entry) : m["error.unknown"]();
+  if (entry) {
+    return entryMessage(entry);
+  }
+  // Without a code, a proxy's own limit.
+  return error.status === 429 ? m["error.auth.busy"]() : m["error.unknown"]();
 }

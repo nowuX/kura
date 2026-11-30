@@ -7,6 +7,7 @@ import { applyTheme } from "./preferences/theme";
 import { configureApi, createQueryClient } from "./query";
 import { Root } from "./Root";
 import { createAppRouter } from "./router";
+import { createSession } from "./session";
 
 const root = document.getElementById("root");
 if (!root) {
@@ -15,11 +16,17 @@ if (!root) {
 
 overwriteGetLocale(currentLocale);
 applyTheme();
-configureApi();
 
+const reactRoot = createRoot(root);
 const queryClient = createQueryClient();
-createRoot(root).render(
+const session = createSession(queryClient, () => reactRoot.unmount());
+configureApi(session.lost);
+
+reactRoot.render(
   <StrictMode>
-    <Root queryClient={queryClient} router={createAppRouter(queryClient)} />
+    <Root
+      queryClient={queryClient}
+      router={createAppRouter(queryClient, session)}
+    />
   </StrictMode>,
 );

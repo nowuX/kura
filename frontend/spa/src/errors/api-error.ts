@@ -15,6 +15,15 @@ export class ApiError extends Error {
   }
 }
 
+/** Whether there is no valid session; a wrong password has a code. */
+export function isUnauthorized(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.status === 401 &&
+    error.entries.length === 0
+  );
+}
+
 /**
  * What the client throws in place of `thrown`: the parsed body of an error
  * answer, or why no answer arrived. A canceled request stays as it is.
