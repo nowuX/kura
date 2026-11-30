@@ -1,7 +1,9 @@
 //! The one-time setup code: printed to the log while the instance has no
 //! users, so only someone with access to the server can claim it.
 
-use std::fmt;
+use std::{fmt, iter};
+
+use common::config::PublicUrl;
 
 /// 128 random bits, written as 32 lowercase hex digits. `Debug` never shows it.
 pub struct SetupCode([u8; 16]);
@@ -23,6 +25,25 @@ impl SetupCode {
     #[must_use]
     pub fn expose(&self) -> String {
         hex(&self.0)
+    }
+
+    /// The lines printed in the log: a box that stands out among the other
+    /// events, with the address to open and the code alone on its line.
+    #[must_use]
+    pub fn notice(&self, public_url: &PublicUrl) -> Vec<String> {
+        let content = [
+            "No owner yet. Open this address and create it with the code below:".to_owned(),
+            format!("{}/setup", public_url.as_str()),
+            String::new(),
+            self.expose(),
+        ];
+        let width = content.iter().map(String::len).max().unwrap_or_default();
+        let border = format!("+{}+", "-".repeat(width + 4));
+        let lines = content.iter().map(|line| format!("|  {line:<width$}  |"));
+        iter::once(border.clone())
+            .chain(lines)
+            .chain(iter::once(border))
+            .collect()
     }
 
     /// Whether `input` is this code, compared in constant time. Surrounding
@@ -81,6 +102,32 @@ mod tests {
             &SetupCode::generate().expose(),
         ] {
             assert!(!code.matches(input), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn the_notice_is_a_box_around_the_address_and_the_code() {
+        let code = SetupCode::generate();
+        for origin in [
+            "http://localhost:8080".to_owned(),
+            format!("https://{}.example.com", "a-long-name".repeat(5)),
+        ] {
+            let lines = code.notice(&PublicUrl::parse(&origin).expect("public_url"));
+            let content: Vec<_> = lines
+                .iter()
+                .map(|line| line.trim_matches(['|', ' ']))
+                .collect();
+            assert!(
+                content.contains(&format!("{origin}/setup").as_str()),
+                "{lines:?}"
+            );
+            assert!(content.contains(&code.expose().as_str()), "{lines:?}");
+            assert!(lines[0].starts_with("+--"), "{lines:?}");
+            assert_eq!(lines.first(), lines.last(), "{lines:?}");
+            assert!(
+                lines.iter().all(|line| line.len() == lines[0].len()),
+                "{lines:?}"
+            );
         }
     }
 

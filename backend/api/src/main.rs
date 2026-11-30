@@ -97,10 +97,9 @@ fn serve(config: &ApiConfig) -> anyhow::Result<()> {
             None
         } else {
             let code = SetupCode::generate();
-            tracing::info!(
-                setup_code = %code.expose(),
-                "no owner yet: open the web and enter this setup code to create it"
-            );
+            for line in code.notice(&config.public_url) {
+                tracing::info!("{line}");
+            }
             Some(code)
         };
         let settings = Settings {
