@@ -5,30 +5,37 @@
   "type": "module",
   "packageManager": "pnpm@12.21.0",
   "scripts": {
-    "dev": "vite",
-    "build": "vite build && tsc -p tsconfig.json && tsc -p tsconfig.node.json",
+    "generate": "openapi-ts --silent",
+    "dev": "pnpm generate && vite",
+    "build": "pnpm generate && vite build && tsc -p tsconfig.json && tsc -p tsconfig.node.json",
     "lint": "biome check .",
     "format": "biome check --write .",
-    "test": "node scripts/licenses.ts && vitest run"
+    "test": "node scripts/licenses.ts && pnpm generate && vitest run"
   },
   "dependencies": {
+    "@tanstack/react-query": "5.108.4",
+    "@tanstack/react-router": "1.170.46",
+    "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
     "lucide-react": "1.83.0",
+    "radix-ui": "1.8.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "tailwind-merge": "3.7.1"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",
+    "@hey-api/openapi-ts": "0.99.0",
     "@inlang/paraglide-js": "3.2.2",
     "@inlang/plugin-message-format": "4.6.2",
     "@tailwindcss/vite": "4.3.5",
     "@types/node": "26.6.11",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
+    "@typescript/native": "npm:typescript@7.0.2",
     "@vitejs/plugin-react": "6.3.0",
     "tailwindcss": "4.3.5",
-    "typescript": "7.0.2",
+    "typescript": "npm:@typescript/typescript6@6.0.2",
     "vite": "8.4.0",
     "vitest": "5.1.2"
   }

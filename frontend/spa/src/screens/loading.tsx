@@ -1,9 +1,10 @@
 import { LoaderCircle } from "lucide-react";
+import { Centered, Page } from "@/components/centered";
 import { m } from "@/paraglide/messages";
 
-export function App() {
+export function Loading() {
   return (
-    <main className="grid min-h-dvh place-items-center">
+    <Centered>
       <p
         role="status"
         className="flex items-center gap-2 text-muted-foreground"
@@ -14,6 +15,14 @@ export function App() {
         />
         {m.loading()}
       </p>
-    </main>
+    </Centered>
+  );
+}
+
+export function LoadingPage() {
+  return (
+    <Page>
+      <Loading />
+    </Page>
   );
 }

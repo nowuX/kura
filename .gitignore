@@ -10,6 +10,8 @@
 # Frontend (frontend/spa). pnpm-lock.yaml is committed.
 node_modules/
 /frontend/spa/dist/
+# The API client, generated from backend/api/openapi.json. src/paraglide ignores itself.
+/frontend/spa/src/api/
 /frontend/spa/coverage/
 /frontend/spa/test-results/
 /frontend/spa/playwright-report/

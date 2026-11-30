@@ -5,7 +5,7 @@
 Kura is **AGPL-3.0-or-later** ([LICENSE](../LICENSE)). Every dependency must be compatible with it, every distributed artifact carries its dependencies' notices, and anyone using Kura over the network can get its source. All of this is MVP.
 
 **Allowed dependency licenses**
-- Permissive licenses (MIT, Apache-2.0, BSD-2/3-Clause, ISC, Zlib, CC0, Unicode-3.0, public domain), weak copyleft (LGPL, MPL-2.0) and GPL/AGPL version 3 or "version 2 or later".
+- Permissive licenses (MIT, Apache-2.0, BSD-2/3-Clause, 0BSD, ISC, Zlib, CC0, Unicode-3.0, public domain), weak copyleft (LGPL, MPL-2.0) and GPL/AGPL version 3 or "version 2 or later".
 - Not allowed: GPL-2.0-only (incompatible with AGPL-3.0, and with Apache-2.0), non-commercial or source-available licenses, and anything without a license.
 - **Enforced by the build, not by review**: `cargo-deny` checks the Rust workspace against that allowlist and a pnpm license checker checks the SPA. The check runs with the tests and fails on any license outside the list (and in CI). Adding a license to the list is a deliberate change to its config.
 - External programs `codec` runs as separate processes (ffmpeg, ffprobe) and system libraries it links (libvips, libheif) are covered by the image notices below.

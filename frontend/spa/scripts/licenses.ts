@@ -12,6 +12,7 @@ export const ALLOWED_LICENSES: ReadonlySet<string> = new Set([
   "Apache-2.0",
   "BSD-2-Clause",
   "BSD-3-Clause",
+  "0BSD",
   "ISC",
   "Zlib",
   "CC0-1.0",
