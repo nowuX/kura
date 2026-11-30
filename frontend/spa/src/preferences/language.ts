@@ -29,6 +29,18 @@ export function currentLocale(): Locale {
   return languagePreference.get() ?? matchLocale(navigator.languages);
 }
 
+/**
+ * The language dates and numbers are written in: the UI's, in the browser's
+ * regional form of it when there is one (`es-MX`).
+ */
+export function currentFormatLocale(): string {
+  const locale = currentLocale();
+  const regional = navigator.languages.find(
+    (language) => language.split("-")[0]?.toLowerCase() === locale,
+  );
+  return regional ?? locale;
+}
+
 /** Calls `listener` when the choice or the browser's languages change. */
 export function subscribeToLocale(listener: () => void): () => void {
   const unsubscribe = languagePreference.subscribe(listener);

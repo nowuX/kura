@@ -48,3 +48,21 @@ test("listens to the choice and to the browser", async () => {
   window.dispatchEvent(new Event("languagechange"));
   expect(listener).toHaveBeenCalledTimes(2);
 });
+
+test.each([
+  [["es-MX", "en"], null, "es-MX"],
+  [["fr", "en-GB"], null, "en-GB"],
+  [["es-MX", "en"], "en", "en"],
+  [["fr"], null, "en"],
+  [["en-GB"], "es", "es"],
+])(
+  "dates with %j and %s chosen are in %s",
+  async (languages, choice, locale) => {
+    vi.stubGlobal("navigator", { languages });
+    const { currentFormatLocale, languagePreference } = await import(
+      "./language"
+    );
+    languagePreference.set(choice as "en" | "es" | null);
+    expect(currentFormatLocale()).toBe(locale);
+  },
+);

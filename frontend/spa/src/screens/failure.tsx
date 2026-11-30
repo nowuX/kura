@@ -1,9 +1,7 @@
 import { useQueryErrorResetBoundary } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import { Centered } from "@/components/centered";
-import { Button } from "@/components/ui/button";
-import { errorMessage } from "@/errors/messages";
-import { m } from "@/paraglide/messages";
+import { ErrorNotice } from "@/components/error-notice";
 
 /** A screen that could not be loaded or drawn. */
 export function Failure({ error }: { error: unknown }) {
@@ -16,10 +14,7 @@ export function Failure({ error }: { error: unknown }) {
   };
   return (
     <Centered>
-      <p role="alert">{errorMessage(error)}</p>
-      <Button variant="outline" onClick={retry}>
-        {m.retry()}
-      </Button>
+      <ErrorNotice error={error} onRetry={retry} />
     </Centered>
   );
 }

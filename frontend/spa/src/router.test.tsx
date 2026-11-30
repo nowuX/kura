@@ -7,10 +7,11 @@ import { overwriteGetLocale } from "@/paraglide/runtime";
 import { configureApi, createQueryClient } from "./query";
 import { createAppRouter } from "./router";
 
-// It lives on the browser's storage; the end-to-end tests cover it.
+// They live on the browser's storage; the end-to-end tests cover them.
 vi.mock("@/components/language-selector", () => ({
   LanguageSelector: () => null,
 }));
+vi.mock("@/grid/timeline", () => ({ Timeline: () => null }));
 
 const session = { start: vi.fn(), finish: vi.fn(), lost: vi.fn() };
 
