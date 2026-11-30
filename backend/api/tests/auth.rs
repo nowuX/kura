@@ -56,6 +56,7 @@ impl Instance {
             public_url: PublicUrl::parse(ORIGIN).expect("public_url"),
             trusted_proxies: vec![],
             limits,
+            web_dir: "no SPA build".into(),
         };
         Self {
             state: AppState::new(repository, Store::new(data.clone()), settings, None),

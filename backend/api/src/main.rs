@@ -88,6 +88,9 @@ fn serve(config: &ApiConfig) -> anyhow::Result<()> {
                 "public_url is plain HTTP: the session cookie has no Secure flag and no __Host- prefix"
             );
         }
+        if !config.web_dir.join("index.html").is_file() {
+            tracing::warn!(web_dir = %config.web_dir.display(), "web_dir holds no SPA build: the web is not served");
+        }
         // The one exception to "logs never contain secrets": only someone with
         // access to the server reads it, and it stops working once the owner exists.
         let setup_code = if repository.has_users().await? {
@@ -104,6 +107,7 @@ fn serve(config: &ApiConfig) -> anyhow::Result<()> {
             public_url: config.public_url.clone(),
             trusted_proxies: config.trusted_proxies.clone(),
             limits: config.limits.clone(),
+            web_dir: config.web_dir.clone(),
         };
         let state = AppState::new(repository.clone(), store, settings, setup_code);
         let passes = tokio::spawn(background::run(state.clone()));

@@ -34,6 +34,7 @@ async fn state(trusted_proxies: Vec<IpAddr>) -> AppState {
         public_url: PublicUrl::parse("https://photos.example.com").expect("public_url"),
         trusted_proxies,
         limits: Limits::default(),
+        web_dir: "no SPA build".into(),
     };
     AppState::new(repository, Store::new(data), settings, None)
 }

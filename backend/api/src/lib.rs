@@ -20,4 +20,5 @@ pub mod repository;
 pub mod routes;
 pub mod search_text;
 pub mod server;
+pub mod web;
 pub mod workers;

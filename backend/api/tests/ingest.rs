@@ -67,6 +67,7 @@ impl Instance {
             public_url: PublicUrl::parse(ORIGIN).expect("public_url"),
             trusted_proxies: vec![],
             limits: Limits::default(),
+            web_dir: "no SPA build".into(),
         };
         let state = AppState::new(repository, Store::new(data.clone()), settings, None);
         let mut instance = Self {

@@ -75,6 +75,7 @@ fn api_minimal_file_takes_the_defaults() {
     );
     assert!(config.trusted_proxies.is_empty(), "no proxies by default");
     assert_eq!(config.data_dir, Path::new("/data"));
+    assert_eq!(config.web_dir, Path::new("/usr/share/kura/web"));
     assert_eq!(config.limits, Limits::default());
     assert_eq!(config.workers.socket, Path::new("/run/kura/workers.sock"));
     assert_eq!(config.workers.codec_token.as_str(), TOKEN);

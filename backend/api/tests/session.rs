@@ -41,6 +41,7 @@ impl Instance {
             public_url: PublicUrl::parse(ORIGIN).expect("public_url"),
             trusted_proxies: vec![],
             limits: Limits::default(),
+            web_dir: "no SPA build".into(),
         };
         let code = SetupCode::generate();
         let text = code.expose();

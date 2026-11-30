@@ -41,7 +41,8 @@ Run from the repo root; CI (`.github/workflows/ci.yml`) runs the same ones.
 - SPA install: `pnpm -C frontend/spa install --frozen-lockfile`
 - SPA format and lint: `pnpm -C frontend/spa format` (CI: `pnpm -C frontend/spa lint`)
 - SPA test: `pnpm -C frontend/spa test` (the license check, then Vitest)
-- SPA build: `pnpm -C frontend/spa build`
+- SPA build: `pnpm -C frontend/spa build` (Vite first: it compiles `messages/` into the gitignored
+  `src/paraglide`, which the type check needs)
 
 ## Dependencies
 - Exact versions only, each published at least one day before it is added.

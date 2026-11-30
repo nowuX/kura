@@ -10,11 +10,11 @@ Each binary reads its own file once, at start, from `/etc/kura/kura.toml` or the
 
 | Binary | Keys |
 |---|---|
-| `api` | `public_url`, `lan_url` ([Profile C](deployment.md) only: the address on the home network), `listen` (public HTTP address, IPv4), `trusted_proxies`, `data_dir`, `max_upload_size`, `min_free_space`, `max_image_pixels`, `trash_retention_days` (30 by default, 1–3650, applied at the next daily purge to everything already in the trash, [deletion](deletion.md#trash-and-purge)), the [`[limits]`](#limits), `[workers] socket` (path of the worker API's Unix socket, in a volume shared with the workers, [deployment](deployment.md)) and a `token_file` per worker kind, and from 1.0 `[[oidc]]` providers (`id`, `name`, `issuer`, `client_id`, `client_secret_file`, [oidc](oidc.md)) |
+| `api` | `public_url`, `lan_url` ([Profile C](deployment.md) only: the address on the home network), `listen` (public HTTP address, IPv4), `trusted_proxies`, `data_dir`, `web_dir` (folder of the SPA build, [deployment](deployment.md)), `max_upload_size`, `min_free_space`, `max_image_pixels`, `trash_retention_days` (30 by default, 1–3650, applied at the next daily purge to everything already in the trash, [deletion](deletion.md#trash-and-purge)), the [`[limits]`](#limits), `[workers] socket` (path of the worker API's Unix socket, in a volume shared with the workers, [deployment](deployment.md)) and a `token_file` per worker kind, and from 1.0 `[[oidc]]` providers (`id`, `name`, `issuer`, `client_id`, `client_secret_file`, [oidc](oidc.md)) |
 | `codec` | `api_socket` (the worker API's Unix socket), `token_file`, `data_dir`, `concurrency` (`max_image_pixels` comes from `api` with each job) |
 | `edge` (planned) | `[edge] api`, `dir`, `max_size` ([edge](edge.md)) |
 
-- Required: `public_url` and every `token_file`. Defaults: `listen` `0.0.0.0:8080`, `data_dir` `/data`, `[workers] socket` and `api_socket` `/run/kura/workers.sock`, `trusted_proxies` empty, `concurrency` the physical CPU cores. `concurrency` ranges from 1 to 64, the most slots a claim may ask for ([pipeline](pipeline.md)).
+- Required: `public_url` and every `token_file`. Defaults: `listen` `0.0.0.0:8080`, `data_dir` `/data`, `web_dir` `/usr/share/kura/web`, `[workers] socket` and `api_socket` `/run/kura/workers.sock`, `trusted_proxies` empty, `concurrency` the physical CPU cores. `concurrency` ranges from 1 to 64, the most slots a claim may ask for ([pipeline](pipeline.md)).
 - `public_url` is an `http` or `https` origin only: scheme, host and optional port. A duration is one whole number and one unit (`90s`, not `1m30s`).
 - Defaults not given here are set when implementing, from measurements.
 

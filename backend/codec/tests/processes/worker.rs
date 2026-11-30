@@ -429,6 +429,7 @@ async fn the_binary_processes_the_queue_and_stops() {
         public_url: PublicUrl::parse("https://photos.example.com").expect("public_url"),
         trusted_proxies: vec![],
         limits: Limits::default(),
+        web_dir: "no SPA build".into(),
     };
     let store = Store::new(dir.0.clone());
     let state = AppState::new(

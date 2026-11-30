@@ -20,6 +20,8 @@ pub struct ApiConfig {
     pub trusted_proxies: Vec<IpAddr>,
     /// Root of the `/data` layout.
     pub data_dir: PathBuf,
+    /// The SPA build `api` serves.
+    pub web_dir: PathBuf,
     /// The `[limits]` table.
     pub limits: Limits,
     /// The `[workers]` table.
@@ -68,6 +70,7 @@ pub struct ApiWorkers {
 }
 
 const DEFAULT_LISTEN: SocketAddrV4 = SocketAddrV4::new(std::net::Ipv4Addr::UNSPECIFIED, 8080);
+const DEFAULT_WEB_DIR: &str = "/usr/share/kura/web";
 pub(super) const DEFAULT_DATA_DIR: &str = "/data";
 pub(super) const DEFAULT_WORKER_SOCKET: &str = "/run/kura/workers.sock";
 
@@ -78,6 +81,7 @@ struct ApiFile {
     listen: Option<String>,
     trusted_proxies: Option<Vec<String>>,
     data_dir: Option<PathBuf>,
+    web_dir: Option<PathBuf>,
     #[serde(default)]
     limits: LimitsFile,
     workers: WorkersFile,
@@ -117,6 +121,8 @@ impl ApiConfig {
 
         let data_dir = file.data_dir.unwrap_or_else(|| DEFAULT_DATA_DIR.into());
         value::path("data_dir", &data_dir)?;
+        let web_dir = file.web_dir.unwrap_or_else(|| DEFAULT_WEB_DIR.into());
+        value::path("web_dir", &web_dir)?;
         let socket = file
             .workers
             .socket
@@ -128,6 +134,7 @@ impl ApiConfig {
             listen: file.listen.as_deref().map_or(Ok(DEFAULT_LISTEN), listen)?,
             trusted_proxies: trusted_proxies(file.trusted_proxies.as_deref().unwrap_or_default())?,
             data_dir,
+            web_dir,
             limits: file.limits.validate()?,
             workers: ApiWorkers {
                 socket,

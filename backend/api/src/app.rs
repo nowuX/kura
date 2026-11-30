@@ -1,6 +1,10 @@
 //! The application: shared state, routes and the layers every response passes.
 
-use std::{net::IpAddr, sync::Arc};
+use std::{
+    net::IpAddr,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use axum::{
     Router,
@@ -18,11 +22,11 @@ use common::{
 
 use crate::{
     accounts::{auth, password::Hasher, setup_code::SetupCode},
-    error::not_found,
     events::Events,
     health, middleware,
     repository::Repository,
     routes::{account, assets, events, media, session, setup, timeline},
+    web,
 };
 
 /// Largest request body outside uploads (design/api.md, conventions).
@@ -52,6 +56,8 @@ pub struct Settings {
     /// `X-Forwarded-For` is trusted only from these addresses.
     pub trusted_proxies: Vec<IpAddr>,
     pub limits: Limits,
+    /// The SPA build.
+    pub web_dir: PathBuf,
 }
 
 impl AppState {
@@ -147,6 +153,12 @@ impl AppState {
         self.0.stopping.subscribe()
     }
 
+    /// The SPA build.
+    #[must_use]
+    pub fn web_dir(&self) -> &Path {
+        &self.0.settings.web_dir
+    }
+
     pub(crate) fn trusted_proxies(&self) -> &[IpAddr] {
         &self.0.settings.trusted_proxies
     }
@@ -185,11 +197,11 @@ pub fn router(state: AppState) -> Router {
 
 /// Wraps `routes` in what every response needs: the request id, client
 /// address and request log; the security headers; the body limit; `500
-/// server.internal` for a panic; `no-store` on every error; `404` with no body for a path that does not
-/// exist and `405` with no body for a method a route does not have.
+/// server.internal` for a panic; `no-store` on every error; `405` with no body
+/// for a method a route does not have; and the web for any other path.
 pub fn with_layers(routes: Router<AppState>, state: AppState) -> Router {
     routes
-        .fallback(|| async { not_found() })
+        .fallback(web::file)
         .layer(middleware::catch_panic())
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         // A response that set one of these keeps its own (media: `sandbox`).

@@ -17,6 +17,10 @@ trusted_proxies = ["172.18.0.2"]
 # Root of the data layout (library/, derived/, db/…). Default "/data".
 data_dir = "/data"
 
+# The built web client. The release image carries it at the default.
+# Default "/usr/share/kura/web".
+web_dir = "/usr/share/kura/web"
+
 # Every key is optional; these are the release defaults.
 [limits]
 sessions_per_user = 10      # 1 to 100
