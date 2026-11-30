@@ -13,3 +13,6 @@ pub use codec::CodecConfig;
 pub use error::ConfigError;
 pub use limits::Limits;
 pub use worker_token::WorkerToken;
+
+/// Where `kura.toml` is read from unless `--config` says otherwise.
+pub const DEFAULT_PATH: &str = "/etc/kura/kura.toml";

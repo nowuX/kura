@@ -28,6 +28,24 @@ impl Format {
             None
         }
     }
+
+    /// Its name, as stored and sent.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Jpeg => "jpeg",
+            Self::Png => "png",
+            Self::Webp => "webp",
+        }
+    }
+
+    /// The format with that name, the inverse of [`Format::as_str`].
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::Jpeg, Self::Png, Self::Webp]
+            .into_iter()
+            .find(|format| format.as_str() == name)
+    }
 }
 
 #[cfg(test)]
@@ -45,6 +63,17 @@ mod tests {
             Format::detect(b"RIFF\x10\0\0\0WEBPVP8 "),
             Some(Format::Webp)
         );
+    }
+
+    #[test]
+    fn names_are_the_serialized_ones() {
+        for format in [Format::Jpeg, Format::Png, Format::Webp] {
+            let name = format.as_str();
+            assert_eq!(Format::from_name(name), Some(format));
+            let json = serde_json::to_string(&format).expect("json");
+            assert_eq!(json, format!("{name:?}"));
+        }
+        assert_eq!(Format::from_name("heic"), None);
     }
 
     #[test]

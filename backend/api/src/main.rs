@@ -20,7 +20,7 @@ use api::{
     repository::Repository,
     server, workers,
 };
-use common::{config::ApiConfig, logging, storage::Store};
+use common::{config::ApiConfig, logging, shutdown::stop_signal, storage::Store};
 
 /// How long a stop waits for uploads being finalized, after the drain and
 /// still inside Docker's 10 s grace period.
@@ -112,7 +112,7 @@ fn serve(config: &ApiConfig) -> anyhow::Result<()> {
             workers::router(state.clone(), &config.workers.codec_token),
             state.stopping(),
         ));
-        let result = server::run(listener, state.clone(), server::stop_signal()).await;
+        let result = server::run(listener, state.clone(), stop_signal()).await;
         // Already so after a signal; this is for serving having failed.
         state.stop();
         for (task, ended) in [

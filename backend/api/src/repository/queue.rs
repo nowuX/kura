@@ -241,8 +241,8 @@ impl Repository {
     }
 
     /// Takes the writer to store a leased job's result, after checking that
-    /// the lease is still active and its content still exists. Until the returned job is completed or
-    /// dropped, nothing else writes.
+    /// the lease is still active and its content still exists. Until the
+    /// returned job is completed or dropped, nothing else writes.
     ///
     /// # Errors
     ///

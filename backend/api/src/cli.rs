@@ -2,8 +2,7 @@
 
 use std::path::PathBuf;
 
-/// Where `kura.toml` is read from unless `--config` says otherwise.
-pub const DEFAULT_CONFIG: &str = "/etc/kura/kura.toml";
+use common::config::DEFAULT_PATH;
 
 /// What the binary was asked to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,7 +54,7 @@ impl Args {
             }
         }
         Ok(Self {
-            config: config.unwrap_or_else(|| PathBuf::from(DEFAULT_CONFIG)),
+            config: config.unwrap_or_else(|| PathBuf::from(DEFAULT_PATH)),
             command: command.unwrap_or(Command::Serve),
         })
     }
@@ -72,7 +71,7 @@ mod tests {
     #[test]
     fn defaults_to_serving_with_the_default_config() {
         let args = parse(&[]).expect("valid");
-        assert_eq!(args.config, PathBuf::from(DEFAULT_CONFIG));
+        assert_eq!(args.config, PathBuf::from(DEFAULT_PATH));
         assert_eq!(args.command, Command::Serve);
     }
 

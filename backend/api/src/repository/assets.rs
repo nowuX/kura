@@ -82,7 +82,7 @@ impl Repository {
             return Ok(InsertedAsset::Duplicate(existing));
         }
         let content_hash = asset.content_hash.as_slice();
-        let format = stored_format(asset.format);
+        let format = asset.format.as_str();
         sqlx::query!(
             "INSERT INTO contents (hash, format) VALUES (?, ?) ON CONFLICT (hash) DO NOTHING",
             content_hash,
@@ -273,22 +273,8 @@ async fn pending_state(
     })
 }
 
-/// The name stored in `contents.format`.
-const fn stored_format(format: Format) -> &'static str {
-    match format {
-        Format::Jpeg => "jpeg",
-        Format::Png => "png",
-        Format::Webp => "webp",
-    }
-}
-
+/// The format named in `contents.format`.
 fn format_from(stored: &str) -> Result<Format, sqlx::Error> {
-    match stored {
-        "jpeg" => Ok(Format::Jpeg),
-        "png" => Ok(Format::Png),
-        "webp" => Ok(Format::Webp),
-        other => Err(sqlx::Error::Decode(
-            format!("unknown format {other:?}").into(),
-        )),
-    }
+    Format::from_name(stored)
+        .ok_or_else(|| sqlx::Error::Decode(format!("unknown format {stored:?}").into()))
 }

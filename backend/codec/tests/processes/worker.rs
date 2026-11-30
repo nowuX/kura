@@ -1,0 +1,544 @@
+//! The worker, against an `api` made for each test and against the real one.
+
+use std::{
+    collections::{HashMap, VecDeque},
+    fs,
+    path::PathBuf,
+    process::Stdio,
+    sync::{Arc, Mutex, MutexGuard},
+    time::{Duration, Instant},
+};
+
+use api::{
+    accounts::auth::now_ms,
+    app::{AppState, Settings},
+    jobs::{Priority, Stage},
+    repository::{NewJob, Repository},
+    server, workers,
+};
+use axum::{
+    Router,
+    extract::{Path, State},
+    routing::post,
+};
+use bytes::Bytes;
+use codec::worker::Worker;
+use common::{
+    config::{CodecConfig, Limits, PublicUrl, WorkerToken},
+    id::Id,
+    metadata::Format,
+    storage::{Key, Store},
+    worker::{ClaimRequest, ClaimResponse, FailRequest, Job, Lease},
+};
+use http::StatusCode;
+use rustix::process::{Pid, Signal, kill_process};
+use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+use tokio::{
+    net::UnixListener,
+    sync::{Notify, watch},
+    task::JoinHandle,
+    time::timeout,
+};
+
+use crate::support::{Dir, PROGRAM, SOON, decoder_of, eventually};
+
+const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const MOMENT: Duration = Duration::from_millis(300);
+
+/// An `api` that answers what a test tells it to.
+#[derive(Clone, Default)]
+struct FakeApi(Arc<(Mutex<Script>, Notify)>);
+
+#[derive(Default)]
+struct Script {
+    /// Jobs the next claims answer with.
+    jobs: VecDeque<Vec<Job>>,
+    /// Slots of each claim.
+    claims: Vec<u32>,
+    /// What each report answers, `204` once there is nothing left.
+    answers: HashMap<&'static str, VecDeque<StatusCode>>,
+    /// The reports received: what, of which job, with which body.
+    reports: Vec<(String, Id, Bytes)>,
+}
+
+impl FakeApi {
+    fn script(&self) -> MutexGuard<'_, Script> {
+        self.0.0.lock().expect("lock")
+    }
+
+    /// Answers a waiting or later claim.
+    fn give(&self, jobs: Vec<Job>) {
+        self.script().jobs.push_back(jobs);
+        self.0.1.notify_one();
+    }
+
+    fn answer(&self, report: &'static str, statuses: &[StatusCode]) {
+        self.script()
+            .answers
+            .insert(report, statuses.iter().copied().collect());
+    }
+
+    /// The bodies of the reports of one kind.
+    fn reports(&self, kind: &str) -> Vec<Bytes> {
+        let script = self.script();
+        let reports = script.reports.iter();
+        reports
+            .filter(|(report, ..)| report == kind)
+            .map(|(.., body)| body.clone())
+            .collect()
+    }
+
+    /// The error of the first failure reported.
+    async fn failure(&self) -> String {
+        let body = eventually("a failure", || self.reports("fail").into_iter().next()).await;
+        let request: FailRequest = serde_json::from_slice(&body).expect("JSON");
+        request.error
+    }
+
+    fn router(&self) -> Router {
+        Router::new()
+            .route("/internal/v1/jobs/claim", post(claim))
+            .route("/internal/v1/jobs/{id}/{report}", post(report))
+            .layer(axum::extract::DefaultBodyLimit::disable())
+            .with_state(self.clone())
+    }
+}
+
+async fn claim(State(api): State<FakeApi>, body: Bytes) -> Vec<u8> {
+    let request: ClaimRequest = serde_json::from_slice(&body).expect("JSON");
+    api.script().claims.push(request.slots);
+    loop {
+        if let Some(jobs) = api.script().jobs.pop_front() {
+            return serde_json::to_vec(&ClaimResponse { jobs }).expect("JSON");
+        }
+        api.0.1.notified().await;
+    }
+}
+
+async fn report(
+    State(api): State<FakeApi>,
+    Path((id, report)): Path<(Id, String)>,
+    body: Bytes,
+) -> StatusCode {
+    let mut script = api.script();
+    let status = script
+        .answers
+        .get_mut(report.as_str())
+        .and_then(VecDeque::pop_front)
+        .unwrap_or(StatusCode::NO_CONTENT);
+    script.reports.push((report, id, body));
+    status
+}
+
+/// A worker running against an `api`.
+struct Running {
+    dir: Dir,
+    api: FakeApi,
+    stop: watch::Sender<bool>,
+    worker: JoinHandle<()>,
+}
+
+impl Running {
+    fn new(concurrency: u32) -> Self {
+        let running = Self::without_api(concurrency);
+        running.serve();
+        running
+    }
+
+    /// A worker whose `api` is down.
+    fn without_api(concurrency: u32) -> Self {
+        let dir = Dir::new();
+        let config = config(&dir, concurrency);
+        let stop = watch::Sender::new(false);
+        let worker = Worker::new(&config, PathBuf::from(PROGRAM));
+        Self {
+            worker: tokio::spawn(worker.run(stop.subscribe())),
+            api: FakeApi::default(),
+            dir,
+            stop,
+        }
+    }
+
+    fn serve(&self) {
+        let listener = UnixListener::bind(self.dir.0.join("sock")).expect("listen");
+        let router = self.api.router();
+        tokio::spawn(async move { axum::serve(listener, router).await });
+    }
+
+    async fn stop(self) {
+        self.stop.send_replace(true);
+        timeout(SOON, self.worker)
+            .await
+            .expect("it stops")
+            .expect("without panicking");
+    }
+
+    /// A job on an original that takes forever, and that original.
+    fn hanging_job(&self, name: &str) -> (Job, PathBuf) {
+        let key = format!("library/u/{name}");
+        let path = self.dir.hanging_original(&key);
+        (job(&key), path)
+    }
+
+    /// A job on a photo.
+    fn job(&self) -> Job {
+        self.dir.original("library/u/a.jpg", "full-exif.jpg");
+        job("library/u/a.jpg")
+    }
+}
+
+fn config(dir: &Dir, concurrency: u32) -> CodecConfig {
+    let token_file = dir.0.join("token");
+    fs::write(&token_file, TOKEN).expect("write the token");
+    CodecConfig {
+        api_socket: dir.0.join("sock"),
+        token: WorkerToken::read("token_file", &token_file).expect("token"),
+        data_dir: dir.0.clone(),
+        concurrency,
+    }
+}
+
+fn job(key: &str) -> Job {
+    Job {
+        id: Id::generate(),
+        lease: Lease::new("lease".to_owned()),
+        lease_ms: 60_000,
+        key: Key::parse(key.to_owned()).expect("a key"),
+        format: Format::Jpeg,
+        job_deadline_ms: 60_000,
+    }
+}
+
+async fn killed(path: &std::path::Path) {
+    eventually("the decoder's death", || {
+        decoder_of(path).is_none().then_some(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_result_is_delivered() {
+    let running = Running::new(1);
+    running.api.give(vec![running.job()]);
+    let result = eventually("a result", || {
+        running.api.reports("result").into_iter().next()
+    })
+    .await;
+    let text = String::from_utf8_lossy(&result);
+    for part in ["result", "thumb", "preview"] {
+        assert!(text.contains(&format!("name=\"{part}\"")), "{part}");
+    }
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn a_file_that_cannot_be_processed_is_a_failure() {
+    let running = Running::new(1);
+    let mut job = running.job();
+    job.format = Format::Webp;
+    running.api.give(vec![job]);
+    assert!(!running.api.failure().await.is_empty(), "with its error");
+    assert!(running.api.reports("result").is_empty(), "no result");
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn a_job_past_its_deadline_is_killed_and_failed() {
+    let running = Running::new(1);
+    let (mut job, path) = running.hanging_job("a.jpg");
+    job.job_deadline_ms = 1500;
+    running.api.give(vec![job]);
+    eventually("the decoder", || decoder_of(&path)).await;
+    let error = running.api.failure().await;
+    assert!(error.contains("deadline"), "{error}");
+    killed(&path).await;
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn the_lease_is_extended_until_it_is_lost() {
+    let running = Running::new(1);
+    let (mut job, path) = running.hanging_job("a.jpg");
+    job.lease_ms = 300;
+    let ok = StatusCode::NO_CONTENT;
+    // An extension that fails otherwise changes nothing.
+    running.api.answer(
+        "extend",
+        &[
+            ok,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ok,
+            StatusCode::CONFLICT,
+        ],
+    );
+    running.api.give(vec![job]);
+    eventually("the decoder", || decoder_of(&path)).await;
+    eventually("4 extensions", || {
+        (running.api.reports("extend").len() == 4).then_some(())
+    })
+    .await;
+    killed(&path).await;
+    tokio::time::sleep(MOMENT).await;
+    assert_eq!(
+        running.api.script().reports.len(),
+        4,
+        "nothing else is reported"
+    );
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn a_result_waits_for_an_api_that_cannot_take_it() {
+    let running = Running::new(1);
+    running
+        .api
+        .answer("result", &[StatusCode::SERVICE_UNAVAILABLE]);
+    running.api.give(vec![running.job()]);
+    let results = eventually("2 tries", || {
+        let results = running.api.reports("result");
+        (results.len() == 2).then_some(results)
+    })
+    .await;
+    assert_eq!(results[0].len(), results[1].len(), "the same result");
+    assert!(running.api.reports("fail").is_empty(), "not a failure");
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn a_refused_result_is_a_failure() {
+    let running = Running::new(1);
+    running
+        .api
+        .answer("result", &[StatusCode::PAYLOAD_TOO_LARGE]);
+    running.api.give(vec![running.job()]);
+    let error = running.api.failure().await;
+    assert!(error.contains("413"), "{error}");
+    assert_eq!(running.api.reports("result").len(), 1, "sent once");
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn a_result_for_a_lost_lease_is_discarded() {
+    let running = Running::new(1);
+    running.api.answer("result", &[StatusCode::CONFLICT]);
+    running.api.give(vec![running.job()]);
+    eventually("the result", || running.api.reports("result").pop()).await;
+    // Its slot is free again.
+    eventually("another claim", || {
+        (running.api.script().claims.len() == 2).then_some(())
+    })
+    .await;
+    assert_eq!(running.api.script().reports.len(), 1, "nothing else");
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn it_claims_as_many_jobs_as_it_has_free_slots() {
+    let running = Running::new(2);
+    let (first, first_path) = running.hanging_job("a.jpg");
+    let (mut second, second_path) = running.hanging_job("b.jpg");
+    second.job_deadline_ms = 2000;
+    running.api.give(vec![first]);
+    running.api.give(vec![second]);
+    eventually("both decoders", || {
+        decoder_of(&first_path).zip(decoder_of(&second_path))
+    })
+    .await;
+    tokio::time::sleep(MOMENT).await;
+    assert_eq!(running.api.script().claims, [2, 1], "none while it is full");
+    eventually("a claim", || {
+        (running.api.script().claims == [2, 1, 1]).then_some(())
+    })
+    .await;
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn it_waits_for_an_api_that_is_down() {
+    let running = Running::without_api(1);
+    tokio::time::sleep(MOMENT).await;
+    running.serve();
+    running.api.give(vec![running.job()]);
+    eventually("a result", || running.api.reports("result").pop()).await;
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn a_stop_kills_and_releases_every_job() {
+    let running = Running::new(3);
+    let (first, first_path) = running.hanging_job("a.jpg");
+    let (second, second_path) = running.hanging_job("b.jpg");
+    let ids = [first.id, second.id];
+    running.api.give(vec![first, second]);
+    eventually("both decoders", || {
+        decoder_of(&first_path).zip(decoder_of(&second_path))
+    })
+    .await;
+    let api = running.api.clone();
+    running.stop().await;
+    assert_eq!(decoder_of(&first_path), None, "killed");
+    assert_eq!(decoder_of(&second_path), None, "killed");
+    let script = api.script();
+    let mut released: Vec<Id> = script.reports.iter().map(|(_, id, _)| *id).collect();
+    released.sort_unstable();
+    assert_eq!(released, ids);
+    assert!(
+        script
+            .reports
+            .iter()
+            .all(|(report, ..)| report == "release"),
+        "only released"
+    );
+}
+
+#[tokio::test]
+async fn a_stop_releases_a_job_whose_report_is_pending() {
+    for report in ["result", "fail"] {
+        let running = Running::new(1);
+        running
+            .api
+            .answer(report, &[StatusCode::SERVICE_UNAVAILABLE; 10]);
+        let mut job = running.job();
+        if report == "fail" {
+            job.format = Format::Webp;
+        }
+        running.api.give(vec![job]);
+        eventually("the report", || running.api.reports(report).pop()).await;
+        let api = running.api.clone();
+        running.stop().await;
+        assert_eq!(api.reports("release").len(), 1, "{report}");
+    }
+}
+
+#[tokio::test]
+async fn a_stop_with_the_api_gone_ends_too() {
+    let running = Running::without_api(1);
+    tokio::time::sleep(MOMENT).await;
+    let started = Instant::now();
+    running.stop().await;
+    assert!(started.elapsed() < Duration::from_secs(1), "at once");
+}
+
+/// The binary itself against the real worker API, until `SIGTERM`.
+#[tokio::test]
+async fn the_binary_processes_the_queue_and_stops() {
+    let dir = Dir::new();
+    let config = config(&dir, 2);
+    let repository = Repository::open(&dir.0).await.expect("open the database");
+    let settings = Settings {
+        public_url: PublicUrl::parse("https://photos.example.com").expect("public_url"),
+        trusted_proxies: vec![],
+        limits: Limits::default(),
+    };
+    let store = Store::new(dir.0.clone());
+    let state = AppState::new(
+        repository.clone(),
+        Store::new(dir.0.clone()),
+        settings,
+        None,
+    );
+    let listener = UnixListener::bind(&config.api_socket).expect("listen");
+    tokio::spawn(server::run_workers(
+        listener,
+        workers::router(state.clone(), &config.token),
+        state.stopping(),
+    ));
+    let options = SqliteConnectOptions::new().filename(dir.0.join("db/kura.sqlite"));
+    let mut database = SqliteConnection::connect_with(&options)
+        .await
+        .expect("connect");
+    sqlx::query(
+        "INSERT INTO users (id, name, name_key, password_hash, created_at)
+         VALUES (zeroblob(16), 'u', 'u', 'x', 0)",
+    )
+    .execute(&mut database)
+    .await
+    .expect("insert the user");
+
+    dir.original("library/u/a.jpg", "full-exif.jpg");
+    queue(&repository, &mut database, 1, "library/u/a.jpg").await;
+    let hanging = dir.hanging_original("library/u/b.jpg");
+    queue(&repository, &mut database, 2, "library/u/b.jpg").await;
+
+    let config_file = dir.0.join("codec.toml");
+    let [socket, token, data] = [dir.0.join("sock"), dir.0.join("token"), dir.0.clone()];
+    fs::write(
+        &config_file,
+        format!(
+            "api_socket = {socket:?}\ntoken_file = {token:?}\ndata_dir = {data:?}\nconcurrency = 2\n"
+        ),
+    )
+    .expect("write the configuration");
+    let mut codec = tokio::process::Command::new(PROGRAM)
+        .arg("--config")
+        .arg(&config_file)
+        .stdout(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("start codec");
+
+    eventually("the decoder", || decoder_of(&hanging)).await;
+    let mut done = false;
+    for _ in 0..200 {
+        let (thumb, camera): (Option<String>, Option<String>) =
+            sqlx::query_as("SELECT thumb_key, camera FROM contents WHERE hash = ?")
+                .bind([1; 32].as_slice())
+                .fetch_one(&mut database)
+                .await
+                .expect("the content");
+        if let Some(thumb) = thumb {
+            let thumb = store.local_file(&Key::parse(thumb).expect("a key"));
+            assert!(fs::exists(thumb).expect("stat"), "the thumbnail");
+            assert!(camera.is_some(), "the camera");
+            done = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(done, "the photo is processed");
+
+    let pid = codec.id().and_then(|id| i32::try_from(id).ok());
+    let pid = pid.and_then(Pid::from_raw).expect("a pid");
+    kill_process(pid, Signal::TERM).expect("signal");
+    let status = timeout(SOON, codec.wait()).await.expect("it stops");
+    assert!(status.expect("wait").success(), "cleanly");
+    assert_eq!(decoder_of(&hanging), None, "killed");
+    let (job, attempts): (String, i64) = sqlx::query_as("SELECT state, attempts FROM jobs")
+        .fetch_one(&mut database)
+        .await
+        .expect("the only job left");
+    assert_eq!((job.as_str(), attempts), ("queued", 0), "released");
+}
+
+/// A content with its asset and its job.
+async fn queue(repository: &Repository, database: &mut SqliteConnection, content: u8, key: &str) {
+    let hash = [content; 32];
+    sqlx::query("INSERT INTO contents (hash, format) VALUES (?, 'jpeg')")
+        .bind(hash.as_slice())
+        .execute(&mut *database)
+        .await
+        .expect("insert the content");
+    sqlx::query(
+        "INSERT INTO assets (id, user_id, content_hash, key, file_name, search_text, size,
+             width, height, uploaded_at, captured_at, captured_at_file)
+         VALUES (?, zeroblob(16), ?, ?, 'a.jpg', 'a.jpg', 1, 2, 3, 0,
+             '2024-06-15T10:30:05.250', '2024-06-15T10:30:05.250')",
+    )
+    .bind(Id::generate().as_bytes().as_slice())
+    .bind(hash.as_slice())
+    .bind(key)
+    .execute(&mut *database)
+    .await
+    .expect("insert the asset");
+    repository
+        .enqueue_job(NewJob {
+            id: Id::generate(),
+            content_hash: &hash,
+            stage: Stage::Codec,
+            user_id: None,
+            priority: Priority::Interactive,
+            now: now_ms(),
+        })
+        .await
+        .expect("enqueue");
+}

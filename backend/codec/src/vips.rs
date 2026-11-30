@@ -140,14 +140,21 @@ impl Error {
         // SAFETY: libvips answers with a new string, or null.
         let message = unsafe { ffi::vips_error_buffer_copy() };
         if message.is_null() {
-            return Self("libvips failed without a message".to_owned());
+            return Self::unexplained();
         }
         // SAFETY: not null, and libvips ends its strings with a nul byte.
         let text = unsafe { CStr::from_ptr(message) };
         let text = text.to_string_lossy().trim().replace('\n', "; ");
         // SAFETY: the string was allocated for this call and is not used again.
         unsafe { ffi::g_free(message.cast()) };
+        if text.is_empty() {
+            return Self::unexplained();
+        }
         Self(text)
+    }
+
+    fn unexplained() -> Self {
+        Self("libvips failed without a message".to_owned())
     }
 }
 
