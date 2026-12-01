@@ -23,8 +23,8 @@ const SESSION_LIFETIME_DAYS: RangeInclusive<u32> = 1..=365;
 const SSE_STREAMS_PER_USER: RangeInclusive<u32> = 1..=100;
 const JOB_DEADLINE: RangeInclusive<Duration> = Duration::from_mins(1)..=Duration::from_hours(6);
 
-/// Provisional until measured on the reference hardware (design/configuration.md).
-const DEFAULT_JOB_DEADLINE: Duration = Duration::from_mins(10);
+/// Six times the worst real case (design/configuration.md).
+const DEFAULT_JOB_DEADLINE: Duration = Duration::from_mins(2);
 
 impl Default for Limits {
     fn default() -> Self {

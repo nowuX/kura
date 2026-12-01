@@ -97,21 +97,24 @@ async fn it_limits_itself_and_leaves_nothing() {
         .parse()
         .expect("a number");
     let raised = (own + 500).min(1000).to_string();
-    eventually("the limits", || {
-        (read("oom_score_adj").trim() == raised).then_some(())
+    // The last limit it sets.
+    let limits = eventually("the limits", || {
+        let limits = read("limits");
+        let line = limits
+            .lines()
+            .find(|line| line.starts_with("Max file size"))?;
+        let is_set = line.split_whitespace().nth(3) == Some("0");
+        is_set.then_some(limits)
     })
     .await;
-    let limits = read("limits");
+    assert_eq!(read("oom_score_adj").trim(), raised);
     let limit = |name: &str| {
         let line = limits.lines().find(|line| line.starts_with(name));
         let line = line.expect("the limit").trim_start_matches(name);
         let mut values = line.split_whitespace().map(str::to_owned);
         (values.next(), values.next())
     };
-    for (name, value) in [
-        ("Max address space", 2_u64 << 30),
-        ("Max file size", 256 << 20),
-    ] {
+    for (name, value) in [("Max address space", 2_u64 << 30), ("Max file size", 0)] {
         let value = Some(value.to_string());
         assert_eq!(limit(name), (value.clone(), value), "{name}");
     }

@@ -45,9 +45,8 @@ services:
       - ./data/library:/data/library:ro
       - workers:/run/kura:ro
     tmpfs:
-      - /tmp:size=1g
+      - /tmp:size=16m
     network_mode: none
-    # Provisional, until measured.
     mem_limit: 4g
     memswap_limit: 4g
     user: "65532:65532"

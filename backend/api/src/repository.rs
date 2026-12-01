@@ -41,8 +41,8 @@ static MIGRATIONS: Migrator = sqlx::migrate!("./migrations");
 /// How long a connection waits for a lock held elsewhere (the recovery
 /// subcommand writes from another process) before giving up.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
-/// Read connections; provisional until measured on the reference hardware.
-const READERS: u32 = 8;
+/// Read connections: more bring no more throughput (design/data-model.md).
+const READERS: u32 = 4;
 /// Migration snapshots kept in `db/backups/`.
 const SNAPSHOTS_KEPT: usize = 3;
 

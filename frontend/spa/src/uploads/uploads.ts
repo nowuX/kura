@@ -35,8 +35,8 @@ export interface Uploads {
   stop(): void;
 }
 
-// Provisional: to be set by measuring. Without a secure context the browser
-// has six connections per host for everything (design/frontend-grid.md).
+// Without a secure context the browser has six connections per host for
+// everything (design/frontend-grid.md).
 const SECURE_CONCURRENCY = 4;
 const INSECURE_CONCURRENCY = 2;
 

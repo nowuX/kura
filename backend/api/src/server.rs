@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyhow::Context;
-use axum::Router;
+use axum::{Router, serve::ListenerExt};
 use tokio::{
     net::{TcpListener, UnixListener},
     sync::{oneshot, watch},
@@ -42,6 +42,13 @@ pub async fn run(
         .local_addr()
         .context("reading the listen address")?;
     tracing::info!(%address, "listening");
+    // Headers and body are separate writes: with Nagle's algorithm the body
+    // would wait for the client's delayed acknowledgment, about 40 ms.
+    let listener = listener.tap_io(|connection| {
+        if let Err(error) = connection.set_nodelay(true) {
+            tracing::debug!(%error, "cannot set TCP_NODELAY");
+        }
+    });
     let (stopping, stopped) = oneshot::channel::<()>();
     let signal_state = state.clone();
     let server = axum::serve(

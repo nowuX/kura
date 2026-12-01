@@ -6,8 +6,7 @@ use std::time::Duration;
 
 use http::StatusCode;
 
-/// How long a claim's lease lasts unless the worker extends it. Provisional
-/// until measured on the reference hardware.
+/// How long a claim's lease lasts unless the worker extends it.
 pub const LEASE: Duration = Duration::from_secs(60);
 /// Attempts a job gets before its row stays `failed`; a failure and an expired
 /// lease each count one.

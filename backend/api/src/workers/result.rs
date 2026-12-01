@@ -10,10 +10,9 @@ use http::StatusCode;
 
 /// Largest JSON payload.
 const MAX_PAYLOAD: usize = 16 * 1024;
-/// Largest thumbnail, well above what the release's settings produce.
-/// Provisional until measured.
+/// Largest thumbnail: noise in a long strip makes one of 1.3 MiB.
 const MAX_THUMB: usize = 2 * 1024 * 1024;
-/// Largest preview, likewise provisional.
+/// Largest preview: noise in a square makes one of 6.1 MiB.
 const MAX_PREVIEW: usize = 8 * 1024 * 1024;
 /// Room for the multipart framing.
 const FRAMING: usize = 16 * 1024;

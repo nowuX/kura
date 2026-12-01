@@ -120,6 +120,7 @@ After 1.0, built group by group in this order.
 - Resumable chunked uploads: Kura's own offset-based protocol, sessions in memory, the MVP ingest split so finalize is shared ([ingest](ingest.md#resumable-uploads-planned))
 - Restoring the daily DB copy from the admin panel ([maintenance](maintenance.md#daily-db-copy))
 - Pausing and resuming jobs from the jobs panel
+- argon2id time per check measured on a Raspberry Pi class board, given in the docs next to the reference hardware's ([accounts](accounts.md#passwords-and-user-names))
 - Full account export: each user downloads their own library ("Export my library" in the account page) as one ZIP streamed like a [ZIP download](api.md#assets), never written on the server, so there is nothing to expire or clean up and an interrupted export starts over. Only the user's own assets, not trashed ones nor those seen through shared albums.
   - Folders follow the library layout without the user id (`<YYYY>/<YYYY-MM-DD>/<name>.<ext>`), so the export looks like the server's `library/`.
   - Next to each asset with an edited date or a description, an XMP sidecar (`<name>.<ext>.xmp`, the digiKam and darktable naming) generated at that moment from the DB, carrying the edited date (`exif:DateTimeOriginal`, `photoshop:DateCreated`, `xmp:CreateDate`) and the description (`dc:description`). Sidecars exist only inside the ZIP, never kept in sync on the server.

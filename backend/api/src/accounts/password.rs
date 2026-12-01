@@ -23,7 +23,7 @@ const ITERATIONS: u32 = 2;
 const PARALLELISM: u32 = 1;
 
 /// How long a request waits for a hashing slot before `429 auth.busy`, and
-/// the `retry_after` it gets then. Provisional until measured.
+/// the `retry_after` it gets then.
 const WAIT: Duration = Duration::from_secs(2);
 const RETRY_AFTER_SECONDS: u64 = 2;
 

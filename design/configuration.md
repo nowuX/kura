@@ -33,10 +33,10 @@ Each binary reads its own file once, at start, from `/etc/kura/kura.toml` or the
 | `uploads_per_user` | 16 | 1–64 | Uploads in progress at once ([ingest](ingest.md#upload-gates)); `GET /api/v1/server` returns it, so the web and the CLI stay below it |
 | `zip_downloads_per_user` (1.0) | 2 | 1–16 | ZIP downloads streaming at once, unused tickets included ([API](api.md#assets)) |
 | `sse_streams_per_user` | 20 | 1–100 | Open event streams; another closes the oldest ([events](events.md)) |
-| `job_deadline` | set by measuring | 1m–6h | Maximum run time of a `codec` job, sent with each job ([pipeline](pipeline.md)) |
+| `job_deadline` | 2m | 1m–6h | Maximum run time of a `codec` job, sent with each job ([pipeline](pipeline.md)) |
 
 - Lowering a limit deletes nothing: it only refuses what would go past it. Sessions over a lower `sessions_per_user` end, least recently used first, at the user's next sign-in; a shorter `session_lifetime_days` applies to every session from its next use.
-- The `job_deadline` default is the measured worst real case on the [reference hardware](README.md), with the release's derived image settings; slower hardware (a single-board computer) raises it.
+- The `job_deadline` default is six times the measured worst real case on the [reference hardware](README.md), with the release's derived image settings: four 200 MP progressive JPEGs at once take 19 s each. Hardware more than six times slower raises it.
 
 ```toml
 [limits]
