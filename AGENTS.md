@@ -14,6 +14,8 @@ product: the code implements it, phase by phase (see `design/roadmap.md`).
 - Cargo workspace at the root: `backend/common` (lib), `backend/api` and
   `backend/codec` (binaries `api` and `codec`). `cli/` arrives in 0.6.
 - `frontend/spa`: Vite + React + TypeScript, managed with pnpm.
+- `deploy/backend`: the images' Dockerfile, Compose (`compose.build.yaml` builds from here),
+  example configs, proxy examples and how to deploy (`README.md`).
 - Pinned toolchains: `rust-toolchain.toml` (Rust 1.100.1), `frontend/spa/.node-version`
   and `packageManager` in `frontend/spa/package.json`.
 
@@ -50,6 +52,7 @@ Run from the repo root; CI (`.github/workflows/ci.yml`) runs the same ones.
   `src/paraglide`, which the type check needs)
 - End-to-end tests (Playwright, against `api` and `codec` built here, each test with its own
   instance): `pnpm -C frontend/spa e2e` (once: `pnpm -C frontend/spa exec playwright install --only-shell chromium`)
+- Images: `KURA_VERSION=dev docker compose -f deploy/backend/compose.yaml -f deploy/backend/compose.build.yaml build`
 
 ## Dependencies
 - Exact versions only, each published at least one day before it is added.
@@ -60,7 +63,8 @@ Run from the repo root; CI (`.github/workflows/ci.yml`) runs the same ones.
   Never add `minimumReleaseAgeExclude`. `pnpm-lock.yaml` is committed.
 - `typescript` is TypeScript 6 under its side-by-side name, since the API client generator needs the
   compiler API that 7 dropped; `tsc` is TypeScript 7, from `@typescript/native`.
-- GitHub Actions are pinned by commit SHA, with the tag in a comment.
+- GitHub Actions are pinned by commit SHA, with the tag in a comment. Base images are pinned by digest,
+  next to the tag; `node` is the version of `frontend/spa/.node-version`.
 - Licenses: only those of `design/licensing.md`, enforced by `.cargo/deny.toml` (Rust) and
   `frontend/spa/scripts/licenses.ts` (pnpm, production dependencies). Those two lists and
   the one in `backend/licenses/about.toml` are the same; change all three, and only on purpose.

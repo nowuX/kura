@@ -74,4 +74,5 @@ Every `kura.toml` key and the `[limits]` are in [configuration](configuration.md
 | `backend/ai` | bin | Planned: CLIP embeddings for semantic search and near-duplicates. Not in the skeleton: the crate is created when ML work starts. Until then nothing in the build, Compose or queue refers to it |
 | `cli/` | bin | `kura-cli` (see [CLI](cli.md)). Depends only on `common` |
 | `frontend/spa` | SPA | Vite + React + TanStack. Its build is copied into the `api` image |
+| `deploy/backend` | — | The images, Compose, example configs and proxy examples ([deployment](deployment.md)) |
 | `frontend/edge` | bin | Planned: Rust crate in the Cargo workspace (depends on `common`). Media cache for frontend nodes that opt in ([roadmap](roadmap.md)) |

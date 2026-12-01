@@ -90,9 +90,7 @@ impl Repository {
         create_folder(&folder).await?;
         local_disk::check(&folder)?;
 
-        let base = SqliteConnectOptions::new()
-            .filename(folder.join("kura.sqlite"))
-            .busy_timeout(BUSY_TIMEOUT);
+        let base = connect_options(&folder.join("kura.sqlite"));
         // Incremental auto-vacuum only takes effect when set before the first
         // table exists; on an existing database the pragma changes nothing.
         let writer = SqlitePoolOptions::new()
@@ -124,9 +122,7 @@ impl Repository {
     ///
     /// A missing database, or an SQLite error.
     pub async fn open_for_recovery(data_dir: &Path) -> Result<Self, OpenError> {
-        let options = SqliteConnectOptions::new()
-            .filename(data_dir.join("db/kura.sqlite"))
-            .busy_timeout(BUSY_TIMEOUT)
+        let options = connect_options(&data_dir.join("db/kura.sqlite"))
             .synchronous(SqliteSynchronous::Normal);
         let writer = SqlitePoolOptions::new()
             .max_connections(1)
@@ -527,6 +523,14 @@ fn id_from(bytes: &[u8]) -> Result<Id, sqlx::Error> {
         .map_err(|_| sqlx::Error::Decode("an id is not 16 bytes".into()))
 }
 
+fn connect_options(file: &Path) -> SqliteConnectOptions {
+    SqliteConnectOptions::new()
+        .filename(file)
+        .busy_timeout(BUSY_TIMEOUT)
+        // The container has nowhere to write temporary files.
+        .pragma("temp_store", "memory")
+}
+
 async fn create_folder(path: &Path) -> Result<(), OpenError> {
     tokio::fs::create_dir_all(path)
         .await
@@ -734,12 +738,15 @@ mod tests {
             "normal"
         );
         assert_eq!(pragma(&repository, "busy_timeout", "timeout").await, "5000");
-        let reader_timeout: String =
-            sqlx::query_scalar("SELECT CAST(timeout AS TEXT) FROM pragma_busy_timeout")
-                .fetch_one(&repository.reader)
-                .await
-                .expect("reader pragma");
-        assert_eq!(reader_timeout, "5000", "every connection waits for locks");
+        assert_eq!(pragma(&repository, "temp_store", "temp_store").await, "2");
+        let (reader_timeout, reader_temp): (i64, i64) = sqlx::query_as(
+            "SELECT timeout, temp_store FROM pragma_busy_timeout, pragma_temp_store",
+        )
+        .fetch_one(&repository.reader)
+        .await
+        .expect("reader pragmas");
+        assert_eq!(reader_timeout, 5000, "every connection waits for locks");
+        assert_eq!(reader_temp, 2, "no connection writes temporary files");
         repository.ping().await.expect("ping");
         assert!(
             data.backups().is_empty(),

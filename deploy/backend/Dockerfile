@@ -1,0 +1,61 @@
+# The images of Kura (design/deployment.md), one target each: `api` and `codec`.
+# Run from the repo root: docker build -f deploy/backend/Dockerfile --target api .
+
+FROM node:26.13.1-alpine3.24@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS spa
+RUN apk add --no-cache brotli
+WORKDIR /kura/frontend/spa
+COPY frontend/spa/.node-version frontend/spa/package.json frontend/spa/pnpm-lock.yaml frontend/spa/pnpm-workspace.yaml ./
+RUN test "$(node --version)" = "v$(cat .node-version)"
+RUN npm install --global "$(node --print 'require("./package.json").packageManager')"
+RUN --mount=type=cache,id=kura-pnpm,target=/pnpm-store \
+    pnpm install --frozen-lockfile --store-dir /pnpm-store
+COPY assets /kura/assets
+COPY backend/api/openapi.json /kura/backend/api/
+COPY frontend/spa ./
+# Whoever runs a modified Kura for others points it to their source (design/licensing.md).
+ARG KURA_SOURCE_URL
+RUN pnpm build
+# What ServeDir sends to the browsers that accept it.
+RUN find dist -type f -exec brotli --keep {} + -exec gzip -k {} +
+
+# rustup installs the toolchain of rust-toolchain.toml, whatever the image has.
+FROM rust:1.100.0-trixie@sha256:e84068000361bf3d4a5ba2b7647f62893528b1eb9f847d7a23b493f5ce8ea254 AS build
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends libvips-dev \
+    && rm -rf /var/lib/apt/lists/*
+ADD --checksum=sha256:3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4 \
+    https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/cargo-about-0.9.3-x86_64-unknown-linux-musl.tar.gz \
+    /tmp/cargo-about.tar.gz
+RUN tar --extract --file /tmp/cargo-about.tar.gz --strip-components 1 --directory /usr/local/bin --wildcards '*/cargo-about'
+WORKDIR /kura
+COPY rust-toolchain.toml ./
+RUN rustup toolchain install
+COPY Cargo.toml Cargo.lock ./
+COPY .cargo .cargo
+COPY .sqlx .sqlx
+COPY backend backend
+RUN --mount=type=cache,id=kura-cargo,target=/usr/local/cargo/registry \
+    backend/licenses/notices.sh
+RUN --mount=type=cache,id=kura-cargo,target=/usr/local/cargo/registry \
+    cargo build --release --locked --package api --package codec \
+    && install -D --target-directory /out target/release/api target/release/codec
+RUN cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" /out/
+
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:29ee70762214fe8190cea04ef1c0a84a8365879e047ce8f911ae5a5ab2355fa2 AS api
+COPY LICENSE /usr/share/doc/kura/
+COPY --from=build /out/COPYRIGHT-library.html /kura/backend/api/THIRD-PARTY-LICENSES /usr/share/doc/kura/
+COPY --from=spa /kura/frontend/spa/dist /usr/share/kura/web
+COPY --from=build /out/api /usr/local/bin/
+USER 65532:65532
+ENTRYPOINT ["api"]
+
+# Debian's slim images keep the copyright file of every package they install.
+FROM debian:trixie-20261123-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS codec
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends libvips42t64 libheif-plugin-aomenc \
+    && rm -rf /var/lib/apt/lists/*
+COPY LICENSE /usr/share/doc/kura/
+COPY --from=build /out/COPYRIGHT-library.html /kura/backend/codec/THIRD-PARTY-LICENSES /usr/share/doc/kura/
+COPY --from=build /out/codec /usr/local/bin/
+USER 65532:65532
+ENTRYPOINT ["codec"]

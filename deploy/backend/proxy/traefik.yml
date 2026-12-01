@@ -1,0 +1,39 @@
+# Traefik 3, a file of the file provider. HTTP/2, the X-Forwarded-* headers and unbuffered
+# events are its defaults. Uploads need this in the static configuration, since every
+# request is cut at 60 s otherwise:
+#
+#   entryPoints:
+#     websecure:
+#       address: ":443"
+#       transport:
+#         respondingTimeouts:
+#           readTimeout: 24h
+
+http:
+  routers:
+    kura:
+      rule: Host(`photos.example.com`)
+      entryPoints: [websecure]
+      service: kura
+      tls:
+        certResolver: letsencrypt
+    kura-login:
+      rule: Host(`photos.example.com`) && Path(`/api/v1/auth/login`)
+      entryPoints: [websecure]
+      middlewares: [kura-login]
+      service: kura
+      tls:
+        certResolver: letsencrypt
+
+  middlewares:
+    kura-login:
+      rateLimit:
+        average: 10
+        period: 1m
+        burst: 10
+
+  services:
+    kura:
+      loadBalancer:
+        servers:
+          - url: http://127.0.0.1:8080

@@ -1,0 +1,26 @@
+# Only what the images are built from; nothing local ever reaches a build.
+*
+!.cargo
+!.sqlx
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!LICENSE
+!assets
+!backend
+!frontend/spa
+
+backend/common/fuzz
+frontend/spa/node_modules
+frontend/spa/dist
+frontend/spa/src/api
+frontend/spa/src/paraglide
+frontend/spa/coverage
+frontend/spa/test-results
+frontend/spa/playwright-report
+frontend/spa/blob-report
+frontend/spa/playwright
+**/THIRD-PARTY-LICENSES
+**/kura.toml
+**/.env*
+**/*.sqlite*

@@ -1,5 +1,5 @@
-# kura.toml for `codec`. Copy it to /etc/kura/kura.toml (or pass --config <path>);
-# a change takes a restart.
+# kura.toml for `codec`. Copy it to kura.toml in this folder, which Compose mounts at
+# /etc/kura/kura.toml; a change takes a restart.
 # An unknown key or an invalid value stops `codec` at start, naming the key.
 # Keys left out take the default shown in their comment.
 

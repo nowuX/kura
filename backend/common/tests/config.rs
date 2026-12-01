@@ -84,12 +84,12 @@ fn api_minimal_file_takes_the_defaults() {
 #[test]
 fn api_example_file_is_valid() {
     let scratch = Scratch::new();
-    let example = include_str!("../../api/kura.example.toml")
+    let example = include_str!("../../../deploy/backend/api/kura.example.toml")
         .replace("/run/secrets/codec_token", &scratch.token_path());
     let config = scratch.api(&example).expect("the example must load");
     assert_eq!(
         config.trusted_proxies,
-        [IpAddr::V4(Ipv4Addr::new(172, 18, 0, 2))]
+        [IpAddr::V4(Ipv4Addr::new(172, 16, 57, 1))]
     );
     assert_eq!(
         config.limits,
@@ -101,7 +101,7 @@ fn api_example_file_is_valid() {
 #[test]
 fn codec_example_file_is_valid() {
     let scratch = Scratch::new();
-    let example = include_str!("../../codec/kura.example.toml")
+    let example = include_str!("../../../deploy/backend/codec/kura.example.toml")
         .replace("/run/secrets/codec_token", &scratch.token_path());
     let config = scratch.codec(&example).expect("the example must load");
     assert_eq!(config.concurrency, 4);

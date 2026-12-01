@@ -24,7 +24,7 @@ Every phase keeps the end-to-end tests of the earlier ones green: a phase is don
 - Thumbnails, previews and ThumbHash
 - Virtualized timeline (justified rows, days grouped inline, see [frontend-grid](frontend-grid.md)), viewer, asset events over SSE ([events](events.md))
 - i18n (`es`, `en`) from the first string; responsive UI (usable on phones), dark/light mode
-- Deployment profile A
+- Deployment profile A, with each release's images published for amd64 ([deployment](deployment.md))
 - `cargo-deny` in the build: dependency licenses ([licensing](licensing.md)) and RustSec advisories ([security](security.md)). License compliance also covers the pnpm license check, generated `THIRD-PARTY-LICENSES` in every artifact, "Source code" link in the web ([licensing](licensing.md))
 - End-to-end tests with Playwright, and CI running every test on each change
 - Exit tests: setup → sign in → upload a JPEG → its placeholder, then its thumbnail → open the viewer → sign out; a photo without EXIF takes its date from its `mtime`
@@ -63,7 +63,7 @@ Every phase keeps the end-to-end tests of the earlier ones green: a phase is don
 - CLI ingest: `kura-cli` login, logout, upload (`--watch`, `--album`) and status ([CLI](cli.md))
 - Deployment profile C: one machine over plain HTTP, on a LAN and over Tailscale, with its limits ([deployment](deployment.md))
 - The OpenAPI spec served at `/api/v1/openapi.json`, behind login, for scripts; no docs viewer is bundled ([API](api.md#conventions))
-- Images for amd64 and arm64, built on native arm64 runners in CI ([deployment](deployment.md))
+- Images for arm64 too, built on native arm64 runners in CI ([deployment](deployment.md))
 - Exit tests: `kura-cli upload` of a folder → the web shows it; running it again uploads nothing; `--watch` picks up a new file; a Profile C instance works over plain HTTP on the LAN; the end-to-end tests pass on the arm64 images too
 
 ## Beta: up to 1.0

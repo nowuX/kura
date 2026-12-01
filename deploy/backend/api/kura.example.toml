@@ -1,5 +1,5 @@
-# kura.toml for `api`. Copy it to /etc/kura/kura.toml (or pass --config <path>);
-# a change takes a restart.
+# kura.toml for `api`. Copy it to kura.toml in this folder, which Compose mounts at
+# /etc/kura/kura.toml; a change takes a restart.
 # An unknown key or an invalid value stops `api` at start, naming the key.
 # Keys left out take the default shown in their comment.
 
@@ -11,8 +11,8 @@ listen = "0.0.0.0:8080"
 
 # Every proxy on the path to `api` (IP addresses). A wrong value makes every
 # client look like the proxy, so one person's failed sign-ins lock everyone.
-# Default: none.
-trusted_proxies = ["172.18.0.2"]
+# 172.16.57.1 is a proxy on this machine, outside Docker (README.md). Default: none.
+trusted_proxies = ["172.16.57.1"]
 
 # Root of the data layout (library/, derived/, db/…). Default "/data".
 data_dir = "/data"
