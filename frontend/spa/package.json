@@ -11,7 +11,8 @@
     "lint": "biome check .",
     "format": "biome check --write .",
     "test": "node scripts/licenses.ts && pnpm generate && vitest run",
-    "e2e": "cargo build --locked -p api -p codec && pnpm build && playwright test"
+    "e2e": "cargo build --locked -p api -p codec && pnpm build && playwright test --project chromium",
+    "e2e:compose": "KURA_VERSION=test docker compose --file ../../deploy/backend/compose.yaml --file ../../deploy/backend/compose.build.yaml build && playwright test --project compose"
   },
   "dependencies": {
     "@tanstack/react-query": "5.108.4",

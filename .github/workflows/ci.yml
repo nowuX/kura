@@ -2,7 +2,10 @@ name: CI
 
 on:
   push:
+    # Tags run it from release.yml.
+    branches: ["**"]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -177,3 +180,82 @@ jobs:
         run: pnpm test
       - name: Build
         run: pnpm build
+
+  e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - name: Install libvips with AVIF (what codec links)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libvips-dev libheif-plugin-aomenc libheif-plugin-aomdec
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: frontend/spa/package.json
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: frontend/spa/.node-version
+      - name: Install
+        run: pnpm -C frontend/spa install --frozen-lockfile
+      - name: Install the browser
+        run: pnpm -C frontend/spa exec playwright install --with-deps --only-shell chromium
+      - name: End-to-end tests
+        run: pnpm -C frontend/spa e2e
+      - name: Keep the report
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-report
+          path: frontend/spa/playwright-report
+          overwrite: true
+          retention-days: 7
+          if-no-files-found: ignore
+
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: frontend/spa/package.json
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: frontend/spa/.node-version
+      - name: Install
+        run: pnpm -C frontend/spa install --frozen-lockfile
+      - name: Install the browser
+        run: pnpm -C frontend/spa exec playwright install --with-deps --only-shell chromium
+      - name: Build the images and run the exit tests on them
+        run: pnpm -C frontend/spa e2e:compose
+      - name: Keep the report
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: images-report
+          path: frontend/spa/playwright-report
+          overwrite: true
+          retention-days: 7
+          if-no-files-found: ignore
+      # What release.yml publishes is what was tested here.
+      - name: Save the images
+        if: github.ref_type == 'tag'
+        run: docker save kura-api kura-codec | gzip > "${RUNNER_TEMP}/images.tar.gz"
+        shell: bash
+      - name: Keep the images
+        if: github.ref_type == 'tag'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: images
+          path: ${{ runner.temp }}/images.tar.gz
+          overwrite: true
+          retention-days: 1
+          compression-level: 0

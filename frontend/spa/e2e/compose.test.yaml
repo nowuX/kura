@@ -1,0 +1,5 @@
+# On top of deploy/backend/compose.yaml, for the tests: the fixed subnet belongs to the
+# Kura that may run on this machine.
+networks:
+  default:
+    ipam: !reset null

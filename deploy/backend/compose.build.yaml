@@ -17,3 +17,5 @@ services:
       context: ../..
       dockerfile: deploy/backend/Dockerfile
       target: codec
+      args:
+        KURA_SOURCE_URL: ${KURA_SOURCE_URL:-}

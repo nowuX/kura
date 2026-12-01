@@ -20,7 +20,8 @@ product: the code implements it, phase by phase (see `design/roadmap.md`).
   and `packageManager` in `frontend/spa/package.json`.
 
 ## Commands
-Run from the repo root; CI (`.github/workflows/ci.yml`) runs the same ones.
+Run from the repo root; CI (`.github/workflows/ci.yml`) runs the same ones. A `v*` tag runs them
+too and publishes the images (`.github/workflows/release.yml`).
 - Rust format: `cargo fmt --all` (CI: `cargo fmt --all --check`)
 - Rust lint: `cargo clippy --workspace --all-targets --locked -- -D warnings`
 - Rust test: `cargo deny check licenses advisories && backend/licenses/notices.sh && cargo test --workspace --locked`
@@ -52,6 +53,8 @@ Run from the repo root; CI (`.github/workflows/ci.yml`) runs the same ones.
   `src/paraglide`, which the type check needs)
 - End-to-end tests (Playwright, against `api` and `codec` built here, each test with its own
   instance): `pnpm -C frontend/spa e2e` (once: `pnpm -C frontend/spa exec playwright install --only-shell chromium`)
+- Exit tests of each phase (`e2e/*.exit.ts`), against the images in the Compose stack, which it builds
+  first: `pnpm -C frontend/spa e2e:compose`
 - Images: `KURA_VERSION=dev docker compose -f deploy/backend/compose.yaml -f deploy/backend/compose.build.yaml build`
 
 ## Dependencies

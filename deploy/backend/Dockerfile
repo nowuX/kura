@@ -46,6 +46,8 @@ COPY LICENSE /usr/share/doc/kura/
 COPY --from=build /out/COPYRIGHT-library.html /kura/backend/api/THIRD-PARTY-LICENSES /usr/share/doc/kura/
 COPY --from=spa /kura/frontend/spa/dist /usr/share/kura/web
 COPY --from=build /out/api /usr/local/bin/
+ARG KURA_SOURCE_URL
+LABEL org.opencontainers.image.source=${KURA_SOURCE_URL:-https://github.com/nowuX/kura}
 USER 65532:65532
 ENTRYPOINT ["api"]
 
@@ -57,5 +59,7 @@ RUN apt-get update \
 COPY LICENSE /usr/share/doc/kura/
 COPY --from=build /out/COPYRIGHT-library.html /kura/backend/codec/THIRD-PARTY-LICENSES /usr/share/doc/kura/
 COPY --from=build /out/codec /usr/local/bin/
+ARG KURA_SOURCE_URL
+LABEL org.opencontainers.image.source=${KURA_SOURCE_URL:-https://github.com/nowuX/kura}
 USER 65532:65532
 ENTRYPOINT ["codec"]
