@@ -10,6 +10,9 @@ import { m } from "@/paraglide/messages";
 /** The long side of a preview (design/derived-images.md). */
 const PREVIEW_SIZE = 2048;
 
+/** How much every photo can be enlarged, at least. */
+const MIN_ZOOM = 2;
+
 const HIDE_MS = 200;
 
 type Content = NonNullable<ItemHolder["slide"]>["content"];
@@ -61,7 +64,9 @@ export function openLightbox({
     showAnimationDuration: 0,
     hideAnimationDuration: HIDE_MS,
     // At 1, a pixel of the preview takes one of the page.
-    maxZoomLevel: 1,
+    secondaryZoomLevel: ({ fit }) =>
+      Math.max(Math.min(1, fit * 3), fit * MIN_ZOOM),
+    maxZoomLevel: ({ fit }) => Math.max(1, fit * MIN_ZOOM),
     counter: false,
     // It would scroll the page to what it focuses.
     returnFocus: false,

@@ -227,7 +227,7 @@ test("a link that cannot load says why, and can be retried or closed", async ({
   await expect(page).toHaveURL(`${kura}/`);
 });
 
-test("zoom stops at the size of the preview", async ({ page, kura }) => {
+test("zoom stops at the size of a large preview", async ({ page, kura }) => {
   const months = [{ month: "2025-12", count: 4 }];
   await mockLibrary(page, { months });
   await openTimeline(page, kura);
@@ -253,6 +253,30 @@ test("zoom stops at the size of the preview", async ({ page, kura }) => {
       'performance.getEntriesByType("resource").filter(({ name }) => name.includes("/original")).length',
     ),
   ).toBe(0);
+});
+
+test("a preview that fits in the window can be zoomed too", async ({
+  page,
+  kura,
+}) => {
+  await page.setViewportSize({ width: 2560, height: 1440 });
+  await mockLibrary(page, { months: [{ month: "2025-12", count: 4 }] });
+  await openTimeline(page, kura);
+  for (const [id, size] of [
+    ["2025-12-2", 1920],
+    ["2025-12-3", 1000],
+  ] as const) {
+    await cell(page, id).click();
+    const image = preview(page, id);
+    await expect(image).toBeVisible();
+    const width = async () =>
+      Math.round((await image.boundingBox())?.width ?? 0);
+    expect(await width()).toBe(size);
+    await viewer(page).getByRole("button", { name: "Zoom" }).click();
+    await expect.poll(width).toBe(size * 2);
+    await page.goBack();
+    await expect(viewer(page)).toHaveCount(0);
+  }
 });
 
 test.describe("by touch", () => {

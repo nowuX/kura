@@ -48,7 +48,7 @@ The photo grid every grid screen uses (timeline, favorites, recent, archive, tra
 
 **Viewer** (PhotoSwipe):
 - Each thumbnail of the grid is a link to its viewer, which covers the whole window in black whatever the theme, under the notices.
-- Shows the preview only, over the thumbnail while it loads. Zoom goes up to the preview's resolution (one pixel of it per CSS pixel) and never loads the original: the original is downloaded only with the explicit download button.
+- Shows the preview only, over the thumbnail while it loads. Zoom goes up to the preview's resolution (one pixel of it per CSS pixel), or to twice the size the photo opens at when that is more, so every photo can be zoomed, and never loads the original: the original is downloaded only with the explicit download button.
 - Each asset has its own route, so "back" closes the viewer and a link opens it directly. Opened from a link, the web learns from the asset detail which month of that view to load, and loads its pages up to the asset, so the arrows work ([API](api.md#assets)). Until the asset is found the wait or the error takes its place, with a close button; an address that leads to nothing says "Not found" there.
 - The arrows go through the grid's order with no loop, across months: at least 50 assets on each side are loaded ahead, and an arrow that leads to nothing loaded is hidden. Going to another asset replaces the address, so one "back" always returns to the grid, at the place where it was left; closing a viewer opened from a link leads to the grid. Assets that come in or change around the open one ([events](events.md)) leave it on screen as it is.
 - A preview that cannot be loaded says so, and is tried again when the connection returns.
