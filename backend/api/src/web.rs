@@ -18,6 +18,10 @@ use crate::{
 
 /// Vite names these files by the hash of their content.
 const HASHED_ASSETS: &str = "assets/";
+/// The licenses of what the web includes (design/licensing.md). Its name has no
+/// extension to tell its type by.
+const NOTICES: &str = "THIRD-PARTY-LICENSES";
+const PLAIN_TEXT: HeaderValue = HeaderValue::from_static("text/plain; charset=utf-8");
 const IMMUTABLE: HeaderValue = HeaderValue::from_static("public, max-age=31536000, immutable");
 /// Kept, but checked with `api` before each use.
 const NO_CACHE: HeaderValue = HeaderValue::from_static("no-cache");
@@ -34,8 +38,18 @@ pub async fn file(State(state): State<AppState>, request: Request) -> Response {
         return not_found();
     }
     let is_hashed = path.starts_with(HASHED_ASSETS);
+    let is_notices = path == NOTICES;
     let (mut parts, _) = request.into_parts();
-    let found = match find(&state, Request::from_parts(parts.clone(), Body::empty())).await {
+    let mut found = find(&state, Request::from_parts(parts.clone(), Body::empty())).await;
+    if is_notices
+        && let Ok(Some(response)) = &mut found
+        && response.headers().contains_key(header::CONTENT_TYPE)
+    {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_TYPE, PLAIN_TEXT);
+    }
+    let found = match found {
         Ok(None) if !is_hashed => {
             parts.uri = Uri::from_static("/");
             find(&state, Request::from_parts(parts, Body::empty())).await

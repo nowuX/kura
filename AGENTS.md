@@ -21,8 +21,11 @@ product: the code implements it, phase by phase (see `design/roadmap.md`).
 Run from the repo root; CI (`.github/workflows/ci.yml`) runs the same ones.
 - Rust format: `cargo fmt --all` (CI: `cargo fmt --all --check`)
 - Rust lint: `cargo clippy --workspace --all-targets --locked -- -D warnings`
-- Rust test: `cargo deny check licenses advisories && cargo test --workspace --locked`
-  (cargo-deny 0.22.2: `cargo install --locked cargo-deny@0.22.2`; config in `deny.toml`)
+- Rust test: `cargo deny check licenses advisories && backend/licenses/notices.sh && cargo test --workspace --locked`
+  (cargo-deny 0.22.2: `cargo install --locked cargo-deny@0.22.2`; config in `.cargo/deny.toml`)
+- `backend/licenses/notices.sh` writes the gitignored `THIRD-PARTY-LICENSES` of `api` and `codec`, and needs network
+  (cargo-about 0.9.3: `cargo install --locked cargo-about@0.9.3 --features cli`; config in `backend/licenses/about.toml`).
+  The SPA's comes from its build (`frontend/spa/scripts/notices.ts`)
 - `codec` links libvips 8.15 or newer, built with lcms2 and with AVIF through aom, so its
   build and tests need the development files (Debian and Ubuntu: `libvips-dev
   libheif-plugin-aomenc libheif-plugin-aomdec`; Arch: `libvips libheif aom`)
@@ -58,9 +61,11 @@ Run from the repo root; CI (`.github/workflows/ci.yml`) runs the same ones.
 - `typescript` is TypeScript 6 under its side-by-side name, since the API client generator needs the
   compiler API that 7 dropped; `tsc` is TypeScript 7, from `@typescript/native`.
 - GitHub Actions are pinned by commit SHA, with the tag in a comment.
-- Licenses: only those of `design/licensing.md`, enforced by `deny.toml` (Rust) and
-  `frontend/spa/scripts/licenses.ts` (pnpm, production dependencies). The two lists are
-  the same; change both, and only on purpose.
+- Licenses: only those of `design/licensing.md`, enforced by `.cargo/deny.toml` (Rust) and
+  `frontend/spa/scripts/licenses.ts` (pnpm, production dependencies). Those two lists and
+  the one in `backend/licenses/about.toml` are the same; change all three, and only on purpose.
+- A dependency published without its license file needs the one from its repository, or the
+  notices fail: a `clarify` in `backend/licenses/about.toml`, or `frontend/spa/licenses/<package>.txt`.
 
 ## Working on a phase
 - Each phase is split into sub-steps in `./tmp/phase-<version>-steps.md`, with the rules

@@ -53,6 +53,7 @@ impl Web {
         for (file, content) in [
             ("index.html", INDEX),
             ("favicon.svg", "<svg/>"),
+            ("THIRD-PARTY-LICENSES", "MIT ©"),
             (&SCRIPT[1..], "plain"),
             ("assets/index-a1b2c3d4.js.br", "brotli"),
             ("assets/index-a1b2c3d4.js.gz", "gzip"),
@@ -159,6 +160,24 @@ async fn hashed_assets_are_immutable_and_other_files_are_not() {
     assert_eq!(icon.body, "<svg/>");
     assert_eq!(icon.header(header::CONTENT_TYPE), "image/svg+xml");
     assert_eq!(icon.header(header::CACHE_CONTROL), "no-cache");
+}
+
+#[tokio::test]
+async fn the_notices_are_text() {
+    let web = Web::new().await;
+    let notices = web.get("/THIRD-PARTY-LICENSES").await;
+    assert_eq!(notices.body, "MIT ©");
+    assert_eq!(
+        notices.header(header::CONTENT_TYPE),
+        "text/plain; charset=utf-8"
+    );
+
+    let missing = web.get("/THIRD-PARTY-LICENSES.md").await;
+    assert_eq!(missing.header(header::CONTENT_TYPE), "text/html");
+    fs::remove_file(web.dir.join("THIRD-PARTY-LICENSES")).expect("remove the file");
+    let absent = web.get("/THIRD-PARTY-LICENSES").await;
+    assert_eq!(absent.body, INDEX);
+    assert_eq!(absent.header(header::CONTENT_TYPE), "text/html");
 }
 
 #[tokio::test]

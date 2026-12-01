@@ -1,5 +1,22 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { isAllowed } from "./licenses.ts";
+import { ALLOWED_LICENSES, isAllowed } from "./licenses.ts";
+
+// cargo-deny's, and cargo-about's for the notices of the Rust binaries.
+it.each([
+  [".cargo/deny.toml", "allow"],
+  ["backend/licenses/about.toml", "accepted"],
+])("the allowlist of %s is the same", (file, key) => {
+  const config = readFileSync(
+    new URL(`../../../${file}`, import.meta.url),
+    "utf8",
+  );
+  const list = config.match(new RegExp(`^${key} = \\[([^\\]]*)\\]`, "m"))?.[1];
+  const licenses = [...(list ?? "").matchAll(/^ *"([^"]+)"/gm)].map(
+    ([, id]) => id,
+  );
+  expect(licenses).toEqual([...ALLOWED_LICENSES]);
+});
 
 describe("isAllowed", () => {
   it.each([

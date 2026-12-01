@@ -9,7 +9,8 @@ exclude-dev = true
 # Defaults: a vulnerability, an unsound or an unmaintained crate fails the check.
 
 [licenses]
-# The allowlist of design/licensing.md, mirrored in frontend/spa/scripts/licenses.ts.
+# The allowlist of design/licensing.md, mirrored in backend/licenses/about.toml and
+# frontend/spa/scripts/licenses.ts.
 # Adding a license here is a deliberate change.
 allow = [
     # Permissive

@@ -3,6 +3,7 @@ import { paraglideVitePlugin } from "@inlang/paraglide-js";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
+import { thirdPartyNotices } from "./scripts/notices.ts";
 
 // Whoever runs a modified Kura for others points it to their source (AGPL 13).
 const sourceUrl = new URL(
@@ -24,6 +25,7 @@ export default defineConfig({
       // localStorage strategy stores the automatic language as if it were chosen.
       strategy: ["baseLocale"],
     }),
+    thirdPartyNotices(),
   ],
   // The logo is outside this folder.
   server: { fs: { allow: [".", "../../assets"] } },

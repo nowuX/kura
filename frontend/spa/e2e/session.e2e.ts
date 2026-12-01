@@ -150,3 +150,25 @@ test("the language is chosen before signing in and stays", async ({
   await page.getByLabel("Idioma").selectOption("Automático");
   await expect(page.getByLabel("User name")).toBeVisible();
 });
+
+test("the licenses of what the web includes are served with it", async ({
+  page,
+  kura,
+}) => {
+  const notices = await page.request.get(`${kura}/THIRD-PARTY-LICENSES`);
+  expect(notices.headers()["content-type"]).toBe("text/plain; charset=utf-8");
+  const text = await notices.text();
+  for (const name of [
+    // Bundled, from a package with a license file and from one without.
+    "react",
+    "photoswipe",
+    "thumbhash",
+    // Copied into the bundle.
+    "@hey-api/openapi-ts",
+    "@inlang/paraglide-js",
+    "shadcn-ui",
+    "tailwindcss",
+  ]) {
+    expect(text).toMatch(new RegExp(`^${name}( [0-9.]+)? \\(MIT\\)$`, "m"));
+  }
+});

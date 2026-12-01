@@ -1,6 +1,7 @@
 // The SPA's dependency license check (design/licensing.md): every production
-// dependency must carry a license from the allowlist, which mirrors the one in
-// the repository's deny.toml. Adding a license here is a deliberate change.
+// dependency must carry a license from the allowlist, which mirrors the ones in
+// the repository's .cargo/deny.toml and backend/licenses/about.toml. Adding a
+// license here is a deliberate change.
 //
 // Run with `node scripts/licenses.ts`; it exits non-zero on any other license.
 
