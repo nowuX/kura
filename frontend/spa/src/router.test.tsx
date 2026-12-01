@@ -13,6 +13,7 @@ vi.mock("@/components/language-selector", () => ({
   LanguageSelector: () => null,
 }));
 vi.mock("@/grid/timeline", () => ({ Timeline: () => null }));
+vi.mock("@/viewer/viewer", () => ({ Viewer: () => null }));
 
 vi.stubGlobal("window", new EventTarget());
 const uploads = createUploads(() => {});

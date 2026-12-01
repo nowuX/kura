@@ -3,7 +3,10 @@ import {
   type QueryClient,
   type QueryKey,
 } from "@tanstack/react-query";
-import { bucketsQueryKey } from "@/api/@tanstack/react-query.gen";
+import {
+  bucketsQueryKey,
+  detailQueryKey,
+} from "@/api/@tanstack/react-query.gen";
 import { monthOptions } from "@/grid/month-query";
 
 /** Asks again for what events say has changed. */
@@ -34,19 +37,21 @@ export function createRefetch(queryClient: QueryClient) {
   return {
     /** Whatever may have been missed. */
     all: () => queryClient.invalidateQueries(),
-    /** The month list and the months of an `asset.*` event. */
+    /** The assets of an `asset.*` event, their months and the month list. */
     assets(data: string) {
+      const { assets } = JSON.parse(data) as AssetsChanged;
+      for (const { id } of assets) {
+        const queryKey = detailQueryKey({ path: { id } });
+        queryClient.invalidateQueries({ queryKey, exact: true });
+      }
       refetch(bucketsQueryKey());
-      for (const month of captureMonths(data)) {
+      for (const month of new Set(assets.map((asset) => asset.capture_month))) {
         refetch(monthOptions(month).queryKey);
       }
     },
   };
 }
 
-function captureMonths(data: string): Set<string> {
-  const { assets } = JSON.parse(data) as {
-    assets: { capture_month: string }[];
-  };
-  return new Set(assets.map(({ capture_month }) => capture_month));
+interface AssetsChanged {
+  assets: { id: string; capture_month: string }[];
 }

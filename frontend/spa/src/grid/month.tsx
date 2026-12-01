@@ -1,4 +1,5 @@
 import { type InfiniteData, useInfiniteQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import { useCallback, useEffect, useLayoutEffect } from "react";
 import type { Bucket, BucketPage } from "@/api/types.gen";
@@ -97,7 +98,8 @@ export function Month({
   const isRestNear = items.at(-1)?.index === lines.length;
   useEffect(() => {
     if (isRestNear && hasNextPage && !isFetching && !isError) {
-      fetchNextPage();
+      // The viewer may be asking for it too.
+      fetchNextPage({ cancelRefetch: false });
     }
   }, [isRestNear, hasNextPage, isFetching, isError, fetchNextPage]);
 
@@ -142,7 +144,16 @@ function MonthLine({ line }: { line: Line }) {
           className="absolute"
           style={{ top, left, width, height: line.rowHeight }}
         >
-          <Thumbnail asset={asset} />
+          <Link
+            to="/photos/$assetId"
+            params={{ assetId: asset.id }}
+            state={{ isOverGrid: true }}
+            resetScroll={false}
+            draggable={false}
+            className="block size-full outline-offset-1 focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            <Thumbnail asset={asset} />
+          </Link>
         </div>
       ))}
     </>

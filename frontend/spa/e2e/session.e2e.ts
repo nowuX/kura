@@ -126,7 +126,7 @@ test("the other tabs follow signing out and in", async ({
 test("going back after signing out shows nothing", async ({ page, kura }) => {
   await page.goto(`${kura}/photos/0193`);
   await signIn(page);
-  await page.getByRole("link", { name: "Photos" }).click();
+  await page.getByRole("link", { name: "Go to Photos" }).click();
   await expect(page).toHaveURL(`${kura}/`);
   await logOut(page);
   await expect(page).toHaveURL(`${kura}/login`);

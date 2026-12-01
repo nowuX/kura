@@ -2,6 +2,7 @@ import { Hourglass, ImageOff } from "lucide-react";
 import { memo, useMemo, useState } from "react";
 import { thumbHashToDataURL } from "thumbhash";
 import type { Asset } from "@/api/types.gen";
+import { mediaUrl } from "@/lib/media";
 import { useStore } from "@/lib/store";
 import { connection } from "@/live/connection";
 import { m } from "@/paraglide/messages";
@@ -36,7 +37,7 @@ function ThumbnailImage({ asset }: { asset: Asset }) {
   }
   return (
     <img
-      src={`/api/v1/assets/${asset.id}/thumb?v=${asset.v}`}
+      src={mediaUrl(asset.id, "thumb", asset.v)}
       alt={label}
       decoding="async"
       draggable={false}
@@ -47,7 +48,8 @@ function ThumbnailImage({ asset }: { asset: Asset }) {
   );
 }
 
-function Placeholder({ state }: { state: "processing" | "failed" }) {
+/** In place of an asset with no thumbnail. */
+export function Placeholder({ state }: { state: "processing" | "failed" }) {
   const [Icon, label] =
     state === "processing"
       ? [Hourglass, m.processing()]

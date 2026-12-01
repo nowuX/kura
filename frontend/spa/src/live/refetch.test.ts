@@ -1,5 +1,6 @@
 import { InfiniteQueryObserver, QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { detailQueryKey } from "@/api/@tanstack/react-query.gen";
 import { client } from "@/api/client.gen";
 import { monthOptions } from "@/grid/month-query";
 import { createRefetch } from "./refetch";
@@ -45,6 +46,20 @@ function observe(month: string) {
 async function settle() {
   await vi.waitFor(() => expect(queryClient.isFetching()).toBe(0));
 }
+
+test("an event makes the details it names old", async () => {
+  const details = ["0193", "0194"].map((id) =>
+    detailQueryKey({ path: { id } }),
+  );
+  for (const key of details) {
+    queryClient.setQueryData(key, { file_name: "a.jpg" });
+  }
+  createRefetch(queryClient).assets(event("2025-12"));
+  const areOld = details.map(
+    (key) => queryClient.getQueryState(key)?.isInvalidated,
+  );
+  expect(areOld).toEqual([true, false]);
+});
 
 test("an event refetches the months it names, once each", async () => {
   for (const month of ["2025-12", "2025-11"]) {

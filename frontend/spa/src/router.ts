@@ -17,6 +17,7 @@ import { Setup, SetupFailure, SetupLoading } from "./screens/setup";
 import type { Session } from "./session";
 import { Shell, ShellFailure, ShellLoading } from "./shell/shell";
 import type { Uploads } from "./uploads/uploads";
+import { Viewer } from "./viewer/viewer";
 
 const root = createRootRouteWithContext<{
   queryClient: QueryClient;
@@ -90,6 +91,7 @@ const timeline = createRoute({ getParentRoute: () => photos, path: "/" });
 const viewer = createRoute({
   getParentRoute: () => photos,
   path: "/photos/$assetId",
+  component: Viewer,
 });
 
 const routeTree = root.addChildren([
