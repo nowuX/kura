@@ -75,6 +75,24 @@ export const test = base.extend<Fixtures>({
     },
     { timeout: START_TIMEOUT_MS },
   ],
+  // Chromium fails the requests in flight when the host's addresses change
+  // (net::ERR_NETWORK_CHANGED), as they do when a stack's network comes or
+  // goes: each test has a browser of its own, open only while its stack is up.
+  context: async ({ stack: _, playwright, browserName }, use) => {
+    const browser = await playwright[browserName].launch();
+    try {
+      // With the options of the configuration, which Playwright adds.
+      const context = await browser.newContext();
+      try {
+        await use(context);
+      } finally {
+        // Before the browser, or the trace is lost.
+        await context.close();
+      }
+    } finally {
+      await browser.close();
+    }
+  },
 });
 
 function composeIn(folder: string, port: number): Stack["compose"] {
