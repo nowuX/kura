@@ -60,7 +60,7 @@ Every phase keeps the end-to-end tests of the earlier ones green: a phase is don
 - Exit tests: the owner creates B, B signs in and sees only their library; three wrong passwords → locked → the owner unlocks; deleting B with a backup shows its path; each re-authenticated action asks for the password; disabling a user does not
 
 **0.6 CLI and deployment: the MVP**
-- CLI ingest: `kura-cli` login, logout, upload (`--watch`, `--album`) and status ([CLI](cli.md))
+- CLI ingest: `kura-cli` login, logout, upload (`--watch`, `--album`) and status ([CLI](cli.md)); uploads accept the client's optional BLAKE3 as `hash` (the CLI sends it), refused with `400 asset.hash_mismatch` when it differs ([ingest](ingest.md#upload-request))
 - Deployment profile C: one machine over plain HTTP, on a LAN and over Tailscale, with its limits ([deployment](deployment.md))
 - The OpenAPI spec served at `/api/v1/openapi.json`, behind login, for scripts; no docs viewer is bundled ([API](api.md#conventions))
 - Images for arm64 too, built on native arm64 runners in CI ([deployment](deployment.md))
