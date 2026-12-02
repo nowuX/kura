@@ -19,6 +19,7 @@ use bytes::Bytes;
 use common::{
     config::{Limits, PublicUrl},
     id::Id,
+    metadata::read_image,
     storage::Store,
 };
 use futures_util::{StreamExt, stream};
@@ -302,6 +303,32 @@ async fn the_size_is_the_displayed_one() {
     let (_, rotated) = instance.upload(QUERY, fixture("rotated-plain.jpg")).await;
     assert_eq!(plain["width"], rotated["height"], "{plain} {rotated}");
     assert_eq!(plain["height"], rotated["width"], "{plain} {rotated}");
+}
+
+#[tokio::test]
+async fn every_corpus_photo_is_stored_with_its_displayed_size() {
+    let instance = Instance::new().await;
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../common/tests");
+    let photos = std::fs::read_dir(corpus.join("fixtures"))
+        .expect("the fixtures")
+        .map(|entry| entry.expect("an entry").path())
+        .chain([corpus.join("corpus/large/xiaomi-poco-x8-pro.jpg")]);
+    for path in photos {
+        let name = path.file_name().expect("a name").to_string_lossy();
+        let bytes = std::fs::read(&path).expect("read the photo");
+        let display = read_image(io::Cursor::new(&bytes))
+            .expect("readable")
+            .display_dimensions();
+        let query = format!("filename={name}&mtime={MTIME}");
+        let (response, body) = instance.upload(&query, bytes).await;
+        assert_eq!(response.status(), StatusCode::CREATED, "{name}: {body}");
+        assert_eq!(body["type"], "photo", "{name}");
+        assert_eq!(body["width"], display.width, "{name}");
+        assert_eq!(body["height"], display.height, "{name}");
+        if name.starts_with("xiaomi") {
+            assert_eq!(body["captured_at"], "2024-06-15T14:30:05.069", "{name}");
+        }
+    }
 }
 
 #[tokio::test]

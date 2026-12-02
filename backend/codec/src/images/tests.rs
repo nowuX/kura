@@ -91,8 +91,13 @@ fn assert_near(pixel: &[u8], expected: &[u8], case: &str) {
 }
 
 fn fixture(name: &str) -> PathBuf {
+    corpus("../fixtures").join(name)
+}
+
+/// A file of the test corpus, outside the fuzz seeds.
+fn corpus(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../common/tests/fixtures")
+        .join("../common/tests/corpus")
         .join(name)
 }
 
@@ -278,23 +283,12 @@ fn images_are_turned_by_their_exif_orientation() {
 
 #[test]
 fn the_size_is_the_one_stored_at_ingest() {
-    for (name, format) in [
-        ("full-exif.jpg", Format::Jpeg),
-        ("plain.jpg", Format::Jpeg),
-        ("progressive.jpg", Format::Jpeg),
-        ("rotated-plain.jpg", Format::Jpeg),
-        ("plain.png", Format::Png),
-        ("rotated-plain.png", Format::Png),
-        ("full-exif.webp", Format::Webp),
-        ("lossy.webp", Format::Webp),
-        ("lossless.webp", Format::Webp),
-        ("rotated-lossy.webp", Format::Webp),
-        ("rotated-lossless.webp", Format::Webp),
-    ] {
-        let path = fixture(name);
+    let photos = fs::read_dir(fixture("")).expect("the fixtures");
+    for path in photos.map(|entry| entry.expect("an entry").path()) {
+        let name = path.display();
         let metadata = read_image(&mut File::open(&path).expect("open")).expect("read");
         let display = metadata.display_dimensions();
-        let processed = Processed::of(process(&path, format).expect("processed"));
+        let processed = Processed::of(process(&path, metadata.format).expect("processed"));
         assert_eq!(
             processed.sizes(),
             [(display.width, display.height); 2],
@@ -302,6 +296,18 @@ fn the_size_is_the_one_stored_at_ingest() {
         );
         assert_eq!(processed.derived.result.camera, metadata.camera, "{name}");
     }
+}
+
+#[test]
+fn a_phone_layout_is_processed_past_its_vendor_segments() {
+    let path = corpus("large/xiaomi-poco-x8-pro.jpg");
+    let processed = Processed::of(process(&path, Format::Jpeg).expect("processed"));
+    let [(width, height), _] = processed.sizes();
+    assert_eq!(width * 3, height * 4, "4:3 like the original");
+    assert_eq!(
+        processed.derived.result.camera.as_deref(),
+        Some("Xiaomi POCO X8 Pro")
+    );
 }
 
 #[test]

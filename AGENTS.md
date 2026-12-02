@@ -37,6 +37,10 @@ too and publishes the images (`.github/workflows/release.yml`).
   `mkdir -p fuzz/corpus/read_image && cargo +nightly-2026-11-26 fuzz run --target x86_64-unknown-linux-gnu read_image fuzz/corpus/read_image tests/fixtures -- -max_total_time=60 -timeout=5 -rss_limit_mb=1024 -malloc_limit_mb=64 -max_len=131072`
   (`rustup toolchain install nightly-2026-11-26 --profile minimal`; cargo-fuzz 0.13.2:
   `cargo install --locked cargo-fuzz@0.13.2`)
+- Test corpus: every test photo and video is generated, never real, and committed (the fuzz
+  seeds in `backend/common/tests/fixtures/`, each within `-max_len`; bigger photos in
+  `corpus/large/`; videos in `corpus/videos/`). After changing a case, regenerate with
+  `python3 backend/common/tests/corpus/generate.py` (needs `vips`, `exiftool` and `ffmpeg`)
 - OpenAPI document: `backend/api/openapi.json` is generated from the code and committed;
   a test fails when it is stale. Regenerate: `UPDATE_OPENAPI=1 cargo test -p api --test http`
 - SQL offline data: `.sqlx/` is committed and every build uses it (`SQLX_OFFLINE` in

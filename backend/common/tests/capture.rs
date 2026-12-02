@@ -44,6 +44,85 @@ fn real_files_carry_their_exif_date_and_camera() {
 }
 
 #[test]
+fn each_camera_writes_its_date_and_name_its_own_way() {
+    /// What the file is, its bytes, its date and its camera.
+    type Case = (
+        &'static str,
+        &'static [u8],
+        Option<CaptureDate>,
+        Option<&'static str>,
+    );
+    let at = |nanos| date(2024, 6, 15).at(14, 30, 5, nanos);
+    let dated = |nanos, offset| {
+        Some(CaptureDate {
+            local: at(nanos),
+            offset,
+        })
+    };
+    let cases: [Case; 9] = [
+        (
+            "big-endian, three sub-second digits",
+            include_bytes!("fixtures/apple-iphone-15-pro.jpg"),
+            dated(123_000_000, Some(hours(-4))),
+            Some("Apple iPhone 15 Pro"),
+        ),
+        (
+            "big-endian, no offset, a model that does not start with the make",
+            include_bytes!("fixtures/nikon-d850.jpg"),
+            dated(0, None),
+            Some("NIKON CORPORATION NIKON D850"),
+        ),
+        (
+            "little-endian",
+            include_bytes!("fixtures/sony-ilce-7m4.jpg"),
+            dated(0, Some(hours(9))),
+            Some("SONY ILCE-7M4"),
+        ),
+        (
+            "vendor segments before the image",
+            include_bytes!("fixtures/xiaomi-poco-x8-pro.jpg"),
+            dated(69_000_000, Some(hours(-5))),
+            Some("Xiaomi POCO X8 Pro"),
+        ),
+        (
+            "no date",
+            include_bytes!("fixtures/no-date.jpg"),
+            None,
+            Some("Google Pixel 8"),
+        ),
+        (
+            "neither offset is one",
+            include_bytes!("fixtures/bad-offsets.jpg"),
+            dated(0, None),
+            None,
+        ),
+        (
+            "a 0/0 GPS rational",
+            include_bytes!("fixtures/gps-zero-denominator.jpg"),
+            dated(0, None),
+            Some("Canon EOS R5"),
+        ),
+        (
+            "over the entry cap",
+            include_bytes!("fixtures/huge-ifd.jpg"),
+            None,
+            None,
+        ),
+        (
+            "a looping IFD",
+            include_bytes!("fixtures/looping-ifd.jpg"),
+            dated(0, None),
+            Some("Canon EOS R5"),
+        ),
+    ];
+    for (case, bytes, date, camera) in cases {
+        let metadata = read(bytes);
+        assert_eq!(metadata.exif_capture_date, date, "{case}");
+        assert_eq!(metadata.camera.as_deref(), camera, "{case}");
+    }
+}
+
+#[test]
 fn offset_time_is_used_when_offset_time_original_is_missing_or_malformed() {
     for bytes in [
         &include_bytes!("fixtures/offset-fallback.jpg")[..],

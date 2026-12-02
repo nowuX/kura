@@ -3,6 +3,7 @@
 use std::{
     ffi::{CStr, c_char, c_int, c_void},
     path::Path,
+    ptr::NonNull,
 };
 
 use super::{END, Error, Image, c_path, c_size, ffi::VipsImage, start};
@@ -73,7 +74,7 @@ impl Image {
             .flat_map(|(x, y)| pixel(x, y))
             .collect();
         // SAFETY: the buffer holds the size given, and is copied.
-        let image = unsafe {
+        Self::created(|| unsafe {
             vips_image_new_from_memory_copy(
                 pixels.as_ptr().cast(),
                 pixels.len(),
@@ -82,8 +83,7 @@ impl Image {
                 c_int::try_from(BANDS).expect("a few"),
                 FORMAT_UCHAR,
             )
-        };
-        Self::created(image)
+        })
     }
 
     /// A 16-bit image of one color, grey or RGB.
@@ -94,7 +94,7 @@ impl Image {
             .flat_map(u16::to_ne_bytes)
             .collect();
         // SAFETY: the buffer holds the size given, and is copied.
-        let image = unsafe {
+        let image = Self::created(|| unsafe {
             vips_image_new_from_memory_copy(
                 pixels.as_ptr().cast(),
                 pixels.len(),
@@ -103,8 +103,7 @@ impl Image {
                 c_int::try_from(BANDS).expect("a few"),
                 FORMAT_USHORT,
             )
-        };
-        let image = Self::created(image);
+        });
         let interpretation = if BANDS == 1 {
             INTERPRETATION_GREY16
         } else {
@@ -123,14 +122,9 @@ impl Image {
         .expect("a copy")
     }
 
-    fn created(image: *mut VipsImage) -> Self {
-        let mut image = Some(image);
-        Self::from(|out| {
-            // SAFETY: `out` is valid for one write.
-            unsafe { out.write(image.take().expect("called once")) };
-            0
-        })
-        .expect("an image")
+    /// The image a constructor makes, its failure read under the error buffer.
+    fn created(make: impl FnOnce() -> *mut VipsImage) -> Self {
+        Error::checked(|| NonNull::new(make()).map(Self)).expect("an image")
     }
 
     /// The image converted to one of libvips' built-in profiles, and carrying it.
@@ -169,26 +163,28 @@ impl Image {
     pub(crate) fn save_jpeg(&self, path: &Path) {
         let path = c_path(path).expect("path");
         // SAFETY: a live image, a nul-terminated path, and libvips' option types.
-        let status =
-            unsafe { vips_jpegsave(self.ptr(), path.as_ptr(), c"Q".as_ptr(), JPEG_QUALITY, END) };
-        assert_eq!(status, 0, "{}", Error::last());
+        Error::status(|| unsafe {
+            vips_jpegsave(self.ptr(), path.as_ptr(), c"Q".as_ptr(), JPEG_QUALITY, END)
+        })
+        .expect("saved as JPEG");
     }
 
     pub(crate) fn save_png(&self, path: &Path) {
         let path = c_path(path).expect("path");
         // SAFETY: a live image, a nul-terminated path and no options.
-        let status = unsafe { vips_pngsave(self.ptr(), path.as_ptr(), END) };
-        assert_eq!(status, 0, "{}", Error::last());
+        Error::status(|| unsafe { vips_pngsave(self.ptr(), path.as_ptr(), END) })
+            .expect("saved as PNG");
     }
 
     pub(crate) fn save_webp(&self, path: &Path) {
         let path = c_path(path).expect("path");
         // SAFETY: a live image, a nul-terminated path and no options.
-        let status = unsafe { vips_webpsave(self.ptr(), path.as_ptr(), END) };
-        assert_eq!(status, 0, "{}", Error::last());
+        Error::status(|| unsafe { vips_webpsave(self.ptr(), path.as_ptr(), END) })
+            .expect("saved as WebP");
     }
 
     pub(crate) fn from_avif(bytes: &[u8]) -> Self {
+        start().expect("libvips");
         // SAFETY: the buffer outlives the image: its pixels are computed here.
         Self::from(|out| unsafe {
             vips_heifload_buffer(bytes.as_ptr().cast(), bytes.len(), out, END)
@@ -198,6 +194,7 @@ impl Image {
     }
 
     pub(crate) fn from_webp(bytes: &[u8]) -> Self {
+        start().expect("libvips");
         // SAFETY: the buffer outlives the image: its pixels are computed here.
         Self::from(|out| unsafe {
             vips_webpload_buffer(bytes.as_ptr().cast(), bytes.len(), out, END)
@@ -231,10 +228,10 @@ impl Image {
         let mut data = std::ptr::null();
         let mut length = 0;
         // SAFETY: a live image and a nul-terminated name.
-        let status = unsafe {
+        Error::status(|| unsafe {
             vips_image_get_blob(self.ptr(), name.as_ptr(), &raw mut data, &raw mut length)
-        };
-        assert_eq!(status, 0, "{}", Error::last());
+        })
+        .expect("the field");
         // SAFETY: the field has `length` bytes and lives as long as the image.
         unsafe { std::slice::from_raw_parts(data.cast::<u8>(), length) }.to_vec()
     }

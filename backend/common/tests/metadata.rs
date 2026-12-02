@@ -78,6 +78,112 @@ fn real_files_give_format_dimensions_and_orientation() {
 }
 
 #[test]
+fn every_exif_orientation_is_read() {
+    let cases: [(&[u8], Orientation); 8] = [
+        (
+            include_bytes!("fixtures/orientation-1.jpg"),
+            Orientation::Normal,
+        ),
+        (
+            include_bytes!("fixtures/orientation-2.jpg"),
+            Orientation::MirrorHorizontal,
+        ),
+        (
+            include_bytes!("fixtures/orientation-3.jpg"),
+            Orientation::Rotate180,
+        ),
+        (
+            include_bytes!("fixtures/orientation-4.jpg"),
+            Orientation::MirrorVertical,
+        ),
+        (
+            include_bytes!("fixtures/orientation-5.jpg"),
+            Orientation::Transpose,
+        ),
+        (
+            include_bytes!("fixtures/orientation-6.jpg"),
+            Orientation::Rotate90,
+        ),
+        (
+            include_bytes!("fixtures/orientation-7.jpg"),
+            Orientation::Transverse,
+        ),
+        (
+            include_bytes!("fixtures/orientation-8.jpg"),
+            Orientation::Rotate270,
+        ),
+    ];
+    for (bytes, orientation) in cases {
+        let metadata = read_ok(bytes);
+        assert_eq!(metadata.dimensions, SEVEN_BY_FIVE, "{orientation:?}");
+        assert_eq!(metadata.orientation, orientation);
+    }
+}
+
+#[test]
+fn odd_exif_never_hides_the_dimensions() {
+    let cases: [(&str, &[u8], Orientation); 4] = [
+        (
+            "bad offsets",
+            include_bytes!("fixtures/bad-offsets.jpg"),
+            Orientation::Normal,
+        ),
+        (
+            "0/0 GPS",
+            include_bytes!("fixtures/gps-zero-denominator.jpg"),
+            Orientation::Normal,
+        ),
+        // Over the entry cap: no field is read.
+        (
+            "huge IFD",
+            include_bytes!("fixtures/huge-ifd.jpg"),
+            Orientation::Normal,
+        ),
+        (
+            "looping IFD",
+            include_bytes!("fixtures/looping-ifd.jpg"),
+            Orientation::Rotate90,
+        ),
+    ];
+    for (case, bytes, orientation) in cases {
+        let metadata = read_ok(bytes);
+        assert_eq!(metadata.format, Format::Jpeg, "{case}");
+        assert_eq!(metadata.dimensions, SEVEN_BY_FIVE, "{case}");
+        assert_eq!(metadata.orientation, orientation, "{case}");
+    }
+}
+
+#[test]
+fn a_phone_layout_is_read_past_its_vendor_segments() {
+    let seed = read_ok(include_bytes!("fixtures/xiaomi-poco-x8-pro.jpg"));
+    assert_eq!(
+        (seed.format, seed.dimensions, seed.orientation),
+        (
+            Format::Jpeg,
+            Dimensions {
+                width: 64,
+                height: 48
+            },
+            Orientation::Normal
+        )
+    );
+    // About 2.3 MB of APP2 segments come before the SOF.
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/corpus/large/xiaomi-poco-x8-pro.jpg"
+    );
+    let full = read_ok(&std::fs::read(path).expect("read the large file"));
+    assert_eq!(
+        full.dimensions,
+        Dimensions {
+            width: 4096,
+            height: 3072
+        }
+    );
+    assert_eq!(full.camera.as_deref(), Some("Xiaomi POCO X8 Pro"));
+}
+
+#[test]
 fn rotated_images_display_with_width_and_height_swapped() {
     let metadata = read_ok(include_bytes!("fixtures/rotated-plain.jpg"));
     assert_eq!(metadata.dimensions, SEVEN_BY_FIVE, "decoder size unchanged");

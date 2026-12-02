@@ -12,7 +12,7 @@ use std::{
     os::unix::ffi::OsStrExt,
     path::Path,
     ptr::{self, NonNull},
-    sync::OnceLock,
+    sync::{Mutex, MutexGuard, OnceLock, PoisonError},
 };
 
 use common::metadata::Orientation;
@@ -128,14 +128,39 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// libvips keeps one error buffer for the whole process: every failing call
+/// appends to it, and reading it empties it. Each call that can fail holds this
+/// lock while it clears the buffer, runs and reads its message, so a call on
+/// another thread cannot wipe that message or add its own in between. `codec`
+/// decodes one image per process, so only the tests, which run in parallel
+/// threads, ever wait on it.
+static ERROR_BUFFER: Mutex<()> = Mutex::new(());
+
+/// The error buffer, to the caller alone until the guard drops.
+fn error_buffer() -> MutexGuard<'static, ()> {
+    // The lock guards no data, only the order of calls: a panic while holding
+    // it leaves nothing to repair, and the next holder clears the buffer.
+    ERROR_BUFFER.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl Error {
-    /// Drops what an operation that succeeded may have complained about.
-    fn clear() {
-        // SAFETY: libvips only resets its own buffer.
+    /// Runs one libvips call with the error buffer to itself and empty. The call
+    /// answers `None` when it failed, and the message is then its own.
+    fn checked<T>(call: impl FnOnce() -> Option<T>) -> Result<T, Self> {
+        let _buffer = error_buffer();
+        // SAFETY: libvips is started, and only resets its own buffer.
         unsafe { ffi::vips_error_clear() };
+        call().ok_or_else(Self::last)
     }
 
-    /// The messages of the operation that just failed.
+    /// Runs one libvips call that answers 0 on success, as [`Error::checked`].
+    #[cfg(test)]
+    fn status(call: impl FnOnce() -> c_int) -> Result<(), Self> {
+        Self::checked(|| (call() == 0).then_some(()))
+    }
+
+    /// The messages of the call that just failed, read while holding
+    /// [`error_buffer`]: only [`Error::checked`] and [`start`] call it.
     fn last() -> Self {
         // SAFETY: libvips answers with a new string, or null.
         let message = unsafe { ffi::vips_error_buffer_copy() };
@@ -173,10 +198,13 @@ fn start() -> Result<(), Error> {
     static STARTED: OnceLock<Result<(), Error>> = OnceLock::new();
     STARTED
         .get_or_init(|| {
+            // Nothing is in the buffer before libvips starts, so it is not cleared.
+            let buffer = error_buffer();
             // SAFETY: a nul-terminated name; called once, before anything else.
             if unsafe { ffi::vips_init(c"codec".as_ptr()) } != 0 {
                 return Err(Error::last());
             }
+            drop(buffer);
             // SAFETY: libvips is started.
             unsafe { ffi::vips_concurrency_set(1) };
             // SAFETY: as above.
@@ -325,10 +353,11 @@ impl Image {
 
     /// The image with its pixels computed, so it can be read more than once.
     pub(crate) fn in_memory(&self) -> Result<Self, Error> {
-        Error::clear();
-        // SAFETY: a live image.
-        let copy = unsafe { ffi::vips_image_copy_memory(self.ptr()) };
-        NonNull::new(copy).map(Self).ok_or_else(Error::last)
+        Error::checked(|| {
+            // SAFETY: a live image.
+            let copy = unsafe { ffi::vips_image_copy_memory(self.ptr()) };
+            NonNull::new(copy).map(Self)
+        })
     }
 
     /// The image with an alpha channel, opaque if it had none.
@@ -357,11 +386,12 @@ impl Image {
 
     /// The pixels, row by row, one byte per channel in an 8-bit image.
     pub(crate) fn pixels(&self) -> Result<Vec<u8>, Error> {
-        let mut length = 0;
-        Error::clear();
-        // SAFETY: a live image.
-        let pixels = unsafe { ffi::vips_image_write_to_memory(self.ptr(), &raw mut length) };
-        Self::take(pixels, length)
+        Error::checked(|| {
+            let mut length = 0;
+            // SAFETY: a live image.
+            let pixels = unsafe { ffi::vips_image_write_to_memory(self.ptr(), &raw mut length) };
+            Self::take(pixels, length)
+        })
     }
 
     /// The image as WebP, without any metadata.
@@ -412,40 +442,40 @@ impl Image {
 
     /// Takes the image an operation writes to its argument.
     fn from(operation: impl FnOnce(*mut *mut ffi::VipsImage) -> c_int) -> Result<Self, Error> {
-        let mut out = ptr::null_mut();
-        Error::clear();
-        let status = operation(&raw mut out);
-        match NonNull::new(out).map(Self) {
-            Some(image) if status == 0 => Ok(image),
-            _ => Err(Error::last()),
-        }
+        Error::checked(|| {
+            let mut out = ptr::null_mut();
+            let status = operation(&raw mut out);
+            NonNull::new(out).map(Self).filter(|_| status == 0)
+        })
     }
 
     /// Takes the buffer a save operation writes to its arguments.
     fn saved(
         operation: impl FnOnce(*mut *mut c_void, *mut usize) -> c_int,
     ) -> Result<Vec<u8>, Error> {
-        let mut buffer = ptr::null_mut();
-        let mut length = 0;
-        Error::clear();
-        if operation(&raw mut buffer, &raw mut length) != 0 {
-            // SAFETY: null, or a buffer that is the caller's.
-            unsafe { ffi::g_free(buffer) };
-            return Err(Error::last());
-        }
-        Self::take(buffer, length)
+        Error::checked(|| {
+            let mut buffer = ptr::null_mut();
+            let mut length = 0;
+            if operation(&raw mut buffer, &raw mut length) != 0 {
+                // SAFETY: null, or a buffer that is the caller's.
+                unsafe { ffi::g_free(buffer) };
+                return None;
+            }
+            Self::take(buffer, length)
+        })
     }
 
-    /// Copies a buffer libvips allocated for the caller, and frees it.
-    fn take(buffer: *mut c_void, length: usize) -> Result<Vec<u8>, Error> {
+    /// Copies a buffer libvips allocated for the caller, and frees it; `None`
+    /// when libvips allocated none.
+    fn take(buffer: *mut c_void, length: usize) -> Option<Vec<u8>> {
         if buffer.is_null() {
-            return Err(Error::last());
+            return None;
         }
         // SAFETY: libvips allocated `length` bytes there.
         let bytes = unsafe { std::slice::from_raw_parts(buffer.cast::<u8>(), length) }.to_vec();
         // SAFETY: the buffer is the caller's, and not used again.
         unsafe { ffi::g_free(buffer) };
-        Ok(bytes)
+        Some(bytes)
     }
 }
 
