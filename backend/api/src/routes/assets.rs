@@ -195,7 +195,10 @@ pub struct FileBytes(());
         (status = 403, body = crate::error::ErrorBody, description = "request.origin_invalid"),
         (status = 409, body = crate::error::ErrorBody, description = "asset.duplicate"),
         (status = 411, body = crate::error::ErrorBody, description = "request.length_required"),
+        (status = 413, body = crate::error::ErrorBody, description = "asset.too_large"),
         (status = 415, body = crate::error::ErrorBody, description = "asset.unsupported_format"),
+        (status = 429, body = crate::error::ErrorBody, description = "asset.too_many_uploads"),
+        (status = 507, body = crate::error::ErrorBody, description = "server.storage_full"),
     ),
 )]
 pub async fn upload(State(state): State<AppState>, auth: Auth, request: Request) -> Response {
@@ -209,6 +212,8 @@ pub async fn upload(State(state): State<AppState>, auth: Auth, request: Request)
 async fn store_upload(state: &AppState, auth: Auth, request: Request) -> Result<Stored, Refused> {
     let declared_length = declared_length(request.headers())?;
     let params = Params::parse(request.uri().query().unwrap_or_default())?;
+    // Nothing is written to `staging/` before every gate passes.
+    let reservation = ingest::admit(state, auth.user_id, declared_length).await?;
     let upload = Upload {
         file_name: stored_file_name(&params.file_name),
         mtime_ms: params.mtime_ms,
@@ -222,10 +227,14 @@ async fn store_upload(state: &AppState, auth: Auth, request: Request) -> Result<
     };
     // The 256 KiB body limit is for the extractors; an upload streams the body.
     let received = ingest::receive(state.store(), request.into_body(), declared_length).await?;
-    // Its own task: a client that goes away never stops it halfway.
+    // Its own task: a client that goes away never stops it halfway. It owns
+    // the reservation, given back once the insert commits or fails.
     let finalize = {
         let state = state.clone();
-        async move { ingest::finalize(&state, received, upload).await }
+        async move {
+            let _reservation = reservation;
+            ingest::finalize(&state, received, upload).await
+        }
     };
     tokio::spawn(REQUEST_ID.scope(request_id(), finalize))
         .await

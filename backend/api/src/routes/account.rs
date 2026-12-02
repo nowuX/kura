@@ -18,6 +18,10 @@ pub struct Me {
 pub struct Server {
     /// The exact release, shown only to signed-in users.
     pub version: &'static str,
+    /// The largest upload accepted, in bytes.
+    pub max_upload_size: u64,
+    /// Uploads a user may have in progress at once.
+    pub uploads_per_user: u32,
 }
 
 /// The signed-in user.
@@ -43,14 +47,16 @@ pub async fn me(State(state): State<AppState>, auth: Auth) -> Result<Json<Me>, A
     }))
 }
 
-/// The server's version.
+/// The server's version and the upload limits clients stay below.
 #[utoipa::path(
     get,
     path = "/api/v1/server",
     responses((status = 200, body = Server), (status = 401, description = "No valid token")),
 )]
-pub async fn server(_auth: Auth) -> Json<Server> {
+pub async fn server(State(state): State<AppState>, _auth: Auth) -> Json<Server> {
     Json(Server {
         version: env!("CARGO_PKG_VERSION"),
+        max_upload_size: state.upload_limits().max_upload_size,
+        uploads_per_user: state.limits().uploads_per_user,
     })
 }

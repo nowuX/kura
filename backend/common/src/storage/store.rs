@@ -223,6 +223,17 @@ impl Store {
         Ok(key)
     }
 
+    /// The bytes free on the data disk for an unprivileged writer. Blocking:
+    /// call it off the async workers.
+    ///
+    /// # Errors
+    ///
+    /// Any I/O error from `statvfs`.
+    pub fn free_space(&self) -> io::Result<u64> {
+        let stat = rustix::fs::statvfs(&self.root)?;
+        Ok(stat.f_bavail.saturating_mul(stat.f_frsize))
+    }
+
     /// The real path of a key, for tools that need one (libvips, ffmpeg). No copy.
     #[must_use]
     pub fn local_file(&self, key: &Key) -> PathBuf {

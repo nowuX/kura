@@ -8,7 +8,7 @@ mod limits;
 mod value;
 mod worker_token;
 
-pub use api::{ApiConfig, ApiWorkers, PublicUrl};
+pub use api::{ApiConfig, ApiWorkers, PublicUrl, UploadLimits};
 pub use codec::CodecConfig;
 pub use error::ConfigError;
 pub use limits::Limits;

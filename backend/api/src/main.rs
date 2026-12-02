@@ -105,6 +105,7 @@ fn serve(config: &ApiConfig) -> anyhow::Result<()> {
         let settings = Settings {
             public_url: config.public_url.clone(),
             trusted_proxies: config.trusted_proxies.clone(),
+            upload_limits: config.upload_limits,
             limits: config.limits.clone(),
             web_dir: config.web_dir.clone(),
         };

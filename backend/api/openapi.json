@@ -111,8 +111,38 @@
               }
             }
           },
+          "413": {
+            "description": "asset.too_large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "asset.unsupported_format",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "asset.too_many_uploads",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "507": {
+            "description": "server.storage_full",
             "content": {
               "application/json": {
                 "schema": {
@@ -426,7 +456,7 @@
         "tags": [
           "account"
         ],
-        "summary": "The server's version.",
+        "summary": "The server's version and the upload limits clients stay below.",
         "operationId": "server",
         "responses": {
           "200": {
@@ -895,9 +925,23 @@
         "type": "object",
         "description": "What clients need from the server; more fields arrive with their keys.",
         "required": [
-          "version"
+          "version",
+          "max_upload_size",
+          "uploads_per_user"
         ],
         "properties": {
+          "max_upload_size": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The largest upload accepted, in bytes.",
+            "minimum": 0
+          },
+          "uploads_per_user": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Uploads a user may have in progress at once.",
+            "minimum": 0
+          },
           "version": {
             "type": "string",
             "description": "The exact release, shown only to signed-in users."

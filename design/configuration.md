@@ -17,7 +17,7 @@ Each binary reads its own file once, at start, from `/etc/kura/kura.toml` or the
 - Required: `public_url` and every `token_file`. Defaults: `listen` `0.0.0.0:8080`, `data_dir` `/data`, `web_dir` `/usr/share/kura/web`, `[workers] socket` and `api_socket` `/run/kura/workers.sock`, `trusted_proxies` empty, `concurrency` the physical CPU cores. `concurrency` ranges from 1 to 64, the most slots a claim may ask for ([pipeline](pipeline.md)).
 - `public_url` is an `http` or `https` origin only: scheme, host and optional port. A duration is one whole number and one unit (`90s`, not `1m30s`).
 - A size is one whole number and one unit (`512MiB`, never bare bytes). `max_upload_size` ranges from 1 MiB to 1 TiB and `min_free_space` from `0MiB` to 1 TiB; `max_image_pixels` is a plain number of pixels, from 1,000,000 to 1,000,000,000.
-- Defaults not given here are set when implementing, from measurements.
+- Defaults not given here are set when implementing, from measurements. Until they are measured on the reference hardware, `max_upload_size` defaults to `10GiB`, `min_free_space` to `2GiB` and `max_image_pixels` to 200,000,000 (the largest original measured, a 200 MP JPEG).
 
 ## Limits
 

@@ -11,7 +11,7 @@ use api::{
 };
 use axum::{Router, body::Body};
 use common::{
-    config::{Limits, PublicUrl},
+    config::{Limits, PublicUrl, UploadLimits},
     id::Id,
     storage::Store,
 };
@@ -40,6 +40,7 @@ impl Instance {
         let settings = Settings {
             public_url: PublicUrl::parse(ORIGIN).expect("public_url"),
             trusted_proxies: vec![],
+            upload_limits: UploadLimits::default(),
             limits: Limits::default(),
             web_dir: "no SPA build".into(),
         };
@@ -405,7 +406,7 @@ async fn signing_out_revokes_the_session_and_clears_the_browser() {
 }
 
 #[tokio::test]
-async fn the_server_reports_only_its_version_to_signed_in_users() {
+async fn the_server_reports_its_version_and_upload_limits_to_signed_in_users() {
     let instance = Instance::with_owner().await;
     let (response, _) = instance.sign_in("owner", PASSWORD).await;
     let cookie = session_cookie(&response);
@@ -413,7 +414,14 @@ async fn the_server_reports_only_its_version_to_signed_in_users() {
         .send(get_with_cookie("/api/v1/server", &cookie))
         .await;
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(body, json!({ "version": env!("CARGO_PKG_VERSION") }));
+    assert_eq!(
+        body,
+        json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "max_upload_size": UploadLimits::default().max_upload_size,
+            "uploads_per_user": Limits::default().uploads_per_user,
+        })
+    );
 }
 
 #[tokio::test]

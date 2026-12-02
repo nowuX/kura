@@ -16,7 +16,7 @@ use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard, watch};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use common::{
-    config::{Limits, PublicUrl},
+    config::{Limits, PublicUrl, UploadLimits},
     storage::Store,
 };
 
@@ -26,6 +26,7 @@ use crate::{
     health, middleware,
     repository::Repository,
     routes::{account, assets, events, media, session, setup, timeline},
+    uploads::InProgress,
     web,
 };
 
@@ -47,6 +48,8 @@ struct Inner {
     events: Events,
     /// Read-held by each upload being finalized.
     finalizing: RwLock<()>,
+    /// Uploads past their gates and not yet recorded.
+    uploads: InProgress,
 }
 
 /// What requests need from `kura.toml`.
@@ -55,6 +58,7 @@ pub struct Settings {
     pub public_url: PublicUrl,
     /// `X-Forwarded-For` is trusted only from these addresses.
     pub trusted_proxies: Vec<IpAddr>,
+    pub upload_limits: UploadLimits,
     pub limits: Limits,
     /// The SPA build.
     pub web_dir: PathBuf,
@@ -79,6 +83,7 @@ impl AppState {
             setup_code,
             events: Events::default(),
             finalizing: RwLock::new(()),
+            uploads: InProgress::default(),
         }))
     }
 
@@ -92,6 +97,18 @@ impl AppState {
     #[must_use]
     pub fn public_url(&self) -> &PublicUrl {
         &self.0.settings.public_url
+    }
+
+    /// `max_upload_size`, `min_free_space` and `max_image_pixels`.
+    #[must_use]
+    pub fn upload_limits(&self) -> &UploadLimits {
+        &self.0.settings.upload_limits
+    }
+
+    /// The uploads past their gates and not yet recorded.
+    #[must_use]
+    pub fn uploads(&self) -> &InProgress {
+        &self.0.uploads
     }
 
     /// The `[limits]` of `kura.toml`.

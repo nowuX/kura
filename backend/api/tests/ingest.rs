@@ -17,7 +17,7 @@ use api::{
 use axum::body::Body;
 use bytes::Bytes;
 use common::{
-    config::{Limits, PublicUrl},
+    config::{Limits, PublicUrl, UploadLimits},
     id::Id,
     metadata::read_image,
     storage::Store,
@@ -55,6 +55,10 @@ fn corpus(name: &str) -> Vec<u8> {
 
 impl Instance {
     async fn new() -> Self {
+        Self::with(UploadLimits::default(), Limits::default()).await
+    }
+
+    async fn with(upload_limits: UploadLimits, limits: Limits) -> Self {
         let data =
             Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("ingest-{}", Id::generate()));
         let repository = Repository::open(&data).await.expect("open the database");
@@ -72,7 +76,8 @@ impl Instance {
         let settings = Settings {
             public_url: PublicUrl::parse(ORIGIN).expect("public_url"),
             trusted_proxies: vec![],
-            limits: Limits::default(),
+            upload_limits,
+            limits,
             web_dir: "no SPA build".into(),
         };
         let state = AppState::new(repository, Store::new(data.clone()), settings, None);
@@ -155,6 +160,10 @@ impl Instance {
     }
 
     /// Nothing was kept of a refused upload.
+    async fn assert_no_staging(&self) {
+        assert_eq!(self.files("staging").await, [""; 0], "nothing in staging");
+    }
+
     async fn assert_nothing_stored(&self, case: &str) {
         assert_eq!(self.files("staging").await, [""; 0], "staging, {case}");
         assert_eq!(self.files("library").await, [""; 0], "library, {case}");
@@ -814,4 +823,181 @@ async fn a_video_whose_duration_is_unknown_is_stored_without_one() {
                 .expect("the asset");
         assert_eq!(duration, None, "{case}");
     }
+}
+
+const MIB: u64 = 1 << 20;
+
+/// An upload whose body never comes, so it stays in progress until its task
+/// is aborted; returned once it passed its gates and waits for its body.
+async fn hanging(
+    instance: &Instance,
+    session: &Secret,
+    length: u64,
+) -> tokio::task::JoinHandle<()> {
+    let (polled, waiting) = tokio::sync::oneshot::channel();
+    let mut polled = Some(polled);
+    let body = Body::from_stream(stream::poll_fn(move |_| {
+        if let Some(polled) = polled.take() {
+            let _ = polled.send(());
+        }
+        std::task::Poll::<Option<Result<Bytes, io::Error>>>::Pending
+    }));
+    let sent = send(
+        instance.state.clone(),
+        request(session, QUERY, Some(&length.to_string()), body),
+    );
+    let upload = tokio::spawn(async move {
+        let (response, body) = sent.await;
+        panic!(
+            "a hanging upload was answered: {} {body}",
+            response.status()
+        );
+    });
+    tokio::time::timeout(Duration::from_secs(5), waiting)
+        .await
+        .expect("past its gates in time")
+        .expect("past its gates");
+    upload
+}
+
+/// Aborts a hanging upload and waits until its task, and its reservation, are gone.
+async fn abort(upload: tokio::task::JoinHandle<()>) {
+    upload.abort();
+    assert!(
+        upload.await.expect_err("aborted").is_cancelled(),
+        "the upload was cancelled, not finished"
+    );
+}
+
+async fn refused(instance: &Instance, session: &Secret, length: u64) -> (StatusCode, String) {
+    let body = Body::from_stream(stream::pending::<Result<Bytes, io::Error>>());
+    let sent = instance.send(request(session, QUERY, Some(&length.to_string()), body));
+    let (response, body) = tokio::time::timeout(Duration::from_secs(5), sent)
+        .await
+        .expect("answered before the body");
+    (response.status(), code(&body).to_owned())
+}
+
+#[tokio::test]
+async fn an_upload_over_max_upload_size_is_too_large() {
+    let limits = UploadLimits {
+        max_upload_size: MIB,
+        ..UploadLimits::default()
+    };
+    let instance = Instance::with(limits, Limits::default()).await;
+    assert_eq!(
+        refused(&instance, &instance.session, MIB + 1).await,
+        (StatusCode::PAYLOAD_TOO_LARGE, "asset.too_large".to_owned())
+    );
+    instance.assert_nothing_stored("too large").await;
+    let (response, body) = instance.upload(QUERY, fixture("plain.jpg")).await;
+    assert_eq!(response.status(), StatusCode::CREATED, "{body}");
+}
+
+#[tokio::test]
+async fn each_user_has_a_number_of_uploads_in_progress() {
+    let limits = Limits {
+        uploads_per_user: 2,
+        ..Limits::default()
+    };
+    let instance = Instance::with(UploadLimits::default(), limits).await;
+    let first = hanging(&instance, &instance.session, 10).await;
+    let second = hanging(&instance, &instance.session, 10).await;
+    assert_eq!(
+        refused(&instance, &instance.session, 10).await,
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            "asset.too_many_uploads".to_owned()
+        )
+    );
+    let (_, other) = instance.other_user().await;
+    let (response, body) = instance
+        .send(upload_request(&other, QUERY, fixture("plain.jpg")))
+        .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::CREATED,
+        "another user: {body}"
+    );
+
+    abort(first).await;
+    let (response, body) = instance.upload(QUERY, fixture("plain.jpg")).await;
+    assert_eq!(
+        response.status(),
+        StatusCode::CREATED,
+        "a place given back: {body}"
+    );
+    let (response, body) = instance.upload(QUERY, fixture("plain.png")).await;
+    assert_eq!(
+        response.status(),
+        StatusCode::CREATED,
+        "the stored one gave its place back: {body}"
+    );
+    abort(second).await;
+}
+
+#[tokio::test]
+async fn each_user_has_twice_max_upload_size_in_progress() {
+    let limits = UploadLimits {
+        max_upload_size: MIB,
+        ..UploadLimits::default()
+    };
+    let instance = Instance::with(limits, Limits::default()).await;
+    let first = hanging(&instance, &instance.session, MIB).await;
+    let second = hanging(&instance, &instance.session, MIB - 10).await;
+    assert_eq!(
+        refused(&instance, &instance.session, 11).await,
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            "asset.too_many_uploads".to_owned()
+        )
+    );
+    let plain = fixture("plain.jpg");
+    assert!(plain.len() > 10, "past what is left");
+    abort(second).await;
+    let (response, body) = instance.upload(QUERY, plain).await;
+    assert_eq!(response.status(), StatusCode::CREATED, "{body}");
+    abort(first).await;
+}
+
+#[tokio::test]
+async fn the_free_space_reserve_counts_the_uploads_in_progress() {
+    let probe = Instance::new().await;
+    let free = probe.state.store().free_space().expect("free space");
+    assert!(
+        free > 2 << 30,
+        "this test needs more than 2 GiB free, got {free}"
+    );
+    // 1 GiB above the reserve, measured now; each check has a margin of at
+    // least 224 MiB for what other tests write or delete meanwhile.
+    let limits = UploadLimits {
+        min_free_space: free - (1 << 30),
+        ..UploadLimits::default()
+    };
+    let instance = Instance::with(limits, Limits::default()).await;
+    let storage_full = (
+        StatusCode::INSUFFICIENT_STORAGE,
+        "server.storage_full".to_owned(),
+    );
+    assert_eq!(
+        refused(&instance, &instance.session, 2 << 30).await,
+        storage_full
+    );
+    instance.assert_nothing_stored("storage full").await;
+
+    let first = hanging(&instance, &instance.session, 512 * MIB).await;
+    let (_, other) = instance.other_user().await;
+    assert_eq!(
+        refused(&instance, &other, 800 * MIB).await,
+        storage_full,
+        "another user's upload in progress counts as written"
+    );
+    abort(first).await;
+    let given_back = hanging(&instance, &other, 800 * MIB).await;
+    abort(given_back).await;
+    let (response, body) = instance
+        .send(upload_request(&other, QUERY, fixture("plain.jpg")))
+        .await;
+    assert_eq!(response.status(), StatusCode::CREATED, "{body}");
+    instance.assert_no_staging().await;
 }

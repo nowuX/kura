@@ -17,7 +17,7 @@ use axum::{
     routing::{get, post},
 };
 use common::{
-    config::{Limits, PublicUrl},
+    config::{Limits, PublicUrl, UploadLimits},
     storage::Store,
 };
 use http::{Request, Response, StatusCode, header};
@@ -33,6 +33,7 @@ async fn state(trusted_proxies: Vec<IpAddr>) -> AppState {
     let settings = Settings {
         public_url: PublicUrl::parse("https://photos.example.com").expect("public_url"),
         trusted_proxies,
+        upload_limits: UploadLimits::default(),
         limits: Limits::default(),
         web_dir: "no SPA build".into(),
     };

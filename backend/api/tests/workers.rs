@@ -20,7 +20,7 @@ use api::{
 use axum::response::{IntoResponse, sse::Sse};
 use bytes::Bytes;
 use common::{
-    config::{Limits, PublicUrl, WorkerToken},
+    config::{Limits, PublicUrl, UploadLimits, WorkerToken},
     id::Id,
     metadata::Format,
     storage::Store,
@@ -67,6 +67,7 @@ impl Instance {
         let settings = Settings {
             public_url: PublicUrl::parse("https://photos.example.com").expect("public_url"),
             trusted_proxies: vec![],
+            upload_limits: UploadLimits::default(),
             limits: Limits::default(),
             web_dir: "no SPA build".into(),
         };

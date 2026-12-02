@@ -1,6 +1,7 @@
 use std::{
     fs,
     net::{IpAddr, SocketAddr, SocketAddrV4},
+    ops::RangeInclusive,
     path::{Path, PathBuf},
 };
 
@@ -22,6 +23,8 @@ pub struct ApiConfig {
     pub data_dir: PathBuf,
     /// The SPA build `api` serves.
     pub web_dir: PathBuf,
+    /// `max_upload_size`, `min_free_space` and `max_image_pixels`.
+    pub upload_limits: UploadLimits,
     /// The `[limits]` table.
     pub limits: Limits,
     /// The `[workers]` table.
@@ -60,6 +63,32 @@ impl PublicUrl {
     }
 }
 
+/// What bounds an upload and the room it leaves on the data disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UploadLimits {
+    /// Largest upload, in bytes.
+    pub max_upload_size: u64,
+    /// Free bytes an upload must leave on the data disk.
+    pub min_free_space: u64,
+    /// Most pixels an image or a video frame may decode to.
+    pub max_image_pixels: u64,
+}
+
+/// Provisional until measured on the reference hardware (design/configuration.md).
+impl Default for UploadLimits {
+    fn default() -> Self {
+        Self {
+            max_upload_size: 10 << 30,
+            min_free_space: 2 << 30,
+            max_image_pixels: 200_000_000,
+        }
+    }
+}
+
+const MAX_UPLOAD_SIZE: RangeInclusive<u64> = (1 << 20)..=(1 << 40);
+const MIN_FREE_SPACE: RangeInclusive<u64> = 0..=(1 << 40);
+const MAX_IMAGE_PIXELS: RangeInclusive<u32> = 1_000_000..=1_000_000_000;
+
 /// The worker API side of `api`'s configuration.
 #[derive(Debug, Clone)]
 pub struct ApiWorkers {
@@ -82,6 +111,9 @@ struct ApiFile {
     trusted_proxies: Option<Vec<String>>,
     data_dir: Option<PathBuf>,
     web_dir: Option<PathBuf>,
+    max_upload_size: Option<String>,
+    min_free_space: Option<String>,
+    max_image_pixels: Option<u32>,
     #[serde(default)]
     limits: LimitsFile,
     workers: WorkersFile,
@@ -128,6 +160,30 @@ impl ApiConfig {
             .socket
             .unwrap_or_else(|| DEFAULT_WORKER_SOCKET.into());
         value::path("workers.socket", &socket)?;
+        let defaults = UploadLimits::default();
+        let size = |key, text: Option<String>, default, range| {
+            text.map_or(Ok(default), |text| value::size(key, &text, range))
+        };
+        let upload_limits = UploadLimits {
+            max_upload_size: size(
+                "max_upload_size",
+                file.max_upload_size,
+                defaults.max_upload_size,
+                &MAX_UPLOAD_SIZE,
+            )?,
+            min_free_space: size(
+                "min_free_space",
+                file.min_free_space,
+                defaults.min_free_space,
+                &MIN_FREE_SPACE,
+            )?,
+            max_image_pixels: file.max_image_pixels.map_or(
+                Ok(defaults.max_image_pixels),
+                |pixels| {
+                    value::in_range("max_image_pixels", pixels, &MAX_IMAGE_PIXELS).map(u64::from)
+                },
+            )?,
+        };
 
         Ok(Self {
             public_url: public_url(&file.public_url)?,
@@ -135,6 +191,7 @@ impl ApiConfig {
             trusted_proxies: trusted_proxies(file.trusted_proxies.as_deref().unwrap_or_default())?,
             data_dir,
             web_dir,
+            upload_limits,
             limits: file.limits.validate()?,
             workers: ApiWorkers {
                 socket,

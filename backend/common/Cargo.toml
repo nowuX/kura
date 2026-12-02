@@ -20,6 +20,7 @@ hyper-util.workspace = true
 jiff.workspace = true
 kamadak-exif.workspace = true
 num_cpus.workspace = true
+rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

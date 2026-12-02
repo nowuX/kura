@@ -299,6 +299,7 @@ dependencies = [
  "jiff",
  "kamadak-exif",
  "num_cpus",
+ "rustix",
  "serde",
  "serde_json",
  "thiserror",

@@ -26,6 +26,7 @@ use crate::{
     jobs::Priority,
     repository::{AssetState, InsertedAsset, NewAsset},
     search_text,
+    uploads::{self, Refusal, Reservation},
 };
 
 /// An upload whose bytes are in `staging/`.
@@ -81,6 +82,72 @@ impl From<ApiError> for Refused {
 #[derive(Debug, thiserror::Error)]
 #[error("the upload's body was cut")]
 struct BodyCut;
+
+/// The gates an upload passes before its body is read, after its token and
+/// `Content-Length` (design/ingest.md): `max_upload_size`, the user's uploads
+/// in progress, then the free-space reserve. The place it reserves among the
+/// uploads in progress lasts as long as the [`Reservation`]: keep it until the
+/// insert commits or the upload fails.
+///
+/// # Errors
+///
+/// `413 asset.too_large`, `429 asset.too_many_uploads`, `507
+/// server.storage_full`, or `500 server.internal` when the free space cannot
+/// be measured.
+pub async fn admit(state: &AppState, user_id: Id, declared: u64) -> Result<Reservation, ApiError> {
+    let limits = *state.upload_limits();
+    if declared > limits.max_upload_size {
+        return Err(ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "asset.too_large",
+            "The file is larger than the server accepts",
+        ));
+    }
+    let request = uploads::Request {
+        user_id,
+        declared,
+        uploads_per_user: state.limits().uploads_per_user,
+        declared_per_user: limits.max_upload_size.saturating_mul(2),
+        min_free_space: limits.min_free_space,
+    };
+    // `statvfs` runs under the registry's lock: off the async workers.
+    let reserve = {
+        let state = state.clone();
+        tokio::task::spawn_blocking(move || {
+            state
+                .uploads()
+                .reserve(request, || state.store().free_space())
+        })
+    };
+    reserve
+        .await
+        .map_err(ApiError::internal)?
+        .map_err(|refusal| match refusal {
+            Refusal::TooManyUploads => ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "asset.too_many_uploads",
+                "Too many uploads in progress",
+            ),
+            Refusal::Disk(error) => ApiError::internal(error),
+            Refusal::StorageFull {
+                free_space,
+                in_progress,
+            } => {
+                tracing::warn!(
+                    free_space,
+                    in_progress,
+                    declared,
+                    min_free_space = limits.min_free_space,
+                    "an upload was refused: it would go below the free-space reserve"
+                );
+                ApiError::new(
+                    StatusCode::INSUFFICIENT_STORAGE,
+                    "server.storage_full",
+                    "The server is out of storage",
+                )
+            }
+        })
+}
 
 /// Streams `body` into `staging/` while computing its BLAKE3. If the body
 /// fails or is not `declared_length` long, or this future is dropped (the client

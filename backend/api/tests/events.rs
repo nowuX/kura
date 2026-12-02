@@ -21,7 +21,7 @@ use api::{
 use axum::body::{Body, BodyDataStream};
 use bytes::Bytes;
 use common::{
-    config::{Limits, PublicUrl},
+    config::{Limits, PublicUrl, UploadLimits},
     id::Id,
     storage::{DerivedKind, Store},
 };
@@ -78,6 +78,7 @@ impl Instance {
         let settings = Settings {
             public_url: PublicUrl::parse(ORIGIN).expect("public_url"),
             trusted_proxies: vec![],
+            upload_limits: UploadLimits::default(),
             limits,
             web_dir: "no SPA build".into(),
         };

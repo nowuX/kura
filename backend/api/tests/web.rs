@@ -14,7 +14,7 @@ use api::{
 use axum::body::Body;
 use bytes::Bytes;
 use common::{
-    config::{Limits, PublicUrl},
+    config::{Limits, PublicUrl, UploadLimits},
     id::Id,
     storage::Store,
 };
@@ -73,6 +73,7 @@ impl Web {
         let settings = Settings {
             public_url: PublicUrl::parse("https://photos.example.com").expect("public_url"),
             trusted_proxies: vec![],
+            upload_limits: UploadLimits::default(),
             limits: Limits::default(),
             web_dir: dir.clone(),
         };

@@ -24,7 +24,7 @@ use axum::{
 use bytes::Bytes;
 use codec::worker::Worker;
 use common::{
-    config::{CodecConfig, Limits, PublicUrl, WorkerToken},
+    config::{CodecConfig, Limits, PublicUrl, UploadLimits, WorkerToken},
     id::Id,
     metadata::Format,
     storage::{Key, Store},
@@ -428,6 +428,7 @@ async fn the_binary_processes_the_queue_and_stops() {
     let settings = Settings {
         public_url: PublicUrl::parse("https://photos.example.com").expect("public_url"),
         trusted_proxies: vec![],
+        upload_limits: UploadLimits::default(),
         limits: Limits::default(),
         web_dir: "no SPA build".into(),
     };

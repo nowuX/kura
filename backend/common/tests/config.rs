@@ -8,7 +8,7 @@ use std::{
 };
 
 use common::{
-    config::{ApiConfig, CodecConfig, ConfigError, Limits},
+    config::{ApiConfig, CodecConfig, ConfigError, Limits, UploadLimits},
     id::Id,
 };
 
@@ -76,6 +76,7 @@ fn api_minimal_file_takes_the_defaults() {
     assert!(config.trusted_proxies.is_empty(), "no proxies by default");
     assert_eq!(config.data_dir, Path::new("/data"));
     assert_eq!(config.web_dir, Path::new("/usr/share/kura/web"));
+    assert_eq!(config.upload_limits, UploadLimits::default());
     assert_eq!(config.limits, Limits::default());
     assert_eq!(config.workers.socket, Path::new("/run/kura/workers.sock"));
     assert_eq!(config.workers.codec_token.as_str(), TOKEN);
@@ -95,6 +96,27 @@ fn api_example_file_is_valid() {
         config.limits,
         Limits::default(),
         "the example shows the defaults"
+    );
+    assert_eq!(
+        config.upload_limits,
+        UploadLimits::default(),
+        "the example shows the defaults"
+    );
+}
+
+#[test]
+fn upload_limits_override_the_defaults() {
+    let scratch = Scratch::new();
+    let toml = scratch.minimal_api(
+        "max_upload_size = \"512MiB\"\nmin_free_space = \"0MiB\"\nmax_image_pixels = 50000000",
+    );
+    assert_eq!(
+        scratch.api(&toml).expect("valid file").upload_limits,
+        UploadLimits {
+            max_upload_size: 512 << 20,
+            min_free_space: 0,
+            max_image_pixels: 50_000_000,
+        }
     );
 }
 
@@ -128,7 +150,7 @@ fn limits_override_the_defaults() {
     let scratch = Scratch::new();
     let toml = scratch.minimal_api(
         "[limits]\nsessions_per_user = 5\nsession_lifetime_days = 14\n\
-         sse_streams_per_user = 3\njob_deadline = \"20m\"",
+         sse_streams_per_user = 3\nuploads_per_user = 64\njob_deadline = \"20m\"",
     );
     let limits = scratch.api(&toml).expect("valid file").limits;
     assert_eq!(
@@ -137,6 +159,7 @@ fn limits_override_the_defaults() {
             sessions_per_user: 5,
             session_lifetime_days: 14,
             sse_streams_per_user: 3,
+            uploads_per_user: 64,
             job_deadline: Duration::from_mins(20),
         }
     );
@@ -187,6 +210,21 @@ fn invalid_values_name_their_key() {
             "[limits]\nsse_streams_per_user = 101",
             "limits.sse_streams_per_user: ",
         ),
+        (
+            "[limits]\nuploads_per_user = 65",
+            "limits.uploads_per_user: ",
+        ),
+        (
+            "[limits]\nuploads_per_user = 0",
+            "limits.uploads_per_user: ",
+        ),
+        ("max_upload_size = \"1023KiB\"", "max_upload_size: "),
+        ("max_upload_size = \"2TiB\"", "max_upload_size: "),
+        ("max_upload_size = \"10GB\"", "max_upload_size: "),
+        ("min_free_space = \"1025GiB\"", "min_free_space: "),
+        ("min_free_space = \"-1MiB\"", "min_free_space: "),
+        ("max_image_pixels = 999999", "max_image_pixels: "),
+        ("max_image_pixels = 1000000001", "max_image_pixels: "),
         ("[limits]\njob_deadline = \"7h\"", "limits.job_deadline: "),
         ("[limits]\njob_deadline = \"10\"", "limits.job_deadline: "),
     ];
