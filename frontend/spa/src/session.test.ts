@@ -1,7 +1,12 @@
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { meQueryKey } from "@/api/@tanstack/react-query.gen";
-import { createSession, loginAddress, nextAddress } from "./session";
+import {
+  createSession,
+  LOGOUT_KEY,
+  loginAddress,
+  nextAddress,
+} from "./session";
 
 const ORIGIN = "https://photos.example.com";
 
@@ -86,6 +91,41 @@ describe("a session", () => {
     createSession(queryClient, unmount).lost();
     expect(unmount).not.toHaveBeenCalled();
     expect(page.replace).not.toHaveBeenCalled();
+  });
+
+  /** Runs `check` while a sign-out waits for its answer. */
+  async function whileSigningOut(check: () => void) {
+    let answer = () => {};
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    const logout = queryClient
+      .getMutationCache()
+      .build(queryClient, {
+        mutationKey: LOGOUT_KEY,
+        mutationFn: () => answered,
+      })
+      .execute(undefined);
+    try {
+      check();
+    } finally {
+      answer();
+      await logout;
+    }
+  }
+
+  test("lost while signing out is signing out", async () => {
+    const session = createSession(queryClient, unmount);
+    await whileSigningOut(() => session.lost());
+    expect(page.replace).toHaveBeenCalledExactlyOnceWith("/login");
+  });
+
+  test("another tab's change while signing out is signing out", async () => {
+    createSession(queryClient, unmount);
+    const [, onMessage] = tab.addEventListener.mock.calls[0] ?? [];
+    await whileSigningOut(() => onMessage());
+    expectDropped();
+    expect(page.replace).toHaveBeenCalledExactlyOnceWith("/login");
+    expect(page.reload).not.toHaveBeenCalled();
+    expect(tab.postMessage).not.toHaveBeenCalled();
   });
 
   test("changes only once", () => {

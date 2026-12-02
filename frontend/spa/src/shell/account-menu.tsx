@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { errorMessage } from "@/errors/messages";
 import { m } from "@/paraglide/messages";
+import { LOGOUT_KEY } from "@/session";
 
 const shell = getRouteApi("/shell");
 
@@ -21,6 +22,7 @@ export function AccountMenu() {
   const { session } = shell.useRouteContext();
   const logout = useMutation({
     ...logoutMutation(),
+    mutationKey: LOGOUT_KEY,
     onSuccess: () => session.finish(),
   });
   return (
