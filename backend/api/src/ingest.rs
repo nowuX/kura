@@ -14,7 +14,7 @@ use jiff::Timestamp;
 
 use common::{
     id::Id,
-    metadata::{self, CaptureDate, Dimensions, ImageMetadata, ReadError},
+    metadata::{self, CaptureDate, Dimensions, Format, Metadata, ReadError},
     storage::{Key, PortableName, Store, StoreError},
 };
 
@@ -57,6 +57,9 @@ pub struct Stored {
     pub capture_date: CaptureDate,
     /// As displayed.
     pub dimensions: Dimensions,
+    pub format: Format,
+    /// A video's, in whole milliseconds; `None` for a photo and when unknown.
+    pub duration_ms: Option<u64>,
     pub state: AssetState,
 }
 
@@ -141,8 +144,8 @@ pub async fn finalize(
     upload: Upload,
 ) -> Result<Stored, Refused> {
     let _finalizing = state.finalizing().await;
-    let image = match check(state, &received, &upload).await {
-        Ok(image) => image,
+    let metadata = match check(state, &received, &upload).await {
+        Ok(metadata) => metadata,
         Err(error) => {
             discard(state.store(), &received.staging).await;
             return Err(error.into());
@@ -152,7 +155,7 @@ pub async fn finalize(
     let uploaded_at = Timestamp::from_millisecond(id.unix_millis())
         .expect("the milliseconds of a UUIDv7 made from the clock are a valid time");
     let capture_date = metadata::resolve_capture_date(
-        image.file_dates(),
+        metadata.file_dates(),
         upload.mtime_ms,
         upload.tz.as_deref(),
         uploaded_at,
@@ -164,7 +167,9 @@ pub async fn finalize(
     .await
     .map_err(ApiError::internal)?;
 
-    let dimensions = image.display_dimensions();
+    let dimensions = metadata.display_dimensions();
+    let format = metadata.format();
+    let duration_ms = metadata.duration_ms();
     let inserted = state
         .repository()
         .insert_asset(NewAsset {
@@ -172,12 +177,13 @@ pub async fn finalize(
             user_id: upload.user_id,
             token_id: upload.token_id,
             content_hash: &received.hash,
-            format: image.format,
+            format,
             key: &key,
             file_name: &upload.file_name,
             search_text: &search_text::normalize(&upload.file_name),
             size: received.length,
             dimensions,
+            duration_ms,
             capture_date,
             priority: upload.priority,
             now: now_ms(),
@@ -190,6 +196,8 @@ pub async fn finalize(
                 id,
                 capture_date,
                 dimensions,
+                format,
+                duration_ms,
                 state: asset_state,
             })
         }
@@ -228,14 +236,14 @@ async fn check(
     state: &AppState,
     received: &Received,
     upload: &Upload,
-) -> Result<ImageMetadata, ApiError> {
+) -> Result<Metadata, ApiError> {
     let path = state.store().local_file(&received.staging);
     // Blocking and over an untrusted file: off the async workers.
-    let read = tokio::task::spawn_blocking(move || metadata::read_image(fs::File::open(path)?))
+    let read = tokio::task::spawn_blocking(move || metadata::read(fs::File::open(path)?))
         .await
         .map_err(ApiError::internal)?;
-    let image = match read {
-        Ok(image) => image,
+    let metadata = match read {
+        Ok(metadata) => metadata,
         Err(ReadError::Io(error)) => return Err(ApiError::internal(error)),
         Err(ReadError::Unsupported | ReadError::Malformed(_)) => {
             return Err(ApiError::new(
@@ -252,7 +260,7 @@ async fn check(
         .map_err(ApiError::internal)?;
     match existing {
         Some(existing) => Err(ApiError::duplicate(existing)),
-        None => Ok(image),
+        None => Ok(metadata),
     }
 }
 

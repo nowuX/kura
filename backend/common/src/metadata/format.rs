@@ -43,6 +43,15 @@ impl Format {
         }
     }
 
+    /// Whether it is a video format.
+    #[must_use]
+    pub const fn is_video(self) -> bool {
+        match self {
+            Self::Jpeg | Self::Png | Self::Webp => false,
+            Self::Mp4 | Self::Mov => true,
+        }
+    }
+
     /// The format with that name, the inverse of [`Format::as_str`].
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {

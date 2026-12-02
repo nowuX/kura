@@ -33,6 +33,45 @@ pub enum Metadata {
     Video(VideoMetadata),
 }
 
+impl Metadata {
+    /// The format detected from its signature or its `ftyp` brands.
+    #[must_use]
+    pub fn format(&self) -> Format {
+        match self {
+            Self::Image(image) => image.format,
+            Self::Video(video) => video.format,
+        }
+    }
+
+    /// The size it is shown at.
+    #[must_use]
+    pub fn display_dimensions(&self) -> Dimensions {
+        match self {
+            Self::Image(image) => image.display_dimensions(),
+            Self::Video(video) => video.display_dimensions(),
+        }
+    }
+
+    /// The dates [`resolve_capture_date`] starts from.
+    #[must_use]
+    pub fn file_dates(&self) -> FileDates {
+        match self {
+            Self::Image(image) => image.file_dates(),
+            Self::Video(video) => video.file_dates(),
+        }
+    }
+
+    /// A video's duration in whole milliseconds, from 1 to `i64::MAX`; `None`
+    /// for an image and when unknown.
+    #[must_use]
+    pub fn duration_ms(&self) -> Option<u64> {
+        match self {
+            Self::Image(_) => None,
+            Self::Video(video) => video.duration_ms,
+        }
+    }
+}
+
 /// Reads the format of a file from its signature, then what ingest needs from
 /// its headers, seeking past everything else. Blocking: call it off the async
 /// workers.

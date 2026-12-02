@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT a.id, a.captured_at, a.width AS \"width: u32\", a.height AS \"height: u32\",\n                      c.thumb_key, c.thumbhash,\n                      EXISTS (\n                          SELECT 1 FROM jobs j\n                          WHERE j.content_hash = a.content_hash AND j.stage = ?\n                            AND j.state = 'failed'\n                      ) AS \"job_failed!: bool\"\n               FROM assets a JOIN contents c ON c.hash = a.content_hash\n               WHERE a.user_id = ? AND a.captured_at >= ? AND (a.captured_at, a.id) < (?, ?)\n               ORDER BY a.captured_at DESC, a.id DESC LIMIT ?",
+  "query": "SELECT a.id, a.captured_at, a.width AS \"width: u32\", a.height AS \"height: u32\",\n                      a.duration AS \"duration: u64\", c.format, c.thumb_key, c.thumbhash,\n                      EXISTS (\n                          SELECT 1 FROM jobs j\n                          WHERE j.content_hash = a.content_hash AND j.stage = ?\n                            AND j.state = 'failed'\n                      ) AS \"job_failed!: bool\"\n               FROM assets a JOIN contents c ON c.hash = a.content_hash\n               WHERE a.user_id = ? AND a.captured_at >= ? AND (a.captured_at, a.id) < (?, ?)\n               ORDER BY a.captured_at DESC, a.id DESC LIMIT ?",
   "describe": {
     "columns": [
       {
@@ -48,8 +48,30 @@
         }
       },
       {
-        "name": "thumb_key",
+        "name": "duration: u64",
         "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "duration"
+          }
+        }
+      },
+      {
+        "name": "format",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "contents",
+            "name": "format"
+          }
+        }
+      },
+      {
+        "name": "thumb_key",
+        "ordinal": 6,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -60,7 +82,7 @@
       },
       {
         "name": "thumbhash",
-        "ordinal": 5,
+        "ordinal": 7,
         "type_info": "Blob",
         "origin": {
           "Table": {
@@ -71,7 +93,7 @@
       },
       {
         "name": "job_failed!: bool",
-        "ordinal": 6,
+        "ordinal": 8,
         "type_info": "Integer",
         "origin": "Expression"
       }
@@ -85,9 +107,11 @@
       false,
       false,
       true,
+      false,
+      true,
       true,
       false
     ]
   },
-  "hash": "519b062b303099e25ba419e478b156d481864b087d2373262a718f3117aa24fd"
+  "hash": "0b71ad868dc6cb64a894fc3144fd0512f72ec4ce5656e28327724a46251efd1b"
 }

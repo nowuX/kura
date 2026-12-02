@@ -35,6 +35,9 @@ pub struct NewAsset<'a> {
     pub size: u64,
     /// As displayed.
     pub dimensions: Dimensions,
+    /// A video's, in whole milliseconds, at most `i64::MAX`; `None` for a
+    /// photo and when unknown.
+    pub duration_ms: Option<u64>,
     pub capture_date: CaptureDate,
     /// Priority of the `codec` job, if one is needed.
     pub priority: Priority,
@@ -120,6 +123,8 @@ impl DerivedFile {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssetDetail {
     pub file_name: String,
+    /// Detected at ingest.
+    pub format: Format,
     /// The local capture date-time as stored.
     pub captured_at: String,
     /// Unix milliseconds.
@@ -265,7 +270,7 @@ impl Repository {
         let id = asset.id();
         let id = id.as_bytes().as_slice();
         let row = sqlx::query!(
-            "SELECT a.file_name, a.captured_at, a.uploaded_at, c.preview_key
+            "SELECT a.file_name, a.captured_at, a.uploaded_at, c.format, c.preview_key
              FROM assets a JOIN contents c ON c.hash = a.content_hash WHERE a.id = ?",
             id,
         )
@@ -275,6 +280,7 @@ impl Repository {
             let preview = row.preview_key.map(DerivedFile::parse).transpose()?;
             Ok(AssetDetail {
                 file_name: row.file_name,
+                format: format_from(&row.format)?,
                 captured_at: row.captured_at,
                 uploaded_at: row.uploaded_at,
                 preview_hash: preview.map(|preview| preview.hash),
@@ -469,11 +475,16 @@ async fn insert_row(
     let uploaded_at = asset.id.unix_millis();
     let captured_at = format!("{:.3}", asset.capture_date.local);
     let offset = asset.capture_date.offset.map(jiff::tz::Offset::seconds);
+    let duration = asset
+        .duration_ms
+        .map(i64::try_from)
+        .transpose()
+        .map_err(|error| sqlx::Error::Encode(error.into()))?;
     sqlx::query!(
         "INSERT INTO assets (id, user_id, content_hash, key, file_name, search_text, size, width,
-                             height, uploaded_at, captured_at, capture_offset, captured_at_file,
-                             capture_offset_file)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?11, ?12)",
+                             height, duration, uploaded_at, captured_at, capture_offset,
+                             captured_at_file, capture_offset_file)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?12, ?13)",
         id,
         user_id,
         content_hash,
@@ -483,6 +494,7 @@ async fn insert_row(
         size,
         asset.dimensions.width,
         asset.dimensions.height,
+        duration,
         uploaded_at,
         captured_at,
         offset,
@@ -515,7 +527,7 @@ async fn pending_state(
 }
 
 /// The format named in `contents.format`.
-fn format_from(stored: &str) -> Result<Format, sqlx::Error> {
+pub(super) fn format_from(stored: &str) -> Result<Format, sqlx::Error> {
     Format::from_name(stored)
         .ok_or_else(|| sqlx::Error::Decode(format!("unknown format {stored:?}").into()))
 }

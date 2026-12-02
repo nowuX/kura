@@ -64,7 +64,7 @@ Owner only (`403 user.owner_only` for anyone else); they back the admin panel. N
 
 ## Assets
 
-- **Upload**: `POST /api/v1/assets` with the file as its raw body ([ingest](ingest.md#upload-request)) → `201 { id, captured_at, width, height, type, state }`: the local capture date-time, the display width and height, and the same `type` and `state` as a bucket item. `thumbhash` (base64) and `v` are added once they exist; until then they are absent, in bucket items too.
+- **Upload**: `POST /api/v1/assets` with the file as its raw body ([ingest](ingest.md#upload-request)) → `201 { id, captured_at, width, height, type, duration, state }`: the local capture date-time, the display width and height, and the same `type`, `duration` and `state` as a bucket item. `thumbhash` (base64) and `v` are added once they exist; until then they are absent, in bucket items too.
 - **Original**: `GET /api/v1/assets/<id>/original`, served inline (what `<video>` playback uses) with Range support; `?download` makes it a download. `ETag`, `Content-Type` and the download name follow the [media](media.md) rules.
 - **Detail**: `GET /api/v1/assets/<id>` → what the viewer needs beyond the bucket item: preview `v` (`preview_v`, absent until it exists), file name, type, the favorite, archived and trashed flags for its buttons, and the local capture date-time, upload time and `trashed_at` (both instants, RFC 3339 in UTC with milliseconds), so a viewer opened from a link knows which month of its view to load. From 1.0 also the capture offset, `date_edited` and the description. The 1.0 info panel extends this response.
 - **Thumbnail and preview**: `GET /api/v1/assets/<id>/thumb?v=<hash>` and `/preview?v=<hash>` ([media](media.md)).

@@ -2,9 +2,16 @@
 
 use std::fmt;
 
-use common::{id::Id, metadata::Dimensions};
+use common::{
+    id::Id,
+    metadata::{Dimensions, Format},
+};
 
-use super::{Repository, assets::AssetState, id_from};
+use super::{
+    Repository,
+    assets::{AssetState, format_from},
+    id_from,
+};
 use crate::jobs::Stage;
 
 /// A calendar month, `YYYY-MM`.
@@ -64,6 +71,10 @@ pub struct TimelineItem {
     pub captured_at: String,
     /// As displayed.
     pub dimensions: Dimensions,
+    /// Detected at ingest.
+    pub format: Format,
+    /// A video's, in whole milliseconds; `None` for a photo and when unknown.
+    pub duration_ms: Option<u64>,
     pub state: AssetState,
 }
 
@@ -111,7 +122,7 @@ impl Repository {
         });
         let rows = sqlx::query!(
             r#"SELECT a.id, a.captured_at, a.width AS "width: u32", a.height AS "height: u32",
-                      c.thumb_key, c.thumbhash,
+                      a.duration AS "duration: u64", c.format, c.thumb_key, c.thumbhash,
                       EXISTS (
                           SELECT 1 FROM jobs j
                           WHERE j.content_hash = a.content_hash AND j.stage = ?
@@ -143,6 +154,8 @@ impl Repository {
                         width: row.width,
                         height: row.height,
                     },
+                    format: format_from(&row.format)?,
+                    duration_ms: row.duration,
                     state: AssetState::ready(row.thumb_key, row.thumbhash)?.unwrap_or(pending),
                 })
             })

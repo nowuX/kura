@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT a.file_name, a.captured_at, a.uploaded_at, c.preview_key\n             FROM assets a JOIN contents c ON c.hash = a.content_hash WHERE a.id = ?",
+  "query": "SELECT a.file_name, a.captured_at, a.uploaded_at, c.format, c.preview_key\n             FROM assets a JOIN contents c ON c.hash = a.content_hash WHERE a.id = ?",
   "describe": {
     "columns": [
       {
@@ -37,8 +37,19 @@
         }
       },
       {
-        "name": "preview_key",
+        "name": "format",
         "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "contents",
+            "name": "format"
+          }
+        }
+      },
+      {
+        "name": "preview_key",
+        "ordinal": 4,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -55,8 +66,9 @@
       false,
       false,
       false,
+      false,
       true
     ]
   },
-  "hash": "dc86689c5a391808e6da4e942570491c2e9e9843612640b0ed461550bf0d96b7"
+  "hash": "5480e7380994361598924999df12a41af92b30207002c9c8306fc7d753166772"
 }

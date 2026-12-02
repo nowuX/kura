@@ -144,6 +144,28 @@ impl Instance {
         id
     }
 
+    /// A video asset of that format and duration.
+    async fn video(&self, captured_at: &str, format: &str, duration: Option<i64>) -> Id {
+        let id = self.asset(captured_at).await;
+        let mut database = self.database().await;
+        sqlx::query(
+            "UPDATE contents SET format = ?
+             WHERE hash = (SELECT content_hash FROM assets WHERE id = ?)",
+        )
+        .bind(format)
+        .bind(id.as_bytes().as_slice())
+        .execute(&mut database)
+        .await
+        .expect("make it a video");
+        sqlx::query("UPDATE assets SET duration = ? WHERE id = ?")
+            .bind(duration)
+            .bind(id.as_bytes().as_slice())
+            .execute(&mut database)
+            .await
+            .expect("set its duration");
+        id
+    }
+
     /// Gives the asset's content a result.
     async fn complete(&self, id: Id, thumb: &'static [u8], preview: &'static [u8]) -> Key {
         let store = self.state.store();
@@ -686,4 +708,42 @@ async fn only_long_json_is_compressed() {
     let media = instance.get_with(&url, &gzip).await;
     assert_eq!(media.header(header::CONTENT_ENCODING), "");
     assert_eq!(media.body, thumb);
+}
+
+#[tokio::test]
+async fn videos_carry_their_type_and_duration() {
+    let instance = Instance::new().await;
+    let mp4 = instance
+        .video("2024-06-03T00:00:00.000", "mp4", Some(2000))
+        .await;
+    let mov = instance.video("2024-06-02T00:00:00.000", "mov", None).await;
+    let photo = instance.asset("2024-06-01T00:00:00.000").await;
+    let items = instance
+        .get("/api/v1/timeline/buckets/2024-06")
+        .await
+        .json()["items"]
+        .clone();
+    let shown: Vec<(Value, Value, Option<&Value>)> = items
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|item| {
+            (
+                item["id"].clone(),
+                item["type"].clone(),
+                item.get("duration"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (mp4.to_string().into(), "video".into(), Some(&json!(2000))),
+            (mov.to_string().into(), "video".into(), None),
+            (photo.to_string().into(), "photo".into(), None),
+        ],
+        "a duration only when known"
+    );
+    let detail = instance.get(&format!("/api/v1/assets/{mov}")).await.json();
+    assert_eq!(detail["type"], "video");
 }

@@ -25,7 +25,7 @@ use common::{
 use futures_util::{StreamExt, stream};
 use http::{Request, Response, StatusCode, header};
 use http_body_util::BodyExt;
-use serde_json::Value;
+use serde_json::{Value, json};
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use tower::ServiceExt;
 
@@ -232,6 +232,7 @@ async fn an_upload_is_stored_and_queued() {
     assert_eq!(response.status(), StatusCode::CREATED, "{body}");
     assert_eq!(body["type"], "photo");
     assert_eq!(body["state"], "processing");
+    assert_eq!(body.get("duration"), None, "a photo has none");
 
     let asset = stored_asset(&instance).await;
     let id = Id::from_bytes(asset.id.as_slice().try_into().expect("16 bytes"));
@@ -498,13 +499,25 @@ async fn a_stop_waits_for_the_uploads_being_finalized() {
 async fn unsupported_files_are_refused_whatever_their_name() {
     let instance = Instance::new().await;
     let jpeg = fixture("plain.jpg");
+    let mp4 = corpus("videos/h264-utc-date.mp4");
     for (case, bytes) in [
         ("gif", b"GIF89a, not supported".to_vec()),
         ("one byte", vec![0xFF]),
         ("no dimensions", jpeg[..20].to_vec()),
-        // Until video ingest arrives.
-        ("mp4", corpus("videos/h264-utc-date.mp4")),
-        ("mov", corpus("videos/hevc-quicktime.mov")),
+        // `moov` is cut short, so its tracks cannot be read.
+        ("a video without dimensions", mp4[..200].to_vec()),
+        // Every brand of its 32-byte `ftyp` swapped for an audio one.
+        (
+            "an M4A",
+            [
+                &mp4[..8],
+                b"M4A ",
+                &mp4[12..16],
+                &b"M4A ".repeat(4),
+                &mp4[32..],
+            ]
+            .concat(),
+        ),
     ] {
         let (response, body) = instance.upload(QUERY, bytes).await;
         assert_eq!(
@@ -721,4 +734,84 @@ async fn staging_is_emptied_at_start_and_nothing_else() {
     ingest::empty_staging(&fresh)
         .await
         .expect("nothing to empty");
+}
+
+#[tokio::test]
+async fn videos_are_stored_with_their_type_duration_shape_and_date() {
+    let instance = Instance::new().await;
+    // The client's zone, which only the UTC sources go through.
+    let query = |name: &str| format!("filename={name}&mtime={MTIME}&tz=Asia%2FTokyo");
+    for (name, width, height, captured_at, offset) in [
+        // mvhd's UTC creation time, through the client's zone.
+        ("h264-utc-date.mp4", 64, 48, "2024-06-15T21:30:05.000", 9),
+        // The QuickTime local date keeps its own offset.
+        ("hevc-quicktime.mov", 64, 48, "2024-06-15T14:30:05.000", 2),
+        // Turned by its matrix: shown upright.
+        ("rotated.mp4", 48, 64, "2024-06-15T19:30:05.250", 9),
+        // No date at all: the mtime.
+        ("no-date.mov", 64, 48, "2024-06-15T19:30:05.250", 9),
+    ] {
+        let (response, body) = instance
+            .upload(&query(name), corpus(&format!("videos/{name}")))
+            .await;
+        assert_eq!(response.status(), StatusCode::CREATED, "{name}: {body}");
+        assert_eq!(body["type"], "video", "{name}");
+        assert_eq!(body["duration"], 2000, "{name}");
+        assert_eq!(body["state"], "processing", "{name}");
+        assert_eq!(
+            (&body["width"], &body["height"]),
+            (&json!(width), &json!(height)),
+            "{name}"
+        );
+        assert_eq!(body["captured_at"], captured_at, "{name}");
+        let id = body["id"].as_str().expect("an id").to_owned();
+        let (duration, stored_offset, format): (Option<i64>, Option<i64>, String) = sqlx::query_as(
+            "SELECT a.duration, a.capture_offset, c.format
+                 FROM assets a JOIN contents c ON c.hash = a.content_hash
+                 WHERE a.id = unhex(?, '-')",
+        )
+        .bind(&id)
+        .fetch_one(&mut instance.database().await)
+        .await
+        .expect("the asset");
+        assert_eq!(duration, Some(2000), "{name}");
+        assert_eq!(stored_offset, Some(offset * 3600), "{name}");
+        assert_eq!(format, &name[name.len() - 3..], "{name}");
+    }
+    assert_eq!(instance.count("jobs").await, 4, "each one queued for codec");
+}
+
+#[tokio::test]
+async fn a_video_whose_duration_is_unknown_is_stored_without_one() {
+    let instance = Instance::new().await;
+    let mp4 = corpus("videos/h264-utc-date.mp4");
+    // The time scale and duration of its version 0 `mvhd`, at bytes 60 and 64.
+    let with_mvhd = |timescale: u32, duration: u32| {
+        [
+            &mp4[..60],
+            &timescale.to_be_bytes(),
+            &duration.to_be_bytes(),
+            &mp4[68..],
+        ]
+        .concat()
+    };
+    for (case, bytes) in [
+        ("unknown", with_mvhd(1000, u32::MAX)),
+        ("zero", with_mvhd(1000, 0)),
+        ("under-1-ms", with_mvhd(90_000, 89)),
+    ] {
+        let query = format!("filename={case}.mp4&mtime={MTIME}");
+        let (response, body) = instance.upload(&query, bytes).await;
+        assert_eq!(response.status(), StatusCode::CREATED, "{case}: {body}");
+        assert_eq!(body["type"], "video", "{case}");
+        assert_eq!(body.get("duration"), None, "{case}");
+        let id = body["id"].as_str().expect("an id").to_owned();
+        let duration: Option<i64> =
+            sqlx::query_scalar("SELECT duration FROM assets WHERE id = unhex(?, '-')")
+                .bind(&id)
+                .fetch_one(&mut instance.database().await)
+                .await
+                .expect("the asset");
+        assert_eq!(duration, None, "{case}");
+    }
 }

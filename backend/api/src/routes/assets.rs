@@ -5,7 +5,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use base64::prelude::{BASE64_STANDARD, Engine};
-use common::{id::Id, storage::stored_file_name};
+use common::{id::Id, metadata::Format, storage::stored_file_name};
 use http::{HeaderMap, StatusCode, header};
 use jiff::Timestamp;
 use percent_encoding::percent_decode_str;
@@ -38,6 +38,11 @@ pub struct Asset {
     pub height: u32,
     #[serde(rename = "type")]
     pub kind: AssetType,
+    /// A video's duration in whole milliseconds; absent for a photo and when
+    /// unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub duration: Option<u64>,
     pub state: AssetState,
     /// The ThumbHash in base64, once `ready`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -54,6 +59,17 @@ pub struct Asset {
 #[serde(rename_all = "snake_case")]
 pub enum AssetType {
     Photo,
+    Video,
+}
+
+impl From<Format> for AssetType {
+    fn from(format: Format) -> Self {
+        if format.is_video() {
+            Self::Video
+        } else {
+            Self::Photo
+        }
+    }
 }
 
 /// Whether an asset's thumbnail and preview can be shown.
@@ -80,7 +96,8 @@ impl From<TimelineItem> for Asset {
             captured_at: item.captured_at,
             width: item.dimensions.width,
             height: item.dimensions.height,
-            kind: AssetType::Photo,
+            kind: item.format.into(),
+            duration: item.duration_ms,
             state,
             thumbhash,
             v,
@@ -94,6 +111,8 @@ impl From<Stored> for Asset {
             id: stored.id,
             captured_at: format!("{:.3}", stored.capture_date.local),
             dimensions: stored.dimensions,
+            format: stored.format,
+            duration_ms: stored.duration_ms,
             state: stored.state,
         })
     }
@@ -147,7 +166,7 @@ pub async fn detail(
         Timestamp::from_millisecond(detail.uploaded_at).map_err(ApiError::internal)?;
     Ok(Json(AssetDetail {
         file_name: detail.file_name,
-        kind: AssetType::Photo,
+        kind: detail.format.into(),
         captured_at: detail.captured_at,
         uploaded_at: format!("{uploaded_at:.3}"),
         preview_v: detail.preview_hash,

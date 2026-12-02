@@ -51,7 +51,8 @@ pub struct VideoMetadata {
     /// From that `tkhd`'s matrix; [`Orientation::Normal`] when it cannot be
     /// read or is not a quarter turn or a mirror.
     pub orientation: Orientation,
-    /// From `mvhd`, in whole milliseconds; `None` when unknown.
+    /// From `mvhd`, in whole milliseconds, from 1 to `i64::MAX`; `None` when
+    /// unknown or out of that range.
     pub duration_ms: Option<u64>,
     /// `com.apple.quicktime.creationdate`: the local date-time with
     /// its offset.
@@ -630,6 +631,7 @@ fn be_u64(bytes: &[u8], at: usize) -> Option<u64> {
 
 /// `mvhd`'s duration in whole milliseconds: version and flags, creation and
 /// modification times, the time scale, then the duration, all ones when
+/// unknown. Under 1 ms or past what a database integer holds, it counts as
 /// unknown.
 fn duration_ms(mvhd: &[u8]) -> Option<u64> {
     let (timescale, duration) = match mvhd.first()? {
@@ -648,7 +650,9 @@ fn duration_ms(mvhd: &[u8]) -> Option<u64> {
     if timescale == 0 || duration == 0 {
         return None;
     }
-    u64::try_from(u128::from(duration) * 1000 / u128::from(timescale)).ok()
+    u64::try_from(u128::from(duration) * 1000 / u128::from(timescale))
+        .ok()
+        .filter(|&ms| ms > 0 && ms <= i64::MAX.cast_unsigned())
 }
 
 /// `mvhd`'s creation time: after the version and flags, seconds since
@@ -855,6 +859,7 @@ mod tests {
         };
         assert_eq!(duration_ms(&v0(600, 1201)), Some(2001));
         assert_eq!(duration_ms(&v0(1000, 1)), Some(1));
+        assert_eq!(duration_ms(&v0(90_000, 89)), None, "under 1 ms");
         assert_eq!(duration_ms(&v0(0, 1201)), None, "no time scale");
         assert_eq!(duration_ms(&v0(600, 0)), None);
         assert_eq!(duration_ms(&v0(600, u32::MAX)), None, "unknown");
@@ -876,6 +881,15 @@ mod tests {
             "large"
         );
         assert_eq!(duration_ms(&v1(1, u64::MAX - 1)), None, "past u64");
+        assert_eq!(
+            duration_ms(&v1(1000, i64::MAX.cast_unsigned())),
+            Some(i64::MAX.cast_unsigned())
+        );
+        assert_eq!(
+            duration_ms(&v1(1000, i64::MAX.cast_unsigned() + 1)),
+            None,
+            "past i64"
+        );
         assert_eq!(duration_ms(&[2; 32]), None, "unknown version");
     }
 }

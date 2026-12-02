@@ -635,6 +635,12 @@
             "type": "string",
             "description": "The local capture date-time, `YYYY-MM-DDTHH:MM:SS.sss`."
           },
+          "duration": {
+            "type": "integer",
+            "format": "int64",
+            "description": "A video's duration in whole milliseconds; absent for a photo and when\nunknown.",
+            "minimum": 0
+          },
           "height": {
             "type": "integer",
             "format": "int32",
@@ -709,7 +715,8 @@
         "type": "string",
         "description": "What an asset is.",
         "enum": [
-          "photo"
+          "photo",
+          "video"
         ]
       },
       "Bucket": {
