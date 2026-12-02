@@ -2,11 +2,24 @@
 
 use std::io::Cursor;
 
-use common::metadata::{CaptureDate, ImageMetadata, read_image, resolve_capture_date};
+use common::metadata::{CaptureDate, FileDates, ImageMetadata, read_image, resolve_capture_date};
 use jiff::{Timestamp, civil::date, tz::Offset};
 
 fn read(bytes: &[u8]) -> ImageMetadata {
     read_image(Cursor::new(bytes)).expect("the image must be readable")
+}
+
+const NO_DATES: FileDates = FileDates {
+    local: None,
+    utc: None,
+};
+
+/// A photo's EXIF date, or a video's `creationdate`.
+fn dated(date: CaptureDate) -> FileDates {
+    FileDates {
+        local: Some(date),
+        utc: None,
+    }
 }
 
 fn hours(value: i8) -> Offset {
@@ -141,7 +154,7 @@ fn the_exif_date_wins_when_in_range() {
         offset: None,
     };
     let resolved = resolve_capture_date(
-        Some(exif),
+        dated(exif),
         millis("2020-01-01T00:00:00Z"),
         Some("Europe/Madrid"),
         uploaded_at(),
@@ -161,7 +174,7 @@ fn exif_dates_out_of_range_fall_back_to_the_mtime() {
             local,
             offset: Some(hours(0)),
         };
-        let resolved = resolve_capture_date(Some(exif), mtime, None, uploaded_at());
+        let resolved = resolve_capture_date(dated(exif), mtime, None, uploaded_at());
         assert_eq!(
             resolved.local,
             date(2020, 1, 1).at(10, 0, 0, 123_000_000),
@@ -180,7 +193,7 @@ fn the_range_bounds_are_inclusive() {
             local,
             offset: None,
         };
-        let resolved = resolve_capture_date(Some(exif), 0, None, uploaded_at());
+        let resolved = resolve_capture_date(dated(exif), 0, None, uploaded_at());
         assert_eq!(resolved, exif, "{local}");
     }
 }
@@ -191,7 +204,7 @@ fn the_mtime_range_bounds_are_inclusive() {
         ("1826-01-01T00:00:00Z", date(1826, 1, 1).at(0, 0, 0, 0)),
         ("2026-11-29T12:00:00Z", date(2026, 11, 29).at(12, 0, 0, 0)),
     ] {
-        let resolved = resolve_capture_date(None, millis(mtime), None, uploaded_at());
+        let resolved = resolve_capture_date(NO_DATES, millis(mtime), None, uploaded_at());
         assert_eq!(resolved.local, local, "mtime {mtime}");
     }
 }
@@ -199,7 +212,7 @@ fn the_mtime_range_bounds_are_inclusive() {
 #[test]
 fn utc_sources_become_local_through_the_client_zone() {
     let summer = resolve_capture_date(
-        None,
+        NO_DATES,
         millis("2024-07-01T10:00:00Z"),
         Some("Europe/Madrid"),
         uploaded_at(),
@@ -208,7 +221,7 @@ fn utc_sources_become_local_through_the_client_zone() {
     assert_eq!(summer.offset, Some(hours(2)), "daylight saving time");
 
     let winter = resolve_capture_date(
-        None,
+        NO_DATES,
         millis("2024-01-01T10:00:00Z"),
         Some("Europe/Madrid"),
         uploaded_at(),
@@ -226,7 +239,7 @@ fn without_a_known_zone_utc_sources_stay_utc() {
         Some("../../etc/passwd"),
     ] {
         let resolved =
-            resolve_capture_date(None, millis("2024-07-01T10:00:00Z"), tz, uploaded_at());
+            resolve_capture_date(NO_DATES, millis("2024-07-01T10:00:00Z"), tz, uploaded_at());
         assert_eq!(resolved.local, date(2024, 7, 1).at(10, 0, 0, 0), "{tz:?}");
         assert_eq!(resolved.offset, Some(hours(0)), "{tz:?}");
     }
@@ -240,7 +253,7 @@ fn mtimes_out_of_range_fall_back_to_the_upload_time() {
         i64::MIN,
         i64::MAX,
     ] {
-        let resolved = resolve_capture_date(None, mtime, Some("UTC"), uploaded_at());
+        let resolved = resolve_capture_date(NO_DATES, mtime, Some("UTC"), uploaded_at());
         assert_eq!(
             resolved.local,
             date(2026, 11, 28).at(12, 0, 0, 0),
@@ -252,7 +265,12 @@ fn mtimes_out_of_range_fall_back_to_the_upload_time() {
 
 #[test]
 fn the_upload_time_also_takes_the_client_zone() {
-    let resolved = resolve_capture_date(None, i64::MIN, Some("America/Mexico_City"), uploaded_at());
+    let resolved = resolve_capture_date(
+        NO_DATES,
+        i64::MIN,
+        Some("America/Mexico_City"),
+        uploaded_at(),
+    );
     assert_eq!(resolved.local, date(2026, 11, 28).at(6, 0, 0, 0));
     assert_eq!(resolved.offset, Some(hours(-6)));
 }
@@ -260,9 +278,77 @@ fn the_upload_time_also_takes_the_client_zone() {
 #[test]
 fn utc_sources_keep_milliseconds_only() {
     let instant: Timestamp = "2024-07-01T10:00:00.123456789Z".parse().expect("valid");
-    let resolved = resolve_capture_date(None, 0, None, instant);
+    let resolved = resolve_capture_date(NO_DATES, 0, None, instant);
     // mtime 0 is 1970, in range; the upload time is not used here.
     assert_eq!(resolved.local, date(1970, 1, 1).at(0, 0, 0, 0));
-    let resolved = resolve_capture_date(None, i64::MIN, None, instant);
+    let resolved = resolve_capture_date(NO_DATES, i64::MIN, None, instant);
     assert_eq!(resolved.local, date(2024, 7, 1).at(10, 0, 0, 123_000_000));
+}
+
+#[test]
+fn a_video_takes_its_local_date_then_its_utc_creation_time() {
+    let creation_date = CaptureDate {
+        local: date(2024, 6, 15).at(14, 30, 5, 0),
+        offset: Some(hours(2)),
+    };
+    let creation_time: Timestamp = "2023-03-01T08:00:00Z".parse().expect("valid");
+    let mtime = millis("2020-01-01T00:00:00Z");
+    let resolved = resolve_capture_date(
+        FileDates {
+            local: Some(creation_date),
+            utc: Some(creation_time),
+        },
+        mtime,
+        Some("Europe/Madrid"),
+        uploaded_at(),
+    );
+    assert_eq!(resolved, creation_date);
+
+    for out_of_range in [
+        date(1825, 12, 31).at(23, 59, 59, 0),
+        date(2026, 11, 29).at(12, 0, 1, 0),
+    ] {
+        let dates = FileDates {
+            local: Some(CaptureDate {
+                local: out_of_range,
+                offset: None,
+            }),
+            utc: Some(creation_time),
+        };
+        let resolved = resolve_capture_date(dates, mtime, Some("Europe/Madrid"), uploaded_at());
+        assert_eq!(
+            resolved.local,
+            date(2023, 3, 1).at(9, 0, 0, 0),
+            "{out_of_range}"
+        );
+        assert_eq!(resolved.offset, Some(hours(1)), "through the client zone");
+    }
+}
+
+#[test]
+fn a_utc_creation_time_out_of_range_falls_back_to_the_mtime() {
+    let mtime = millis("2020-01-01T10:00:00Z");
+    for creation_time in ["1825-12-31T23:59:59Z", "2026-11-29T12:00:01Z"] {
+        let dates = FileDates {
+            local: None,
+            utc: Some(creation_time.parse().expect("valid")),
+        };
+        let resolved = resolve_capture_date(dates, mtime, None, uploaded_at());
+        assert_eq!(
+            resolved.local,
+            date(2020, 1, 1).at(10, 0, 0, 0),
+            "{creation_time}"
+        );
+    }
+    for (creation_time, local) in [
+        ("1826-01-01T00:00:00Z", date(1826, 1, 1).at(0, 0, 0, 0)),
+        ("2026-11-29T12:00:00Z", date(2026, 11, 29).at(12, 0, 0, 0)),
+    ] {
+        let dates = FileDates {
+            local: None,
+            utc: Some(creation_time.parse().expect("valid")),
+        };
+        let resolved = resolve_capture_date(dates, mtime, None, uploaded_at());
+        assert_eq!(resolved.local, local, "{creation_time} is in range");
+    }
 }

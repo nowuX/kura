@@ -170,9 +170,9 @@ jobs:
       - name: Fuzz the metadata reader (bounded run)
         shell: bash
         run: >-
-          mkdir -p fuzz/corpus/read_image &&
-          cargo "+${NIGHTLY}" fuzz run --target x86_64-unknown-linux-gnu read_image
-          fuzz/corpus/read_image tests/fixtures --
+          mkdir -p fuzz/corpus/read_metadata &&
+          cargo "+${NIGHTLY}" fuzz run --target x86_64-unknown-linux-gnu read_metadata
+          fuzz/corpus/read_metadata tests/fixtures tests/corpus/videos --
           -max_total_time=60 -timeout=5 -rss_limit_mb=1024 -malloc_limit_mb=64 -max_len=131072
           2>&1 | tee "${RUNNER_TEMP}/fuzz.log"
       - name: Fuzz summary
@@ -182,7 +182,7 @@ jobs:
           log="${RUNNER_TEMP}/fuzz.log"
           [ -f "${log}" ] || exit 0
           {
-            echo "## Fuzzing: read_image"
+            echo "## Fuzzing: read_metadata"
             echo
             grep -m1 '^Done ' "${log}" || echo "Did not finish."
             grep 'DONE' "${log}" | tail -1 | grep -oE '(cov|corp): [0-9]+' | sed 's/^/- /' || true

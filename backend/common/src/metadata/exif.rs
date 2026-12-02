@@ -58,10 +58,11 @@ fn ascii(exif: &Exif, tag: Tag) -> Option<&[u8]> {
     }
 }
 
-/// One camera name from `Make` and `Model`, without repeating the make when the
-/// model already starts with it (`Canon` + `Canon EOS R5` → `Canon EOS R5`).
-/// The text comes from the file: `api` cleans and cuts it before storing it.
-fn camera(make: Option<&[u8]>, model: Option<&[u8]>) -> Option<String> {
+/// One camera name from a make and a model (EXIF `Make` and `Model`, or a
+/// video's `com.apple.quicktime` keys), without repeating the make when the model already
+/// starts with it (`Canon` + `Canon EOS R5` → `Canon EOS R5`). The text comes
+/// from the file: `api` cleans and cuts it before storing it.
+pub(super) fn camera(make: Option<&[u8]>, model: Option<&[u8]>) -> Option<String> {
     let clean = |bytes: Option<&[u8]>| {
         let text = String::from_utf8_lossy(bytes.unwrap_or_default());
         text.trim_matches(|c: char| c == '\0' || c.is_whitespace())

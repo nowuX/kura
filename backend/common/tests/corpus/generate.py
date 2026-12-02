@@ -14,7 +14,7 @@ segment layout, with made-up dates and no GPS, serials or names.
 - `../fixtures/`: photos, each within 128 KiB, since `cargo fuzz` seeds from that folder
   with `-max_len=131072`.
 - `large/`: photos whose layout does not fit a seed.
-- `videos/`: MP4 and MOV files, kept out of the seeds until the reader reads them.
+- `videos/`: MP4 and MOV files, also fuzz seeds, so each within 128 KiB too.
 """
 
 import json

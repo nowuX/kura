@@ -16,8 +16,8 @@ common = { path = ".." }
 libfuzzer-sys = "=0.4.13"
 
 [[bin]]
-name = "read_image"
-path = "fuzz_targets/read_image.rs"
+name = "read_metadata"
+path = "fuzz_targets/read_metadata.rs"
 test = false
 doc = false
 bench = false

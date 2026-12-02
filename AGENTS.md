@@ -33,13 +33,13 @@ too and publishes the images (`.github/workflows/release.yml`).
   build and tests need the development files (Debian and Ubuntu: `libvips-dev
   libheif-plugin-aomenc libheif-plugin-aomdec`; Arch: `libvips libheif aom`)
 - Rust fuzz, part of the tests (a bounded run of the metadata reader, seeded with
-  `backend/common/tests/fixtures`), from `backend/common`:
-  `mkdir -p fuzz/corpus/read_image && cargo +nightly-2026-11-26 fuzz run --target x86_64-unknown-linux-gnu read_image fuzz/corpus/read_image tests/fixtures -- -max_total_time=60 -timeout=5 -rss_limit_mb=1024 -malloc_limit_mb=64 -max_len=131072`
+  `backend/common/tests/fixtures` and `backend/common/tests/corpus/videos`), from `backend/common`:
+  `mkdir -p fuzz/corpus/read_metadata && cargo +nightly-2026-11-26 fuzz run --target x86_64-unknown-linux-gnu read_metadata fuzz/corpus/read_metadata tests/fixtures tests/corpus/videos -- -max_total_time=60 -timeout=5 -rss_limit_mb=1024 -malloc_limit_mb=64 -max_len=131072`
   (`rustup toolchain install nightly-2026-11-26 --profile minimal`; cargo-fuzz 0.13.2:
   `cargo install --locked cargo-fuzz@0.13.2`)
 - Test corpus: every test photo and video is generated, never real, and committed (the fuzz
-  seeds in `backend/common/tests/fixtures/`, each within `-max_len`; bigger photos in
-  `corpus/large/`; videos in `corpus/videos/`). After changing a case, regenerate with
+  seeds in `backend/common/tests/fixtures/` and `corpus/videos/`, each within `-max_len`;
+  bigger photos in `corpus/large/`). After changing a case, regenerate with
   `python3 backend/common/tests/corpus/generate.py` (needs `vips`, `exiftool` and `ffmpeg`)
 - OpenAPI document: `backend/api/openapi.json` is generated from the code and committed;
   a test fails when it is stale. Regenerate: `UPDATE_OPENAPI=1 cargo test -p api --test http`

@@ -53,6 +53,15 @@ impl<R: Read + Seek> Source<R> {
         Ok(buffer)
     }
 
+    /// Reads the next bytes without moving past them.
+    pub(super) fn peek_array<const N: usize>(&mut self) -> Result<[u8; N], ReadError> {
+        let bytes = self.read_array()?;
+        let back = i64::try_from(N).expect("a small array length fits in i64");
+        self.inner.seek_relative(-back)?;
+        self.position -= u64::try_from(N).expect("a small array length fits in u64");
+        Ok(bytes)
+    }
+
     pub(super) fn read_u8(&mut self) -> Result<u8, ReadError> {
         Ok(self.read_array::<1>()?[0])
     }
@@ -92,6 +101,11 @@ impl<R: Read + Seek> Source<R> {
         } else {
             Ok(())
         }
+    }
+
+    /// Whether more elements were counted than the cap allows.
+    pub(super) fn over_element_cap(&self) -> bool {
+        self.elements > MAX_ELEMENTS
     }
 
     fn fill(&mut self, buffer: &mut [u8]) -> Result<(), ReadError> {

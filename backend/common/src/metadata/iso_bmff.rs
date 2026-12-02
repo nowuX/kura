@@ -1,6 +1,7 @@
 //! ISO BMFF, the box format of MP4 and MOV: the format its `ftyp` brands
-//! decide, then from `moov` the display geometry, the coded size and the
-//! duration (design/ingest.md).
+//! decide, then from `moov` the display geometry, the coded size, the
+//! duration, the creation dates and the camera (design/ingest.md,
+//! design/data-model.md).
 //!
 //! A box is a 32-bit size (1: a 64-bit size follows the type; 0: up to the end
 //! of its parent), a 4-byte type and its payload. Boxes are walked by their
@@ -10,7 +11,12 @@
 
 use std::io::{Read, Seek};
 
-use super::{Dimensions, Format, Orientation, ReadError, source::Source};
+use jiff::Timestamp;
+
+use super::{
+    CaptureDate, Dimensions, FileDates, Format, Orientation, ReadError, capture, exif,
+    source::Source,
+};
 
 /// Largest box read whole; a bigger one makes the file unreadable.
 const MAX_BOX_LEN: usize = 1024 * 1024;
@@ -26,6 +32,10 @@ const MP4_BRANDS: [&[u8; 4]; 10] = [
 ];
 /// The handler type of a video track.
 const VIDEO_HANDLER: &[u8; 4] = b"vide";
+/// Seconds from 1904-01-01, the epoch of `mvhd`'s times, to 1970-01-01.
+const SECONDS_FROM_1904_TO_1970: i64 = 2_082_844_800;
+/// The type of a UTF-8 value in a metadata `data` box.
+const UTF8_VALUE: u32 = 1;
 
 /// What ingest reads from a video's headers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +53,14 @@ pub struct VideoMetadata {
     pub orientation: Orientation,
     /// From `mvhd`, in whole milliseconds; `None` when unknown.
     pub duration_ms: Option<u64>,
+    /// `com.apple.quicktime.creationdate`: the local date-time with
+    /// its offset.
+    pub creation_date: Option<CaptureDate>,
+    /// `mvhd`'s creation time, a UTC instant; `None` when it is 0 (unset).
+    pub creation_time: Option<Timestamp>,
+    /// The camera name from the `com.apple.quicktime.make` and
+    /// `com.apple.quicktime.model` tags, as written in the file.
+    pub camera: Option<String>,
 }
 
 impl VideoMetadata {
@@ -53,6 +71,15 @@ impl VideoMetadata {
             self.presentation.transposed()
         } else {
             self.presentation
+        }
+    }
+
+    /// The dates [`resolve_capture_date`](super::resolve_capture_date) starts from.
+    #[must_use]
+    pub fn file_dates(&self) -> FileDates {
+        FileDates {
+            local: self.creation_date,
+            utc: self.creation_time,
         }
     }
 }
@@ -173,11 +200,73 @@ fn children<R: Read + Seek>(
     Ok(())
 }
 
+/// Runs a read of optional metadata, where an anomaly only hides what it was
+/// reading. An I/O failure still fails the read, and so does the file's
+/// element cap, wherever the box sits. Boxes never go past their parent, so
+/// the walk goes on after the box being read.
+fn optional<R: Read + Seek>(
+    source: &mut Source<R>,
+    read: impl FnOnce(&mut Source<R>) -> Result<(), ReadError>,
+) -> Result<(), ReadError> {
+    match read(source) {
+        Err(ReadError::Io(error)) => Err(ReadError::Io(error)),
+        Err(error) if source.over_element_cap() => Err(error),
+        Ok(()) | Err(_) => Ok(()),
+    }
+}
+
 /// What `moov` holds that ingest needs.
 #[derive(Default)]
 struct Movie {
     duration_ms: Option<u64>,
+    creation_time: Option<Timestamp>,
     tracks: Vec<Track>,
+    tags: Tags,
+}
+
+/// The metadata keys read, of the `mdta` namespace.
+#[derive(Clone, Copy)]
+enum Key {
+    CreationDate,
+    Make,
+    Model,
+}
+
+impl Key {
+    fn from_name(name: &[u8]) -> Option<Self> {
+        match name {
+            b"com.apple.quicktime.creationdate" => Some(Self::CreationDate),
+            b"com.apple.quicktime.make" => Some(Self::Make),
+            b"com.apple.quicktime.model" => Some(Self::Model),
+            _ => None,
+        }
+    }
+}
+
+/// The UTF-8 values of the keys read, as written; the first one of
+/// each key wins.
+#[derive(Default)]
+struct Tags {
+    creation_date: Option<Vec<u8>>,
+    make: Option<Vec<u8>>,
+    model: Option<Vec<u8>>,
+}
+
+impl Tags {
+    fn value(&mut self, key: Key) -> &mut Option<Vec<u8>> {
+        match key {
+            Key::CreationDate => &mut self.creation_date,
+            Key::Make => &mut self.make,
+            Key::Model => &mut self.model,
+        }
+    }
+
+    /// Adds the values of a later `meta`, keeping those already found.
+    fn merge(&mut self, later: Self) {
+        self.creation_date = self.creation_date.take().or(later.creation_date);
+        self.make = self.make.take().or(later.make);
+        self.model = self.model.take().or(later.model);
+    }
 }
 
 #[derive(Default)]
@@ -220,9 +309,22 @@ fn moov<R: Read + Seek>(source: &mut Source<R>, moov: &BoxHeader) -> Result<Movi
         match &header.kind {
             b"mvhd" => {
                 seen.first(header)?;
-                movie.duration_ms = duration_ms(&payload(source, header)?);
+                let mvhd = payload(source, header)?;
+                movie.duration_ms = duration_ms(&mvhd);
+                movie.creation_time = creation_time(&mvhd);
             }
             b"trak" => movie.tracks.push(trak(source, header)?),
+            // QuickTime keeps its metadata in `moov/meta`; ffmpeg writes it in
+            // `moov/udta/meta`.
+            b"meta" => meta(source, header, &mut movie.tags)?,
+            b"udta" => optional(source, |source| {
+                children(source, header, |source, header| {
+                    if &header.kind == b"meta" {
+                        meta(source, header, &mut movie.tags)?;
+                    }
+                    Ok(())
+                })
+            })?,
             _ => {}
         }
         Ok(())
@@ -278,6 +380,104 @@ fn trak<R: Read + Seek>(source: &mut Source<R>, parent: &BoxHeader) -> Result<Tr
     Ok(track)
 }
 
+/// The metadata in a `meta` box: `keys` names the items of `ilst` by
+/// their 1-based index. An anomaly inside hides all of its values.
+fn meta<R: Read + Seek>(
+    source: &mut Source<R>,
+    meta: &BoxHeader,
+    tags: &mut Tags,
+) -> Result<(), ReadError> {
+    optional(source, |source| {
+        // ISO's `meta` starts with a version and flags, QuickTime's with its
+        // first box, whose size is never 0 there.
+        if meta.end.saturating_sub(source.position()) >= 4 && source.peek_array()? == [0; 4] {
+            source.skip(4)?;
+        }
+        let mut keys: Option<Vec<Option<Key>>> = None;
+        let mut seen = Seen::default();
+        let mut found = Tags::default();
+        children(source, meta, |source, header| {
+            match &header.kind {
+                b"keys" => {
+                    seen.first(header)?;
+                    let payload = payload(source, header)?;
+                    keys = Some(read_keys(source, &payload)?);
+                }
+                // An `ilst` before its `keys` cannot be named.
+                b"ilst" => {
+                    seen.first(header)?;
+                    if let Some(keys) = &keys {
+                        items(source, header, keys, &mut found)?;
+                    }
+                }
+                _ => {}
+            }
+            Ok(())
+        })?;
+        tags.merge(found);
+        Ok(())
+    })
+}
+
+/// `keys`: version and flags, the entry count, then each key: its size (these
+/// 8 bytes included), its namespace and its name. Each counts toward the
+/// file's element cap.
+fn read_keys<R: Read + Seek>(
+    source: &mut Source<R>,
+    keys: &[u8],
+) -> Result<Vec<Option<Key>>, ReadError> {
+    let count = be_u32(keys, 4).ok_or(ReadError::Malformed("truncated keys"))?;
+    let mut entries = &keys[8..];
+    let mut found = Vec::new();
+    for _ in 0..count {
+        source.count_element()?;
+        let (entry, rest) = be_u32(entries, 0)
+            .and_then(|size| usize::try_from(size).ok())
+            .filter(|&size| size >= 8)
+            .and_then(|size| entries.split_at_checked(size))
+            .ok_or(ReadError::Malformed("a key past its box"))?;
+        let key = if &entry[4..8] == b"mdta" {
+            Key::from_name(&entry[8..])
+        } else {
+            None
+        };
+        found.push(key);
+        entries = rest;
+    }
+    Ok(found)
+}
+
+/// `ilst`: one box per item, whose type is its key's 1-based index, holding
+/// `data` boxes: the value's type, a locale, then the value. Only the first
+/// `data` of an item counts, and only a UTF-8 one.
+fn items<R: Read + Seek>(
+    source: &mut Source<R>,
+    ilst: &BoxHeader,
+    keys: &[Option<Key>],
+    tags: &mut Tags,
+) -> Result<(), ReadError> {
+    children(source, ilst, |source, item| {
+        let key = u32::from_be_bytes(item.kind)
+            .checked_sub(1)
+            .and_then(|index| usize::try_from(index).ok())
+            .and_then(|index| keys.get(index).copied().flatten());
+        let Some(key) = key.filter(|&key| tags.value(key).is_none()) else {
+            return Ok(());
+        };
+        let mut first = true;
+        children(source, item, |source, data| {
+            if &data.kind == b"data" && first {
+                first = false;
+                let data = payload(source, data)?;
+                if be_u32(&data, 0) == Some(UTF8_VALUE) {
+                    *tags.value(key) = data.get(8..).map(<[u8]>::to_vec);
+                }
+            }
+            Ok(())
+        })
+    })
+}
+
 impl Movie {
     /// The geometry of the video tracks: the largest coded size of all of
     /// them, and the presentation of the first enabled one (the first one when
@@ -316,6 +516,13 @@ impl Movie {
                 .header
                 .map_or(Orientation::Normal, |header| header.orientation),
             duration_ms: self.duration_ms,
+            creation_date: self
+                .tags
+                .creation_date
+                .as_deref()
+                .and_then(capture::quicktime_date),
+            creation_time: self.creation_time,
+            camera: exif::camera(self.tags.make.as_deref(), self.tags.model.as_deref()),
         })
     }
 }
@@ -442,6 +649,23 @@ fn duration_ms(mvhd: &[u8]) -> Option<u64> {
         return None;
     }
     u64::try_from(u128::from(duration) * 1000 / u128::from(timescale)).ok()
+}
+
+/// `mvhd`'s creation time: after the version and flags, seconds since
+/// 1904-01-01 UTC, 32-bit in version 0 and 64-bit in version 1; 0 is unset.
+fn creation_time(mvhd: &[u8]) -> Option<Timestamp> {
+    let seconds = match mvhd.first()? {
+        0 => be_u32(mvhd, 4)?.into(),
+        1 => be_u64(mvhd, 4)?,
+        _ => return None,
+    };
+    if seconds == 0 {
+        return None;
+    }
+    let unix = i64::try_from(seconds)
+        .ok()?
+        .checked_sub(SECONDS_FROM_1904_TO_1970)?;
+    Timestamp::from_second(unix).ok()
 }
 
 #[cfg(test)]

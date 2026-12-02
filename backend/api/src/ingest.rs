@@ -152,7 +152,7 @@ pub async fn finalize(
     let uploaded_at = Timestamp::from_millisecond(id.unix_millis())
         .expect("the milliseconds of a UUIDv7 made from the clock are a valid time");
     let capture_date = metadata::resolve_capture_date(
-        image.exif_capture_date,
+        image.file_dates(),
         upload.mtime_ms,
         upload.tz.as_deref(),
         uploaded_at,

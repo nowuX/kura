@@ -17,7 +17,7 @@ mod png;
 mod source;
 mod webp;
 
-pub use capture::{CaptureDate, resolve_capture_date};
+pub use capture::{CaptureDate, FileDates, resolve_capture_date};
 pub use format::Format;
 pub use image::{Dimensions, ImageMetadata, Orientation, ReadError, read_image};
 pub use iso_bmff::VideoMetadata;

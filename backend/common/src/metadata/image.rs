@@ -1,6 +1,6 @@
 use std::io::{self, Read, Seek};
 
-use super::{CaptureDate, Format, Metadata, exif, jpeg, png, source::Source, webp};
+use super::{CaptureDate, FileDates, Format, Metadata, exif, jpeg, png, source::Source, webp};
 
 /// Width and height in pixels, both at least 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -102,8 +102,7 @@ pub struct ImageMetadata {
     pub dimensions: Dimensions,
     /// From EXIF; [`Orientation::Normal`] when it is missing or unreadable.
     pub orientation: Orientation,
-    /// EXIF `DateTimeOriginal`, with its sub-seconds and offset; the first
-    /// source of [`resolve_capture_date`](super::resolve_capture_date).
+    /// EXIF `DateTimeOriginal`, with its sub-seconds and offset.
     pub exif_capture_date: Option<CaptureDate>,
     /// The camera name from EXIF `Make` and `Model`, as written in the file.
     pub camera: Option<String>,
@@ -117,6 +116,15 @@ impl ImageMetadata {
             self.dimensions.transposed()
         } else {
             self.dimensions
+        }
+    }
+
+    /// The dates [`resolve_capture_date`](super::resolve_capture_date) starts from.
+    #[must_use]
+    pub fn file_dates(&self) -> FileDates {
+        FileDates {
+            local: self.exif_capture_date,
+            utc: None,
         }
     }
 }
