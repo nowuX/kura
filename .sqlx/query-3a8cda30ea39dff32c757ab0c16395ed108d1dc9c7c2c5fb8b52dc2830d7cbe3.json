@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO jobs (id, content_hash, stage, user_id, priority, state, queued_at, run_after)\n         VALUES (?1, ?2, ?3, ?4, ?5, 'queued', ?6, ?6)\n         ON CONFLICT (content_hash, stage) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "3a8cda30ea39dff32c757ab0c16395ed108d1dc9c7c2c5fb8b52dc2830d7cbe3"
+}

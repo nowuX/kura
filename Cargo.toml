@@ -1,0 +1,83 @@
+[workspace]
+resolver = "3"
+members = ["backend/common", "backend/api", "backend/codec"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "AGPL-3.0-or-later"
+publish = false
+
+# Shared dependencies, each pinned to an exact version (`=x.y.z`) published at
+# least one day before it is added. Members inherit them with `workspace = true`.
+[workspace.dependencies]
+anyhow = "=1.0.105"
+argon2 = "=0.6.0"
+axum = { version = "=0.8.9", default-features = false, features = ["http1", "multipart", "tokio"] }
+base64 = "=0.22.1"
+blake3 = "=1.8.8"
+bytes = "=1.12.2"
+caseless = "=0.2.2"
+form_urlencoded = "=1.2.3"
+futures-util = { version = "=0.3.34", default-features = false, features = ["std"] }
+getrandom = "=0.4.3"
+http = "=1.5.0"
+http-body-util = "=0.1.5"
+hyper = { version = "=1.13.0", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "=0.1.21", default-features = false, features = ["tokio"] }
+jiff = { version = "=1.0.3", default-features = false, features = ["std", "tzdb-bundle-always"] }
+kamadak-exif = "=0.6.2"
+num_cpus = "=1.17.0"
+percent-encoding = "=2.3.2"
+rustix = { version = "=1.1.6", default-features = false, features = ["fs", "process", "std", "system", "termios"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+serde_path_to_error = "=0.1.20"
+serde_urlencoded = "=0.7.1"
+sqlx = { version = "=0.9.1", default-features = false, features = ["macros", "migrate", "runtime-tokio", "sqlite-bundled"] }
+thiserror = "=2.0.21"
+thumbhash = "=0.1.0"
+tokio = { version = "=1.54.1", default-features = false, features = ["fs", "io-util", "sync"] }
+toml = "=1.2.3"
+tower = { version = "=0.5.3", default-features = false, features = ["util"] }
+tower-http = { version = "=0.7.1", default-features = false, features = ["fs"] }
+tracing = "=0.1.44"
+tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["ansi", "fmt", "std"] }
+unicode-normalization = "=0.1.26"
+unicode-properties = { version = "=0.1.5", default-features = false, features = ["general-category"] }
+url = "=2.5.9"
+utoipa = "=6.0.0"
+uuid = { version = "=1.29.3", features = ["v7"] }
+
+[workspace.lints.rust]
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+panic_in_result_fn = "warn"
+missing_assert_message = "warn"
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+undocumented_unsafe_blocks = "warn"
+multiple_unsafe_ops_per_block = "warn"
+clone_on_ref_ptr = "warn"
+redundant_clone = "warn"
+rc_buffer = "warn"
+string_add = "warn"
+dbg_macro = "warn"
+todo = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+as_conversions = "warn"
+
+# Password hashing is far too slow unoptimized; keep tests that hash quick.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

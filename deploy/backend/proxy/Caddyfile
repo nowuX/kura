@@ -1,0 +1,6 @@
+# Caddy: certificates, HTTP/2, the X-Forwarded-* headers, no time limit on uploads and
+# unbuffered events are its defaults. It has no rate limiting of its own: the module
+# https://github.com/mholt/caddy-ratelimit adds it (README.md).
+photos.example.com {
+	reverse_proxy 127.0.0.1:8080
+}

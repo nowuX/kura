@@ -1,0 +1,93 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT a.id, a.captured_at, a.width AS \"width: u32\", a.height AS \"height: u32\",\n                      c.thumb_key, c.thumbhash,\n                      EXISTS (\n                          SELECT 1 FROM jobs j\n                          WHERE j.content_hash = a.content_hash AND j.stage = ?\n                            AND j.state = 'failed'\n                      ) AS \"job_failed!: bool\"\n               FROM assets a JOIN contents c ON c.hash = a.content_hash\n               WHERE a.user_id = ? AND a.captured_at >= ? AND (a.captured_at, a.id) < (?, ?)\n               ORDER BY a.captured_at DESC, a.id DESC LIMIT ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "captured_at",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "captured_at"
+          }
+        }
+      },
+      {
+        "name": "width: u32",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "width"
+          }
+        }
+      },
+      {
+        "name": "height: u32",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "height"
+          }
+        }
+      },
+      {
+        "name": "thumb_key",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "contents",
+            "name": "thumb_key"
+          }
+        }
+      },
+      {
+        "name": "thumbhash",
+        "ordinal": 5,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "contents",
+            "name": "thumbhash"
+          }
+        }
+      },
+      {
+        "name": "job_failed!: bool",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "519b062b303099e25ba419e478b156d481864b087d2373262a718f3117aa24fd"
+}

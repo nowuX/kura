@@ -1,0 +1,359 @@
+//! Assets (design/api.md): the upload request (design/ingest.md) and the detail.
+
+use axum::{
+    extract::{Request, State},
+    response::{IntoResponse, Response},
+};
+use base64::prelude::{BASE64_STANDARD, Engine};
+use common::{id::Id, storage::stored_file_name};
+use http::{HeaderMap, StatusCode, header};
+use jiff::Timestamp;
+use percent_encoding::percent_decode_str;
+use serde::Serialize;
+use utoipa::ToSchema;
+
+use crate::{
+    access,
+    accounts::auth::{Auth, unauthorized},
+    app::AppState,
+    error::{ApiError, REQUEST_ID, request_id},
+    extract::{Json, Path},
+    ingest::{self, Refused, Stored, Upload},
+    jobs::Priority,
+    repository::{self, TimelineItem, TokenKind},
+};
+
+/// Longest decoded file name, in bytes of UTF-8 (design/api.md, conventions).
+const MAX_FILE_NAME_BYTES: usize = 1024;
+
+/// An asset as a timeline shows it.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Asset {
+    pub id: String,
+    /// The local capture date-time, `YYYY-MM-DDTHH:MM:SS.sss`.
+    pub captured_at: String,
+    /// Display width in pixels.
+    pub width: u32,
+    /// Display height in pixels.
+    pub height: u32,
+    #[serde(rename = "type")]
+    pub kind: AssetType,
+    pub state: AssetState,
+    /// The ThumbHash in base64, once `ready`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub thumbhash: Option<String>,
+    /// The thumbnail's `v`, once `ready`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub v: Option<String>,
+}
+
+/// What an asset is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AssetType {
+    Photo,
+}
+
+/// Whether an asset's thumbnail and preview can be shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AssetState {
+    Processing,
+    Ready,
+    Failed,
+}
+
+impl From<TimelineItem> for Asset {
+    fn from(item: TimelineItem) -> Self {
+        let (state, thumb) = match item.state {
+            repository::AssetState::Processing => (AssetState::Processing, None),
+            repository::AssetState::Ready(thumb) => (AssetState::Ready, Some(thumb)),
+            repository::AssetState::Failed => (AssetState::Failed, None),
+        };
+        let (thumbhash, v) = thumb
+            .map(|thumb| (BASE64_STANDARD.encode(thumb.thumbhash), thumb.hash))
+            .unzip();
+        Self {
+            id: item.id.to_string(),
+            captured_at: item.captured_at,
+            width: item.dimensions.width,
+            height: item.dimensions.height,
+            kind: AssetType::Photo,
+            state,
+            thumbhash,
+            v,
+        }
+    }
+}
+
+impl From<Stored> for Asset {
+    fn from(stored: Stored) -> Self {
+        Self::from(TimelineItem {
+            id: stored.id,
+            captured_at: format!("{:.3}", stored.capture_date.local),
+            dimensions: stored.dimensions,
+            state: stored.state,
+        })
+    }
+}
+
+/// What the viewer needs of an asset beyond its timeline item.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AssetDetail {
+    pub file_name: String,
+    #[serde(rename = "type")]
+    pub kind: AssetType,
+    /// The local capture date-time, `YYYY-MM-DDTHH:MM:SS.sss`.
+    pub captured_at: String,
+    /// When it was uploaded, RFC 3339 in UTC.
+    pub uploaded_at: String,
+    /// The preview's `v`, once there is one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub preview_v: Option<String>,
+}
+
+/// One asset's detail.
+///
+/// # Errors
+///
+/// `404` when the caller may not see it, or `500 server.internal` when the
+/// database fails.
+#[utoipa::path(
+    get,
+    path = "/api/v1/assets/{id}",
+    params(("id" = String, Path, description = "The asset's id")),
+    responses(
+        (status = 200, body = AssetDetail),
+        (status = 401, description = "No valid token"),
+        (status = 404, description = "No such asset, or not the caller's to see"),
+    ),
+)]
+pub async fn detail(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(id): Path<Id>,
+) -> Result<Json<AssetDetail>, access::Refused> {
+    let asset = access::readable_asset(state.repository(), auth, id).await?;
+    let detail = state
+        .repository()
+        .asset_detail(asset)
+        .await
+        .map_err(ApiError::internal)?
+        .ok_or(access::Refused::NotFound)?;
+    let uploaded_at =
+        Timestamp::from_millisecond(detail.uploaded_at).map_err(ApiError::internal)?;
+    Ok(Json(AssetDetail {
+        file_name: detail.file_name,
+        kind: AssetType::Photo,
+        captured_at: detail.captured_at,
+        uploaded_at: format!("{uploaded_at:.3}"),
+        preview_v: detail.preview_hash,
+    }))
+}
+
+/// The raw bytes of a file, streamed as the request body.
+#[derive(Debug, ToSchema)]
+#[schema(value_type = String, format = Binary)]
+pub struct FileBytes(());
+
+/// Uploads one file, the raw request body, into the caller's library.
+#[utoipa::path(
+    post,
+    path = "/api/v1/assets",
+    params(
+        ("filename" = String, Query, description = "The file's name, up to 1024 bytes of UTF-8"),
+        ("mtime" = i64, Query, description = "The file's modification time, Unix milliseconds"),
+        ("tz" = Option<String>, Query, description = "The client's IANA time zone"),
+    ),
+    request_body(content = FileBytes, content_type = "application/octet-stream"),
+    responses(
+        (status = 201, body = Asset, description = "Stored"),
+        (status = 400, body = crate::error::ErrorBody, description = "request.invalid, asset.empty or asset.filename_too_long"),
+        (status = 401, description = "No valid token, or it stopped being valid during the upload"),
+        (status = 403, body = crate::error::ErrorBody, description = "request.origin_invalid"),
+        (status = 409, body = crate::error::ErrorBody, description = "asset.duplicate"),
+        (status = 411, body = crate::error::ErrorBody, description = "request.length_required"),
+        (status = 415, body = crate::error::ErrorBody, description = "asset.unsupported_format"),
+    ),
+)]
+pub async fn upload(State(state): State<AppState>, auth: Auth, request: Request) -> Response {
+    match store_upload(&state, auth, request).await {
+        Ok(stored) => (StatusCode::CREATED, Json(Asset::from(stored))).into_response(),
+        Err(Refused::Unauthorized) => unauthorized(auth.transport, state.public_url()),
+        Err(Refused::Error(error)) => error.into_response(),
+    }
+}
+
+async fn store_upload(state: &AppState, auth: Auth, request: Request) -> Result<Stored, Refused> {
+    let declared_length = declared_length(request.headers())?;
+    let params = Params::parse(request.uri().query().unwrap_or_default())?;
+    let upload = Upload {
+        file_name: stored_file_name(&params.file_name),
+        mtime_ms: params.mtime_ms,
+        tz: params.tz,
+        user_id: auth.user_id,
+        token_id: auth.token_id,
+        priority: match auth.kind {
+            TokenKind::Session => Priority::Interactive,
+            TokenKind::ApiKey => Priority::Bulk,
+        },
+    };
+    // The 256 KiB body limit is for the extractors; an upload streams the body.
+    let received = ingest::receive(state.store(), request.into_body(), declared_length).await?;
+    // Its own task: a client that goes away never stops it halfway.
+    let finalize = {
+        let state = state.clone();
+        async move { ingest::finalize(&state, received, upload).await }
+    };
+    tokio::spawn(REQUEST_ID.scope(request_id(), finalize))
+        .await
+        .map_err(ApiError::internal)?
+}
+
+/// The length the client declared, at least 1.
+fn declared_length(headers: &HeaderMap) -> Result<u64, ApiError> {
+    let value = headers.get(header::CONTENT_LENGTH).ok_or_else(|| {
+        ApiError::new(
+            StatusCode::LENGTH_REQUIRED,
+            "request.length_required",
+            "An upload needs Content-Length",
+        )
+    })?;
+    let length = value
+        .to_str()
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .ok_or_else(|| ApiError::invalid("Content-Length is malformed", None))?;
+    if length == 0 {
+        return Err(ApiError::bad_request("asset.empty", "The file is empty"));
+    }
+    Ok(length)
+}
+
+/// The upload's query parameters, decoded.
+#[derive(Debug, PartialEq, Eq)]
+struct Params {
+    file_name: String,
+    mtime_ms: i64,
+    tz: Option<String>,
+}
+
+impl Params {
+    /// Reads them from the query string. Unlike [`crate::extract::Query`],
+    /// invalid UTF-8 is refused instead of replaced.
+    fn parse(query: &str) -> Result<Self, ApiError> {
+        let mut file_name = None;
+        let mut mtime = None;
+        let mut tz = None;
+        for pair in query.split('&') {
+            let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+            let (name, target) = match name {
+                "filename" => ("filename", &mut file_name),
+                "mtime" => ("mtime", &mut mtime),
+                "tz" => ("tz", &mut tz),
+                _ => continue,
+            };
+            if target.replace(decode(value, name)?).is_some() {
+                return Err(invalid(name));
+            }
+        }
+        let file_name = file_name
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| invalid("filename"))?;
+        if file_name.len() > MAX_FILE_NAME_BYTES {
+            return Err(ApiError::bad_request(
+                "asset.filename_too_long",
+                "The file name is too long",
+            )
+            .with_field("filename"));
+        }
+        let mtime_ms = mtime
+            .and_then(|mtime| mtime.parse().ok())
+            .ok_or_else(|| invalid("mtime"))?;
+        Ok(Self {
+            file_name,
+            mtime_ms,
+            tz,
+        })
+    }
+}
+
+/// Decodes a query value once: `+` is a space, as in any query string.
+fn decode(value: &str, name: &str) -> Result<String, ApiError> {
+    let spaced = value.replace('+', " ");
+    percent_decode_str(&spaced)
+        .decode_utf8()
+        .map(std::borrow::Cow::into_owned)
+        .map_err(|_| invalid(name))
+}
+
+fn invalid(parameter: &str) -> ApiError {
+    ApiError::invalid(
+        "A query parameter is malformed or missing",
+        Some(parameter.to_owned()),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn refused(query: &str) -> (&'static str, Option<String>) {
+        let error = Params::parse(query).expect_err(query);
+        (error.code(), error.field().map(str::to_owned))
+    }
+
+    #[test]
+    fn parameters_are_decoded_once() {
+        assert_eq!(
+            Params::parse("filename=a%2Bb%20%C3%B1%2525.jpg&mtime=-5&tz=Europe%2FMadrid&x=1")
+                .expect("valid"),
+            Params {
+                file_name: "a+b ñ%25.jpg".to_owned(),
+                mtime_ms: -5,
+                tz: Some("Europe/Madrid".to_owned()),
+            }
+        );
+        let bare = Params::parse("mtime=0&filename=a+b.jpg").expect("valid");
+        assert_eq!((bare.file_name.as_str(), bare.tz), ("a b.jpg", None));
+    }
+
+    #[test]
+    fn malformed_or_missing_parameters_are_named() {
+        for (query, field) in [
+            ("", "filename"),
+            ("mtime=1", "filename"),
+            ("filename=&mtime=1", "filename"),
+            ("filename=%FF.jpg&mtime=1", "filename"),
+            ("filename=a&filename=b&mtime=1", "filename"),
+            ("filename=a", "mtime"),
+            ("filename=a&mtime=", "mtime"),
+            ("filename=a&mtime=1.5", "mtime"),
+            ("filename=a&mtime=99999999999999999999", "mtime"),
+            ("filename=a&mtime=1&tz=%FF", "tz"),
+        ] {
+            assert_eq!(
+                refused(query),
+                ("request.invalid", Some(field.to_owned())),
+                "query {query:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_name_limit_applies_to_the_decoded_name() {
+        let longest = format!("filename={}&mtime=1", "%C3%B1".repeat(512));
+        assert_eq!(
+            Params::parse(&longest).expect("1024 bytes").file_name.len(),
+            1024
+        );
+        let longer = format!("filename={}a&mtime=1", "%C3%B1".repeat(512));
+        assert_eq!(
+            refused(&longer),
+            ("asset.filename_too_long", Some("filename".to_owned()))
+        );
+    }
+}

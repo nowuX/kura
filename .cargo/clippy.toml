@@ -1,0 +1,9 @@
+# Flag any function with a bool parameter: use a two-variant enum or two methods.
+max-fn-params-bools = 0
+
+# Tests may unwrap and print: there a panic is the assertion.
+allow-unwrap-in-tests = true
+allow-print-in-tests = true
+
+# Proper names that doc comments may write without backticks.
+doc-valid-idents = ["ThumbHash", "ThumbHashes", "UUIDv7", "OpenAPI", ".."]

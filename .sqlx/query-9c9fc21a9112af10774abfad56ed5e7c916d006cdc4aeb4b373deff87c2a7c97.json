@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT thumb_key, thumbhash FROM contents WHERE hash = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "thumb_key",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "contents",
+            "name": "thumb_key"
+          }
+        }
+      },
+      {
+        "name": "thumbhash",
+        "ordinal": 1,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "contents",
+            "name": "thumbhash"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "9c9fc21a9112af10774abfad56ed5e7c916d006cdc4aeb4b373deff87c2a7c97"
+}

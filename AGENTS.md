@@ -1,7 +1,7 @@
 # AGENTS.md
 
-Kura: self-hosted photo and video manager in Rust (AGPL-3.0). The repo is in the
-specification phase: `design/` is the product; no code exists yet.
+Kura: self-hosted photo and video manager in Rust (AGPL-3.0-or-later). `design/` is the
+product: the code implements it, phase by phase (see `design/roadmap.md`).
 
 ## Read first
 - `design/README.md`: principles and the map of fragments. Read it, then only the
@@ -10,9 +10,80 @@ specification phase: `design/` is the product; no code exists yet.
 - `design/roadmap.md`: phases (alpha 0.1 to 0.6 with the MVP, beta 0.7 to 1.0, In the
   roadmap, Not on the roadmap).
 
+## Layout
+- Cargo workspace at the root: `backend/common` (lib), `backend/api` and
+  `backend/codec` (binaries `api` and `codec`). `cli/` arrives in 0.6.
+- `frontend/spa`: Vite + React + TypeScript, managed with pnpm.
+- `deploy/backend`: the images' Dockerfile, Compose (`compose.build.yaml` builds from here),
+  example configs, proxy examples and how to deploy (`README.md`).
+- Pinned toolchains: `rust-toolchain.toml` (Rust 1.100.1), `frontend/spa/.node-version`
+  and `packageManager` in `frontend/spa/package.json`.
+
+## Commands
+Run from the repo root; CI (`.github/workflows/ci.yml`) runs the same ones. A `v*` tag runs them
+too and publishes the images (`.github/workflows/release.yml`).
+- Rust format: `cargo fmt --all` (CI: `cargo fmt --all --check`)
+- Rust lint: `cargo clippy --workspace --all-targets --locked -- -D warnings`
+- Rust test: `cargo deny check licenses advisories && backend/licenses/notices.sh && cargo test --workspace --locked`
+  (cargo-deny 0.22.2: `cargo install --locked cargo-deny@0.22.2`; config in `.cargo/deny.toml`)
+- `backend/licenses/notices.sh` writes the gitignored `THIRD-PARTY-LICENSES` of `api` and `codec`, and needs network
+  (cargo-about 0.9.3: `cargo install --locked cargo-about@0.9.3 --features cli`; config in `backend/licenses/about.toml`).
+  The SPA's comes from its build (`frontend/spa/scripts/notices.ts`)
+- `codec` links libvips 8.15 or newer, built with lcms2 and with AVIF through aom, so its
+  build and tests need the development files (Debian and Ubuntu: `libvips-dev
+  libheif-plugin-aomenc libheif-plugin-aomdec`; Arch: `libvips libheif aom`)
+- Rust fuzz, part of the tests (a bounded run of the metadata reader, seeded with
+  `backend/common/tests/fixtures`), from `backend/common`:
+  `mkdir -p fuzz/corpus/read_image && cargo +nightly-2026-11-26 fuzz run --target x86_64-unknown-linux-gnu read_image fuzz/corpus/read_image tests/fixtures -- -max_total_time=60 -timeout=5 -rss_limit_mb=1024 -malloc_limit_mb=64 -max_len=131072`
+  (`rustup toolchain install nightly-2026-11-26 --profile minimal`; cargo-fuzz 0.13.2:
+  `cargo install --locked cargo-fuzz@0.13.2`)
+- OpenAPI document: `backend/api/openapi.json` is generated from the code and committed;
+  a test fails when it is stale. Regenerate: `UPDATE_OPENAPI=1 cargo test -p api --test http`
+- SQL offline data: `.sqlx/` is committed and every build uses it (`SQLX_OFFLINE` in
+  `.cargo/config.toml`); CI checks it is current. After changing a query or a migration,
+  from the repo root (sqlx-cli 0.9.1:
+  `cargo install --locked sqlx-cli@0.9.1 --no-default-features --features sqlite`):
+  `mkdir -p target/sqlx-dev && rm -f target/sqlx-dev/dev.sqlite && export DATABASE_URL=sqlite://$PWD/target/sqlx-dev/dev.sqlite && cargo sqlx database create && cargo sqlx migrate run --source backend/api/migrations && cargo sqlx prepare --workspace`
+- SPA install: `pnpm -C frontend/spa install --frozen-lockfile`
+- SPA format and lint: `pnpm -C frontend/spa format` (CI: `pnpm -C frontend/spa lint`)
+- SPA API client: `src/api` is gitignored and generated from `backend/api/openapi.json`; `dev`, `test`
+  and `build` do it first, alone it is `pnpm -C frontend/spa generate`
+- SPA test: `pnpm -C frontend/spa test` (the license check, then Vitest)
+- SPA build: `pnpm -C frontend/spa build` (Vite first: it compiles `messages/` into the gitignored
+  `src/paraglide`, which the type check needs)
+- End-to-end tests (Playwright, against `api` and `codec` built here, each test with its own
+  instance): `pnpm -C frontend/spa e2e` (once: `pnpm -C frontend/spa exec playwright install --only-shell chromium`)
+- Exit tests of each phase (`e2e/*.exit.ts`), against the images in the Compose stack, which it builds
+  first: `pnpm -C frontend/spa e2e:compose`
+- Images: `KURA_VERSION=dev docker compose -f deploy/backend/compose.yaml -f deploy/backend/compose.build.yaml build`
+
+## Dependencies
+- Exact versions only, each published at least one day before it is added.
+- Rust: declare it once in `[workspace.dependencies]` as `"=x.y.z"` and inherit it with
+  `workspace = true`. `.cargo/config.toml` sets `global-min-publish-age`; never bypass it
+  with `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE`. `Cargo.lock` is committed.
+- pnpm: `frontend/spa/pnpm-workspace.yaml` sets `saveExact` and `minimumReleaseAge`.
+  Never add `minimumReleaseAgeExclude`. `pnpm-lock.yaml` is committed.
+- `typescript` is TypeScript 6 under its side-by-side name, since the API client generator needs the
+  compiler API that 7 dropped; `tsc` is TypeScript 7, from `@typescript/native`.
+- GitHub Actions are pinned by commit SHA, with the tag in a comment. Base images are pinned by digest,
+  next to the tag; `node` is the version of `frontend/spa/.node-version`.
+- Licenses: only those of `design/licensing.md`, enforced by `.cargo/deny.toml` (Rust) and
+  `frontend/spa/scripts/licenses.ts` (pnpm, production dependencies). Those two lists and
+  the one in `backend/licenses/about.toml` are the same; change all three, and only on purpose.
+- A dependency published without its license file needs the one from its repository, or the
+  notices fail: a `clarify` in `backend/licenses/about.toml`, or `frontend/spa/licenses/<package>.txt`.
+
+## Working on a phase
+- Each phase is split into sub-steps in `./tmp/phase-<version>-steps.md`, with the rules
+  every round follows. Do only the current sub-step and leave every test green.
+- Build what `design/` says for that phase and nothing from a later one.
+- If the code exposes a gap or a contradiction in the spec, stop and ask.
+- Agents never commit, push or tag; the owner does.
+
 ## Working on the spec
 - The spec holds decisions only: no research notes, benchmarks, alternatives
-  considered or drafts. Those go in a scratch directory outside the repo.
+  considered or drafts. Those go in `./tmp/` (gitignored).
 - The roadmap changes only when the user decides: never add a feature, or move
   one between phases, on your own. New features come from user requests.
 - Prefer the simplest design with the least logic. No abstraction before a

@@ -1,0 +1,274 @@
+import { useQueryClient } from "@tanstack/react-query";
+import {
+  useWindowVirtualizer,
+  type VirtualItem,
+  type Virtualizer,
+} from "@tanstack/react-virtual";
+import {
+  useCallback,
+  useLayoutEffect,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
+import type { Bucket } from "@/api/types.gen";
+import type { MonthLayout } from "./layout";
+import { Month, monthLayout } from "./month";
+import { monthOptions } from "./month-query";
+
+/** Months drawn, and so loaded, beyond the window. */
+const OVERSCAN = 1;
+
+/** Every month in order, with the scroll of all of them from the start. */
+export function Grid({ months }: { months: readonly Bucket[] }) {
+  const list = useRef<HTMLDivElement>(null);
+  const [box, setBox] = useState<{ width: number; top: number }>();
+
+  useLayoutEffect(() => {
+    const element = list.current;
+    if (!element) {
+      return;
+    }
+    const measure = () => {
+      const { width, top } = element.getBoundingClientRect();
+      const next = {
+        width: Math.floor(width),
+        top: Math.round(top + window.scrollY),
+      };
+      setBox((box) =>
+        box?.width === next.width && box.top === next.top ? box : next,
+      );
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  return (
+    <div ref={list} className="max-sm:-mx-3">
+      {box && box.width > 0 && (
+        <Months months={months} width={box.width} top={box.top} />
+      )}
+    </div>
+  );
+}
+
+function Months({
+  months,
+  width,
+  top,
+}: {
+  months: readonly Bucket[];
+  width: number;
+  top: number;
+}) {
+  const queryClient = useQueryClient();
+  const virtualizer = useWindowVirtualizer({
+    count: months.length,
+    estimateSize: (index) => {
+      const bucket = months[index] as Bucket;
+      const { queryKey } = monthOptions(bucket.month);
+      const pages = queryClient.getQueryData(queryKey);
+      return monthLayout(bucket, pages, width).height;
+    },
+    getItemKey: useCallback(
+      (index: number) => months[index]?.month ?? index,
+      [months],
+    ),
+    scrollMargin: top,
+    overscan: OVERSCAN,
+    // Heights are given in layout effects, where React cannot flush.
+    useFlushSync: false,
+  });
+  const onLayout = useStableLayout(virtualizer, months, width);
+
+  return (
+    <div
+      className="relative [overflow-anchor:none]"
+      style={{ height: virtualizer.getTotalSize() }}
+    >
+      {virtualizer.getVirtualItems().map(({ key, index, start, size }) => {
+        const bucket = months[index];
+        return (
+          bucket && (
+            <section
+              key={key}
+              className="absolute inset-x-0"
+              style={{ top: start - top, height: size }}
+            >
+              <Month
+                bucket={bucket}
+                width={width}
+                top={start}
+                height={size}
+                onLayout={onLayout}
+              />
+            </section>
+          )
+        );
+      })}
+    </div>
+  );
+}
+
+type WindowVirtualizer = Virtualizer<Window, Element>;
+
+/** What is at the top of the window. */
+interface Place {
+  month: string;
+  /** How far into the month the window starts, and as a part of it. */
+  offset: number;
+  part: number;
+  /** The first photo of the line there, when it is loaded. */
+  assetId?: string;
+}
+
+/**
+ * Takes the height of each month as it loads or changes and keeps what is seen
+ * in place, also when the months or the width change. At the top of the grid
+ * nothing is kept, so new photos come into view.
+ */
+function useStableLayout(
+  virtualizer: WindowVirtualizer,
+  months: readonly Bucket[],
+  width: number,
+) {
+  const layouts = useRef(new Map<VirtualItem["key"], MonthLayout>());
+  const place = useRef<Place>(undefined);
+  const last = useRef({ width, months });
+  /** Where to scroll to once the page is as tall as its new heights. */
+  const target = useRef<number>(undefined);
+  const [, redraw] = useReducer((count: number) => count + 1, 0);
+
+  // A month whose end is seen under its unloaded part grows upward.
+  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (
+    item: VirtualItem,
+    _delta,
+    { scrollOffset, scrollRect },
+  ) => {
+    const top = scrollOffset ?? 0;
+    const bottom = top + (scrollRect?.height ?? 0);
+    const loadedEnd = item.start + loadedHeight(layouts.current.get(item.key));
+    return item.start < top && loadedEnd <= top && item.end < bottom;
+  };
+
+  const scrollTo = useCallback(
+    (offset: number) => {
+      const isThere = Math.abs(offset - window.scrollY) < 1;
+      if (isThere && target.current === undefined) {
+        return;
+      }
+      target.current = offset;
+      // Draws the months there, and not those now at the old offset.
+      virtualizer.scrollOffset = offset;
+      redraw();
+    },
+    [virtualizer],
+  );
+
+  const remember = useCallback(() => {
+    if (target.current !== undefined) {
+      return;
+    }
+    const top = window.scrollY;
+    const item = virtualizer.getVirtualItemForOffset(top);
+    if (!item || (item.index === 0 && top <= item.start)) {
+      place.current = undefined;
+      return;
+    }
+    const line = lineAt(layouts.current.get(item.key), top - item.start);
+    place.current = {
+      month: String(item.key),
+      offset: top - item.start,
+      part: (top - item.start) / item.size,
+      assetId: line?.cells[0]?.asset.id,
+    };
+  }, [virtualizer]);
+
+  useLayoutEffect(() => {
+    const isNewWidth = last.current.width !== width;
+    const areNewMonths = last.current.months !== months;
+    last.current = { width, months };
+    if (isNewWidth || areNewMonths) {
+      if (isNewWidth) {
+        virtualizer.measure();
+      }
+      // Takes the new heights now.
+      virtualizer.getTotalSize();
+      const { month, offset, part } = place.current ?? {};
+      const index = months.findIndex((bucket) => bucket.month === month);
+      const item = virtualizer.measurementsCache[index];
+      if (item && offset !== undefined && part !== undefined) {
+        const into = isNewWidth ? part * item.size : offset;
+        scrollTo(item.start + into);
+      } else if (isNewWidth || target.current !== undefined) {
+        redraw();
+      }
+    } else if (target.current !== undefined) {
+      window.scrollTo(0, target.current);
+      target.current = undefined;
+      redraw();
+    } else {
+      remember();
+    }
+  });
+
+  useLayoutEffect(() => {
+    window.addEventListener("scroll", remember, { passive: true });
+    return () => window.removeEventListener("scroll", remember);
+  }, [remember]);
+
+  return useCallback(
+    (month: string, layout: MonthLayout | undefined) => {
+      const before = layouts.current.get(month);
+      if (!layout) {
+        layouts.current.delete(month);
+        return;
+      }
+      const index = months.findIndex((bucket) => bucket.month === month);
+      // With a new width every height is about to be taken again.
+      const isSameWidth = last.current.width === width;
+      if (index !== -1 && isSameWidth) {
+        virtualizer.resizeItem(index, layout.height);
+      }
+      layouts.current.set(month, layout);
+      const { assetId } = place.current ?? {};
+      if (isSameWidth && before && place.current?.month === month && assetId) {
+        const oldTop = topOf(before, assetId);
+        const newTop = topOf(layout, assetId);
+        if (oldTop !== undefined && newTop !== undefined && oldTop !== newTop) {
+          const shift = newTop - oldTop;
+          place.current.offset += shift;
+          scrollTo((target.current ?? window.scrollY) + shift);
+        }
+      }
+    },
+    [virtualizer, months, width, scrollTo],
+  );
+}
+
+function loadedHeight(layout: MonthLayout | undefined): number {
+  return layout ? layout.height - layout.restHeight : 0;
+}
+
+/** The line `offset` falls on, if it is loaded. */
+function lineAt(layout: MonthLayout | undefined, offset: number) {
+  let end = 0;
+  return layout?.lines.find((line) => {
+    end += line.height;
+    return offset < end;
+  });
+}
+
+/** Where the line of an asset starts in its month. */
+function topOf(layout: MonthLayout, assetId: string): number | undefined {
+  let top = 0;
+  for (const line of layout.lines) {
+    if (line.cells.some(({ asset }) => asset.id === assetId)) {
+      return top;
+    }
+    top += line.height;
+  }
+  return undefined;
+}

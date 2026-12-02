@@ -1,0 +1,127 @@
+import { QueryClientProvider } from "@tanstack/react-query";
+import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
+import { renderToString } from "react-dom/server";
+import { beforeEach, expect, test, vi } from "vitest";
+import { client } from "@/api/client.gen";
+import { overwriteGetLocale } from "@/paraglide/runtime";
+import { configureApi, createQueryClient } from "./query";
+import { createAppRouter } from "./router";
+import { createUploads } from "./uploads/uploads";
+
+// They live on the browser's storage; the end-to-end tests cover them.
+vi.mock("@/components/language-selector", () => ({
+  LanguageSelector: () => null,
+}));
+vi.mock("@/grid/timeline", () => ({ Timeline: () => null }));
+vi.mock("@/viewer/viewer", () => ({ Viewer: () => null }));
+
+vi.stubGlobal("window", new EventTarget());
+const uploads = createUploads(() => {});
+vi.unstubAllGlobals();
+
+const session = { start: vi.fn(), finish: vi.fn(), lost: vi.fn() };
+
+/** What `api` answers: who is signed in, and whether setup is needed. */
+let me: () => Response;
+let needsSetup: boolean;
+
+beforeEach(() => {
+  overwriteGetLocale(() => "en");
+  me = signedOut;
+  needsSetup = false;
+  configureApi(session.lost);
+  client.setConfig({
+    baseUrl: "https://photos.example.com",
+    fetch: async (request) => {
+      const { pathname } = new URL((request as Request).url);
+      switch (pathname) {
+        case "/api/v1/me":
+          return me();
+        case "/api/v1/setup":
+          return Response.json({ needed: needsSetup });
+        default:
+          throw new TypeError(`no request expected to ${pathname}`);
+      }
+    },
+  });
+});
+
+function signedIn(name: string) {
+  return () => Response.json({ name, is_owner: true });
+}
+
+function signedOut() {
+  return new Response(null, { status: 401 });
+}
+
+/** The page at `path`. Redirects need a browser: see the end-to-end tests. */
+async function open(path: string) {
+  const queryClient = createQueryClient();
+  const history = createMemoryHistory({ initialEntries: [path] });
+  const router = createAppRouter(queryClient, session, uploads, history);
+  await router.load();
+  const html = renderToString(
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  return {
+    html,
+    routes: router.state.matches.map(({ routeId }) => routeId),
+  };
+}
+
+test("the photos are the home, inside the shell", async () => {
+  me = signedIn("élise");
+  const { html, routes } = await open("/");
+  expect(routes).toEqual([
+    "__root__",
+    "/shell",
+    "/shell/photos",
+    "/shell/photos/",
+  ]);
+  expect(html).toContain("Photos");
+  expect(html).toContain("Upload");
+  expect(html).toContain(">É<");
+});
+
+test("the viewer is nested under the photos", async () => {
+  me = signedIn("ana");
+  const { html, routes } = await open("/photos/0193");
+  expect(routes.at(-2)).toBe("/shell/photos");
+  expect(routes.at(-1)).toBe("/shell/photos/photos/$assetId");
+  expect(html).toContain('aria-current="page"');
+});
+
+test("the login and the setup need no session", async () => {
+  const login = await open("/login");
+  expect(login.html).toContain("Forgot your password?");
+  expect(login.html).not.toContain("Upload");
+  needsSetup = true;
+  const setup = await open("/setup");
+  expect(setup.html).toContain("docker compose logs api");
+  expect(setup.html).not.toContain("Upload");
+});
+
+test("any other address is not found", async () => {
+  for (const path of ["/nothing", "/photos", "/photos/0193/more"]) {
+    const { html } = await open(path);
+    expect(html, path).toContain("Nothing here");
+    expect(html, path).not.toContain("Upload");
+  }
+});
+
+test.each([
+  ["/", "Upload"],
+  ["/login", "Source code"],
+])("%s says why it cannot load, in its place", async (path, place) => {
+  const errors = [{ code: "auth.busy", message: "" }];
+  me = () => Response.json({ errors }, { status: 429 });
+  const { html } = await open(path);
+  expect(html).toContain("Too many attempts, wait a moment.");
+  expect(html).toContain("Try again");
+  expect(html).toContain(place);
+  expect(html).not.toContain("Account menu");
+  expect(html).not.toContain("<form");
+  expect(html.match(/<main/g)).toHaveLength(1);
+});

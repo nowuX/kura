@@ -72,6 +72,7 @@ Every error code the API returns, with its status. The format (`code`, `field`, 
 ## Answers without a code
 
 - `401` without a valid token, and `404` for whatever does not exist or the caller cannot see, public links included: neither says more on purpose.
+- `405` for a method the route does not have.
 - `404` for `POST /api/v1/setup` once a user exists ([accounts](accounts.md#owner-and-setup)), and for a malformed id in a path.
 - The worker API (`/internal/v1`) answers with bare statuses: its only client is `codec`, and this table is the public contract ([pipeline](pipeline.md)).
 - `421` in [Profile C](security.md#profile-c-plain-http) for a `Host` that matches neither `public_url` nor `lan_url`.

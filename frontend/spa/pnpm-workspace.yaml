@@ -1,0 +1,5 @@
+# pnpm settings for the SPA (a single project, not a workspace of several).
+# Dependencies are saved with exact versions and only resolve to releases
+# published at least one day ago (minutes).
+saveExact: true
+minimumReleaseAge: 1440

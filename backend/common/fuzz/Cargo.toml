@@ -1,0 +1,26 @@
+# Fuzz targets for `common`, run with cargo-fuzz on a pinned nightly (see
+# AGENTS.md). Its own workspace: it never builds with the product and ships
+# in no artifact.
+[package]
+name = "common-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+common = { path = ".." }
+libfuzzer-sys = "=0.4.13"
+
+[[bin]]
+name = "read_image"
+path = "fuzz_targets/read_image.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
+members = ["."]

@@ -1,0 +1,128 @@
+import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { test as base } from "@playwright/test";
+import { freePort, type Instance } from "./instance";
+
+const run = promisify(execFile);
+
+const DEPLOY = join(import.meta.dirname, "../../../deploy/backend");
+const FILES = [
+  join(DEPLOY, "compose.yaml"),
+  join(DEPLOY, "compose.build.yaml"),
+  join(import.meta.dirname, "compose.test.yaml"),
+];
+/** Who the containers run as, and owns what they mount. */
+const KURA_USER = "65532:65532";
+const START_TIMEOUT_MS = 60_000;
+const MAX_OUTPUT = 16 * 1024 * 1024;
+
+interface Fixtures {
+  /** Of one test, removed after it. */
+  folder: string;
+  stack: Stack;
+}
+
+/** The images in the Compose stack, set up as deploy/backend/README.md says. */
+export interface Stack extends Instance {
+  compose: (...args: string[]) => Promise<string>;
+}
+
+export const test = base.extend<Fixtures>({
+  // biome-ignore lint/correctness/noEmptyPattern: Playwright reads the fixtures from the pattern
+  folder: async ({}, use) => {
+    const folder = await mkdtemp(join(tmpdir(), "kura-compose-"));
+    await use(folder);
+    await own(folder, `${process.getuid?.()}:${process.getgid?.()}`, ".");
+    await rm(folder, { recursive: true, force: true });
+  },
+  stack: [
+    async ({ folder }, use, testInfo) => {
+      const port = await freePort();
+      const url = `http://localhost:${port}`;
+      const compose = composeIn(folder, port);
+      let isFine = false;
+      await setUp(folder, url);
+      try {
+        await compose("up", "--detach", "--no-build", "--wait");
+        const log = await compose("logs", "--no-color", "api");
+        const [setupCode] = /\b[0-9a-f]{32}\b/.exec(log) ?? [];
+        if (setupCode === undefined) {
+          throw new Error(`no setup code:\n${log}`);
+        }
+        await use({ url, setupCode, compose });
+        isFine = testInfo.status === testInfo.expectedStatus;
+      } finally {
+        try {
+          if (!isFine) {
+            const body = await compose("logs", "--no-color");
+            await testInfo.attach("compose.log", { body });
+          }
+        } finally {
+          await compose("down", "--volumes");
+        }
+      }
+    },
+    { timeout: START_TIMEOUT_MS },
+  ],
+});
+
+function composeIn(folder: string, port: number): Stack["compose"] {
+  const project = `kura-test-${randomBytes(4).toString("hex")}`;
+  const files = FILES.flatMap((file) => ["--file", file]);
+  const env = {
+    ...process.env,
+    KURA_VERSION: "test",
+    KURA_BIND_IP: "127.0.0.1",
+    KURA_PORT: String(port),
+  };
+  return async (...args) => {
+    const { stdout } = await run(
+      "docker",
+      [
+        ...["compose", "--project-name", project],
+        ...["--project-directory", folder, ...files, ...args],
+      ],
+      { env, maxBuffer: MAX_OUTPUT },
+    );
+    return stdout;
+  };
+}
+
+async function setUp(folder: string, url: string) {
+  for (const path of ["api", "codec", "secrets", "data/library"]) {
+    await mkdir(join(folder, path), { recursive: true });
+  }
+  for (const service of ["api", "codec"]) {
+    const example = await readFile(
+      join(DEPLOY, service, "kura.example.toml"),
+      "utf8",
+    );
+    const config = join(folder, service, "kura.toml");
+    await writeFile(config, example.replace("https://photos.example.com", url));
+    await chmod(config, 0o644);
+  }
+  const token = randomBytes(32).toString("hex");
+  await writeFile(join(folder, "secrets/codec_token"), token, { mode: 0o600 });
+  await chmod(join(folder, "data"), 0o700);
+  await own(folder, KURA_USER, "data", "secrets/codec_token");
+}
+
+/** Only root can: a container of its own does it, with no network. */
+async function own(folder: string, user: string, ...paths: string[]) {
+  await run("docker", [
+    ...["run", "--rm", "--network", "none", "--user", "0:0"],
+    ...["--volume", `${folder}:/kura`, "--entrypoint", "chown", "kura-codec"],
+    ...["--recursive", user, ...paths.map((path) => `/kura/${path}`)],
+  ]);
+}

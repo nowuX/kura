@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE jobs\n             SET state = 'queued', run_after = ?1, worker_id = NULL, lease_hash = NULL,\n                 leased_at = NULL, lease_expires_at = NULL\n             WHERE id = ?2 AND state = 'leased' AND lease_hash = ?3 AND lease_expires_at > ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "f9b88b0386be29841ea6da1387a0f4044436c830e7c54f60c5d74792b5bb4a51"
+}

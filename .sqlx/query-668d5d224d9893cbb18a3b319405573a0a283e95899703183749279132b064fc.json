@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE tokens SET last_used_at = ?, expires_at = COALESCE(?, expires_at) WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "668d5d224d9893cbb18a3b319405573a0a283e95899703183749279132b064fc"
+}

@@ -1,0 +1,14 @@
+# The resolver only picks crate versions published at least one day ago.
+# Never bypass it with CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE.
+[registry]
+global-min-publish-age = "1 day"
+
+# sqlx checks queries against the committed `.sqlx/` data, so a build never
+# needs a database; `cargo sqlx prepare` overrides it to regenerate that data.
+[env]
+SQLX_OFFLINE = "true"
+# SQLite's memory statistics take a global lock per allocation, which makes
+# concurrent reads slower than one at a time (design/data-model.md).
+LIBSQLITE3_FLAGS = "-DSQLITE_DEFAULT_MEMSTATUS=0"
+# Clippy does not look for its config (clippy.toml) in this folder by itself.
+CLIPPY_CONF_DIR = { value = ".cargo", relative = true }

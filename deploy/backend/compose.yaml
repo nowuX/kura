@@ -1,0 +1,75 @@
+# Kura on one machine (design/deployment.md, profile A). Set up as README.md says.
+name: kura
+
+# Both containers run as the same user, which owns data/ and the token. To use another,
+# change it in both and in the volume below, remove that volume and change their owner.
+services:
+  api:
+    image: ghcr.io/nowux/kura-api:${KURA_VERSION:?Set KURA_VERSION in .env}
+    pull_policy: missing
+    restart: unless-stopped
+    ports:
+      - "${KURA_BIND_IP:-127.0.0.1}:${KURA_PORT:-8080}:8080"
+    volumes:
+      - ./api/kura.toml:/etc/kura/kura.toml:ro
+      - ./secrets/codec_token:/run/secrets/codec_token:ro
+      - ./data:/data
+      - workers:/run/kura
+    networks:
+      - default
+    healthcheck:
+      test: ["CMD", "api", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      start_interval: 1s
+    user: "65532:65532"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ulimits:
+      core: 0
+
+  codec:
+    image: ghcr.io/nowux/kura-codec:${KURA_VERSION:?Set KURA_VERSION in .env}
+    pull_policy: missing
+    restart: unless-stopped
+    # So it stops before `api` and can release its jobs.
+    depends_on:
+      - api
+    volumes:
+      - ./codec/kura.toml:/etc/kura/kura.toml:ro
+      - ./secrets/codec_token:/run/secrets/codec_token:ro
+      - ./data/library:/data/library:ro
+      - workers:/run/kura:ro
+    tmpfs:
+      - /tmp:size=16m
+    network_mode: none
+    mem_limit: 4g
+    memswap_limit: 4g
+    user: "65532:65532"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ulimits:
+      core: 0
+
+volumes:
+  # The worker API's socket.
+  workers:
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=1m,uid=65532,gid=65532,mode=0700
+
+networks:
+  # Fixed, so the address `api` sees a proxy at never changes (trusted_proxies).
+  default:
+    ipam:
+      config:
+        - subnet: 172.16.57.0/24
+          gateway: 172.16.57.1

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE jobs\n         SET state = ?1, attempts = ?2, run_after = COALESCE(?3, run_after), error = ?4,\n             worker_id = NULL, lease_hash = NULL, leased_at = NULL, lease_expires_at = NULL\n         WHERE id = ?5",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "7930f7a6c0fe635c3c3e07827bf414c80e17cc5530c5d7ea186640167ac28983"
+}

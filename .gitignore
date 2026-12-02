@@ -1,10 +1,17 @@
 # Rust (one Cargo workspace at the root).
 # Cargo.lock and .sqlx/ (sqlx offline query data) are committed.
 /target/
+# Fuzzing builds, the growing corpus and crash artifacts (seeds live in tests/fixtures).
+/backend/common/fuzz/target/
+/backend/common/fuzz/corpus/
+/backend/common/fuzz/artifacts/
+/backend/common/fuzz/coverage/
 
 # Frontend (frontend/spa). pnpm-lock.yaml is committed.
 node_modules/
 /frontend/spa/dist/
+# The API client, generated from backend/api/openapi.json. src/paraglide ignores itself.
+/frontend/spa/src/api/
 /frontend/spa/coverage/
 /frontend/spa/test-results/
 /frontend/spa/playwright-report/

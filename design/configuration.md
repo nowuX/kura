@@ -6,15 +6,17 @@ Where every tunable value lives. Each one lives in exactly one place, `kura.toml
 
 ## `kura.toml`
 
-Each binary reads its own file once, at start; a change takes a restart. A malformed value, a value outside its range or an unknown key makes the binary refuse to start, naming the key (an IPv6 `listen` address included), so a typo never falls back to a default unnoticed. Sizes accept `KiB`/`MiB`/`GiB`/`TiB`, and durations `s`, `m` and `h` (`90s`, `15m`, `2h`).
+Each binary reads its own file once, at start, from `/etc/kura/kura.toml` or the path given with `--config <path>`; a change takes a restart. A malformed value, a value outside its range or an unknown key makes the binary refuse to start, naming the key (an IPv6 `listen` address included), so a typo never falls back to a default unnoticed. Sizes accept `KiB`/`MiB`/`GiB`/`TiB`, and durations `s`, `m` and `h` (`90s`, `15m`, `2h`).
 
 | Binary | Keys |
 |---|---|
-| `api` | `public_url`, `lan_url` ([Profile C](deployment.md) only: the address on the home network), `listen` (public HTTP address, IPv4), `trusted_proxies`, `data_dir`, `max_upload_size`, `min_free_space`, `max_image_pixels`, `trash_retention_days` (30 by default, 1–3650, applied at the next daily purge to everything already in the trash, [deletion](deletion.md#trash-and-purge)), the [`[limits]`](#limits), `[workers] socket` (path of the worker API's Unix socket, in a volume shared with the workers, [deployment](deployment.md)) and a `token_file` per worker kind, and from 1.0 `[[oidc]]` providers (`id`, `name`, `issuer`, `client_id`, `client_secret_file`, [oidc](oidc.md)) |
+| `api` | `public_url`, `lan_url` ([Profile C](deployment.md) only: the address on the home network), `listen` (public HTTP address, IPv4), `trusted_proxies`, `data_dir`, `web_dir` (folder of the SPA build, [deployment](deployment.md)), `max_upload_size`, `min_free_space`, `max_image_pixels`, `trash_retention_days` (30 by default, 1–3650, applied at the next daily purge to everything already in the trash, [deletion](deletion.md#trash-and-purge)), the [`[limits]`](#limits), `[workers] socket` (path of the worker API's Unix socket, in a volume shared with the workers, [deployment](deployment.md)) and a `token_file` per worker kind, and from 1.0 `[[oidc]]` providers (`id`, `name`, `issuer`, `client_id`, `client_secret_file`, [oidc](oidc.md)) |
 | `codec` | `api_socket` (the worker API's Unix socket), `token_file`, `data_dir`, `concurrency` (`max_image_pixels` comes from `api` with each job) |
 | `edge` (planned) | `[edge] api`, `dir`, `max_size` ([edge](edge.md)) |
 
-Defaults not given here are set when implementing, from measurements.
+- Required: `public_url` and every `token_file`. Defaults: `listen` `0.0.0.0:8080`, `data_dir` `/data`, `web_dir` `/usr/share/kura/web`, `[workers] socket` and `api_socket` `/run/kura/workers.sock`, `trusted_proxies` empty, `concurrency` the physical CPU cores. `concurrency` ranges from 1 to 64, the most slots a claim may ask for ([pipeline](pipeline.md)).
+- `public_url` is an `http` or `https` origin only: scheme, host and optional port. A duration is one whole number and one unit (`90s`, not `1m30s`).
+- Defaults not given here are set when implementing, from measurements.
 
 ## Limits
 
@@ -31,10 +33,10 @@ Defaults not given here are set when implementing, from measurements.
 | `uploads_per_user` | 16 | 1–64 | Uploads in progress at once ([ingest](ingest.md#upload-gates)); `GET /api/v1/server` returns it, so the web and the CLI stay below it |
 | `zip_downloads_per_user` (1.0) | 2 | 1–16 | ZIP downloads streaming at once, unused tickets included ([API](api.md#assets)) |
 | `sse_streams_per_user` | 20 | 1–100 | Open event streams; another closes the oldest ([events](events.md)) |
-| `job_deadline` | set by measuring | 1m–6h | Maximum run time of a `codec` job, sent with each job ([pipeline](pipeline.md)) |
+| `job_deadline` | 2m | 1m–6h | Maximum run time of a `codec` job, sent with each job ([pipeline](pipeline.md)) |
 
 - Lowering a limit deletes nothing: it only refuses what would go past it. Sessions over a lower `sessions_per_user` end, least recently used first, at the user's next sign-in; a shorter `session_lifetime_days` applies to every session from its next use.
-- The `job_deadline` default is the measured worst real case on the [reference hardware](README.md), with the release's derived image settings; slower hardware (a single-board computer) raises it.
+- The `job_deadline` default is six times the measured worst real case on the [reference hardware](README.md), with the release's derived image settings: four 200 MP progressive JPEGs at once take 19 s each. Hardware more than six times slower raises it.
 
 ```toml
 [limits]

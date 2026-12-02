@@ -89,8 +89,9 @@ stateDiagram-v2
 - `api` enforces it: on start it checks the filesystem type of the DB folder (`statfs`) and refuses to start on a network filesystem, naming the path and the detected type.
 
 ## Connections
-- **One writer connection**: inside `api`, every write goes through a single connection (a pool of one) and every write transaction starts with `BEGIN IMMEDIATE`; reads use a separate read-only pool. Writes then queue in `api` instead of failing: with several writing connections, a transaction that reads and then writes gets `SQLITE_BUSY` at once when another one holds the write lock, since SQLite does not wait there.
+- **One writer connection**: inside `api`, every write goes through a single connection (a pool of one) and every write transaction starts with `BEGIN IMMEDIATE`; reads use a separate read-only pool of 4 (measured with 100,000 assets: more connections bring no more throughput, only memory). SQLite is built without its memory statistics (`SQLITE_DEFAULT_MEMSTATUS=0`), whose global lock makes four concurrent timeline reads slower than one at a time. Writes then queue in `api` instead of failing: with several writing connections, a transaction that reads and then writes gets `SQLITE_BUSY` at once when another one holds the write lock, since SQLite does not wait there.
 - `busy_timeout` is set on every connection, for the one writer outside the service, the recovery subcommand ([accounts](accounts.md#owner-and-setup)).
+- `temp_store = MEMORY` on every connection: the container has a read-only root and no `/tmp` ([deployment](deployment.md)), so a large sort would have nowhere to write its temporary file.
 - WAL with `synchronous = NORMAL`: a power cut can undo the last commits, never corrupt the DB. An upload undone that way counts as interrupted, and a token revoked just before the cut can work again until it is revoked once more.
 
 ## Migrations

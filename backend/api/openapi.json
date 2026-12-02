@@ -1,0 +1,934 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Kura API",
+    "description": "The public API of Kura.",
+    "license": {
+      "name": "AGPL-3.0-or-later",
+      "identifier": "AGPL-3.0-or-later"
+    },
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/api/v1/assets": {
+      "post": {
+        "tags": [
+          "assets"
+        ],
+        "summary": "Uploads one file, the raw request body, into the caller's library.",
+        "operationId": "upload",
+        "parameters": [
+          {
+            "name": "filename",
+            "in": "query",
+            "description": "The file's name, up to 1024 bytes of UTF-8",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "mtime",
+            "in": "query",
+            "description": "The file's modification time, Unix milliseconds",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "tz",
+            "in": "query",
+            "description": "The client's IANA time zone",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "$ref": "#/components/schemas/FileBytes"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Asset"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "request.invalid, asset.empty or asset.filename_too_long",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid token, or it stopped being valid during the upload"
+          },
+          "403": {
+            "description": "request.origin_invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "asset.duplicate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "411": {
+            "description": "request.length_required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "asset.unsupported_format",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/assets/{id}": {
+      "get": {
+        "tags": [
+          "assets"
+        ],
+        "summary": "One asset's detail.",
+        "description": "# Errors\n\n`404` when the caller may not see it, or `500 server.internal` when the\ndatabase fails.",
+        "operationId": "detail",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The asset's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetDetail"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid token"
+          },
+          "404": {
+            "description": "No such asset, or not the caller's to see"
+          }
+        }
+      }
+    },
+    "/api/v1/assets/{id}/preview": {
+      "get": {
+        "tags": [
+          "media"
+        ],
+        "summary": "An asset's preview.",
+        "description": "# Errors\n\n`404` when the caller may not see it or there is no preview yet, or\n`500 server.internal` when the database fails.",
+        "operationId": "preview",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The asset's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "v",
+            "in": "query",
+            "description": "The hash of the preview",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The image, WebP or AVIF",
+            "content": {
+              "image/*": {}
+            }
+          },
+          "206": {
+            "description": "The range asked for",
+            "content": {
+              "image/*": {}
+            }
+          },
+          "302": {
+            "description": "`v` is missing or stale: to the current URL"
+          },
+          "304": {
+            "description": "`If-None-Match` names the image"
+          },
+          "401": {
+            "description": "No valid token"
+          },
+          "404": {
+            "description": "No such asset, not the caller's to see, or no image yet"
+          },
+          "416": {
+            "description": "The range is outside the image"
+          }
+        }
+      }
+    },
+    "/api/v1/assets/{id}/thumb": {
+      "get": {
+        "tags": [
+          "media"
+        ],
+        "summary": "An asset's thumbnail.",
+        "description": "# Errors\n\n`404` when the caller may not see it or there is no thumbnail yet, or\n`500 server.internal` when the database fails.",
+        "operationId": "thumb",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The asset's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "v",
+            "in": "query",
+            "description": "The hash of the thumbnail",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The image, WebP or AVIF",
+            "content": {
+              "image/*": {}
+            }
+          },
+          "206": {
+            "description": "The range asked for",
+            "content": {
+              "image/*": {}
+            }
+          },
+          "302": {
+            "description": "`v` is missing or stale: to the current URL"
+          },
+          "304": {
+            "description": "`If-None-Match` names the image"
+          },
+          "401": {
+            "description": "No valid token"
+          },
+          "404": {
+            "description": "No such asset, not the caller's to see, or no image yet"
+          },
+          "416": {
+            "description": "The range is outside the image"
+          }
+        }
+      }
+    },
+    "/api/v1/auth/login": {
+      "post": {
+        "tags": [
+          "session"
+        ],
+        "summary": "Signs in. Wrong user name, wrong password and an inactive user all answer\nthe same `401 auth.invalid_credentials` in the same time: an unknown or\ninactive user is checked against a fixed dummy hash.",
+        "description": "# Errors\n\n`400 request.invalid`, `401 auth.invalid_credentials`, `403\nrequest.origin_invalid`, `429 auth.busy` or `500 server.internal`.",
+        "operationId": "login",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Signed in (session cookie set)"
+          },
+          "400": {
+            "description": "request.invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "auth.invalid_credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "request.origin_invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "auth.busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/logout": {
+      "post": {
+        "tags": [
+          "session"
+        ],
+        "summary": "Signs out: revokes the token that made the request (session or API key),\ncloses its event streams, clears the cookie and the browser's cache, so cached thumbnails do not stay\non a shared computer.",
+        "description": "# Errors\n\n`500 server.internal` when the database fails.",
+        "operationId": "logout",
+        "responses": {
+          "204": {
+            "description": "Signed out"
+          },
+          "401": {
+            "description": "No valid token"
+          },
+          "403": {
+            "description": "request.origin_invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/events": {
+      "get": {
+        "tags": [
+          "events"
+        ],
+        "summary": "The events of the caller's assets, until the stream is closed. Each\n`asset.created` and `asset.updated` carries\n`{ \"assets\": [{ \"id\", \"capture_month\", \"upload_month\" }] }`.",
+        "operationId": "events",
+        "responses": {
+          "200": {
+            "description": "The stream",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid token"
+          }
+        }
+      }
+    },
+    "/api/v1/me": {
+      "get": {
+        "tags": [
+          "account"
+        ],
+        "summary": "The signed-in user.",
+        "description": "# Errors\n\n`500 server.internal` when the database fails.",
+        "operationId": "me",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Me"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid token"
+          }
+        }
+      }
+    },
+    "/api/v1/server": {
+      "get": {
+        "tags": [
+          "account"
+        ],
+        "summary": "The server's version.",
+        "operationId": "server",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Server"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid token"
+          }
+        }
+      }
+    },
+    "/api/v1/setup": {
+      "get": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Whether setup is still needed: true only while the instance has no users.",
+        "description": "# Errors\n\n`500 server.internal` when the database fails.",
+        "operationId": "status",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SetupStatus"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Creates the owner and signs it in. Checks, in order: `Origin` before the\nbody; a user already exists (`404`); the code, in constant time; the name\nand password rules; argon2id; then the transaction, whose own check that no\nuser exists also answers `404`. So nobody without the code spends hashing.",
+        "description": "# Errors\n\nSee the responses: [`SetupError::Done`] is the bare `404`.",
+        "operationId": "create_owner",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The owner exists and is signed in (session cookie set)"
+          },
+          "400": {
+            "description": "A malformed body, or a name or password the rules refuse",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "request.origin_invalid or setup.invalid_code",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The instance already has its owner"
+          },
+          "429": {
+            "description": "auth.busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/timeline/buckets": {
+      "get": {
+        "tags": [
+          "timeline"
+        ],
+        "summary": "Every month with its asset count.",
+        "description": "# Errors\n\n`500 server.internal` when the database fails.",
+        "operationId": "buckets",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Buckets"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid token"
+          }
+        }
+      }
+    },
+    "/api/v1/timeline/buckets/{month}": {
+      "get": {
+        "tags": [
+          "timeline"
+        ],
+        "summary": "One month's assets, at most 1000 per page.",
+        "description": "# Errors\n\n`400 request.invalid` for a malformed month or cursor, or\n`500 server.internal` when the database fails.",
+        "operationId": "bucket",
+        "parameters": [
+          {
+            "name": "month",
+            "in": "path",
+            "description": "`YYYY-MM`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The previous page's next_cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BucketPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "request.invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid token"
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "tags": [
+          "health"
+        ],
+        "summary": "Whether this instance is serving.",
+        "operationId": "health",
+        "responses": {
+          "200": {
+            "description": "The instance is serving"
+          },
+          "503": {
+            "description": "The instance is stopping or its database does not answer"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Asset": {
+        "type": "object",
+        "description": "An asset as a timeline shows it.",
+        "required": [
+          "id",
+          "captured_at",
+          "width",
+          "height",
+          "type",
+          "state"
+        ],
+        "properties": {
+          "captured_at": {
+            "type": "string",
+            "description": "The local capture date-time, `YYYY-MM-DDTHH:MM:SS.sss`."
+          },
+          "height": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Display height in pixels.",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/AssetState"
+          },
+          "thumbhash": {
+            "type": "string",
+            "description": "The ThumbHash in base64, once `ready`."
+          },
+          "type": {
+            "$ref": "#/components/schemas/AssetType"
+          },
+          "v": {
+            "type": "string",
+            "description": "The thumbnail's `v`, once `ready`."
+          },
+          "width": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Display width in pixels.",
+            "minimum": 0
+          }
+        }
+      },
+      "AssetDetail": {
+        "type": "object",
+        "description": "What the viewer needs of an asset beyond its timeline item.",
+        "required": [
+          "file_name",
+          "type",
+          "captured_at",
+          "uploaded_at"
+        ],
+        "properties": {
+          "captured_at": {
+            "type": "string",
+            "description": "The local capture date-time, `YYYY-MM-DDTHH:MM:SS.sss`."
+          },
+          "file_name": {
+            "type": "string"
+          },
+          "preview_v": {
+            "type": "string",
+            "description": "The preview's `v`, once there is one."
+          },
+          "type": {
+            "$ref": "#/components/schemas/AssetType"
+          },
+          "uploaded_at": {
+            "type": "string",
+            "description": "When it was uploaded, RFC 3339 in UTC."
+          }
+        }
+      },
+      "AssetState": {
+        "type": "string",
+        "description": "Whether an asset's thumbnail and preview can be shown.",
+        "enum": [
+          "processing",
+          "ready",
+          "failed"
+        ]
+      },
+      "AssetType": {
+        "type": "string",
+        "description": "What an asset is.",
+        "enum": [
+          "photo"
+        ]
+      },
+      "Bucket": {
+        "type": "object",
+        "description": "A month with assets.",
+        "required": [
+          "month",
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "month": {
+            "type": "string",
+            "description": "`YYYY-MM`."
+          }
+        }
+      },
+      "BucketPage": {
+        "type": "object",
+        "description": "A page of a month's assets, newest first.",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Asset"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Asks for the next page; null on the last one."
+          }
+        }
+      },
+      "Buckets": {
+        "type": "object",
+        "description": "Every month with assets, newest first.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Bucket"
+            }
+          }
+        }
+      },
+      "ErrorBody": {
+        "type": "object",
+        "description": "The body of every error answer.",
+        "required": [
+          "errors"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorEntry"
+            }
+          }
+        }
+      },
+      "ErrorEntry": {
+        "type": "object",
+        "description": "One error: a stable `code` (listed in design/errors.md), the form `field`\nit belongs to when there is one, and an English `message`.",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "asset_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Only on `asset.duplicate`: the asset the user already has."
+          },
+          "code": {
+            "type": "string"
+          },
+          "field": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Only on `server.internal`: the id the details are logged under."
+          },
+          "retry_after": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Only on `auth.*` waits: seconds to wait before trying again.",
+            "minimum": 0
+          }
+        }
+      },
+      "FileBytes": {
+        "type": "string",
+        "format": "binary",
+        "description": "The raw bytes of a file, streamed as the request body."
+      },
+      "LoginKind": {
+        "type": "string",
+        "description": "What a sign-in creates. API keys (`api_key`, for the CLI) come later.",
+        "enum": [
+          "session"
+        ]
+      },
+      "LoginRequest": {
+        "type": "object",
+        "description": "A sign-in with a user name and password. `Debug` never shows the password.",
+        "required": [
+          "user",
+          "password",
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/LoginKind"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A label for an API key; a session is named from its `User-Agent`."
+          },
+          "password": {
+            "type": "string"
+          },
+          "user": {
+            "type": "string"
+          }
+        }
+      },
+      "Me": {
+        "type": "object",
+        "description": "The signed-in user, for the web to decide which screens to show.",
+        "required": [
+          "name",
+          "is_owner"
+        ],
+        "properties": {
+          "is_owner": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "Server": {
+        "type": "object",
+        "description": "What clients need from the server; more fields arrive with their keys.",
+        "required": [
+          "version"
+        ],
+        "properties": {
+          "version": {
+            "type": "string",
+            "description": "The exact release, shown only to signed-in users."
+          }
+        }
+      },
+      "SetupRequest": {
+        "type": "object",
+        "description": "The owner to create, with the code from the server log. `Debug` never\nshows the code or the password.",
+        "required": [
+          "code",
+          "name",
+          "password"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          }
+        }
+      },
+      "SetupStatus": {
+        "type": "object",
+        "description": "Whether the instance still needs its owner.",
+        "required": [
+          "needed"
+        ],
+        "properties": {
+          "needed": {
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  }
+}

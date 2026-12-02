@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO contents (hash, format) VALUES (?, ?) ON CONFLICT (hash) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "02779a5b1e84072f923ed29790c06da524fa5f43dc2ac8276fa46582ece9600c"
+}

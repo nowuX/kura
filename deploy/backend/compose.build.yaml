@@ -1,0 +1,21 @@
+# On top of compose.yaml: the images built from this checkout, never pulled (README.md).
+services:
+  api:
+    image: kura-api
+    pull_policy: build
+    build:
+      context: ../..
+      dockerfile: deploy/backend/Dockerfile
+      target: api
+      args:
+        KURA_SOURCE_URL: ${KURA_SOURCE_URL:-}
+
+  codec:
+    image: kura-codec
+    pull_policy: build
+    build:
+      context: ../..
+      dockerfile: deploy/backend/Dockerfile
+      target: codec
+      args:
+        KURA_SOURCE_URL: ${KURA_SOURCE_URL:-}

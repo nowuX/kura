@@ -1,0 +1,230 @@
+//! The application: shared state, routes and the layers every response passes.
+
+use std::{
+    net::IpAddr,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use axum::{
+    Router,
+    extract::DefaultBodyLimit,
+    routing::{get, post},
+};
+use http::{HeaderValue, header};
+use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard, watch};
+use tower_http::set_header::SetResponseHeaderLayer;
+
+use common::{
+    config::{Limits, PublicUrl},
+    storage::Store,
+};
+
+use crate::{
+    accounts::{auth, password::Hasher, setup_code::SetupCode},
+    events::Events,
+    health, middleware,
+    repository::Repository,
+    routes::{account, assets, events, media, session, setup, timeline},
+    web,
+};
+
+/// Largest request body outside uploads (design/api.md, conventions).
+pub const BODY_LIMIT: usize = 256 * 1024;
+
+/// State shared by every request. Cheap to clone.
+#[derive(Debug, Clone)]
+pub struct AppState(Arc<Inner>);
+
+#[derive(Debug)]
+struct Inner {
+    stopping: watch::Sender<bool>,
+    settings: Settings,
+    repository: Repository,
+    store: Store,
+    hasher: Hasher,
+    setup_code: Option<SetupCode>,
+    events: Events,
+    /// Read-held by each upload being finalized.
+    finalizing: RwLock<()>,
+}
+
+/// What requests need from `kura.toml`.
+#[derive(Debug, Clone)]
+pub struct Settings {
+    pub public_url: PublicUrl,
+    /// `X-Forwarded-For` is trusted only from these addresses.
+    pub trusted_proxies: Vec<IpAddr>,
+    pub limits: Limits,
+    /// The SPA build.
+    pub web_dir: PathBuf,
+}
+
+impl AppState {
+    /// A ready state over `repository` and `store`. `setup_code` is the code printed at
+    /// start while the instance has no users.
+    #[must_use]
+    pub fn new(
+        repository: Repository,
+        store: Store,
+        settings: Settings,
+        setup_code: Option<SetupCode>,
+    ) -> Self {
+        Self(Arc::new(Inner {
+            stopping: watch::Sender::new(false),
+            settings,
+            repository,
+            store,
+            hasher: Hasher::default(),
+            setup_code,
+            events: Events::default(),
+            finalizing: RwLock::new(()),
+        }))
+    }
+
+    /// The setup code printed at start, if the instance had no users then.
+    #[must_use]
+    pub fn setup_code(&self) -> Option<&SetupCode> {
+        self.0.setup_code.as_ref()
+    }
+
+    /// The origin browsers use.
+    #[must_use]
+    pub fn public_url(&self) -> &PublicUrl {
+        &self.0.settings.public_url
+    }
+
+    /// The `[limits]` of `kura.toml`.
+    #[must_use]
+    pub fn limits(&self) -> &Limits {
+        &self.0.settings.limits
+    }
+
+    /// Password hashing, bounded to one hash per physical core.
+    #[must_use]
+    pub fn hasher(&self) -> &Hasher {
+        &self.0.hasher
+    }
+
+    /// The database.
+    #[must_use]
+    pub fn repository(&self) -> &Repository {
+        &self.0.repository
+    }
+
+    /// The files.
+    #[must_use]
+    pub fn store(&self) -> &Store {
+        &self.0.store
+    }
+
+    /// The open event streams.
+    #[must_use]
+    pub fn events(&self) -> &Events {
+        &self.0.events
+    }
+
+    /// Held while an upload is placed and recorded, so a stop can wait for it.
+    pub(crate) async fn finalizing(&self) -> RwLockReadGuard<'_, ()> {
+        self.0.finalizing.read().await
+    }
+
+    /// Waits for the uploads being finalized; none starts while the guard
+    /// lives, so a stop never leaves a file in `library/` with no row.
+    pub async fn finish_uploads(&self) -> RwLockWriteGuard<'_, ()> {
+        self.0.finalizing.write().await
+    }
+
+    /// Whether `/health` answers `200`.
+    #[must_use]
+    pub fn is_ready(&self) -> bool {
+        !*self.0.stopping.borrow()
+    }
+
+    /// Marks the instance as stopping: `/health` answers `503`, open claims
+    /// end and no background pass starts from now on.
+    pub fn stop(&self) {
+        self.0.stopping.send_replace(true);
+    }
+
+    /// Turns `true` once the instance is stopping.
+    #[must_use]
+    pub fn stopping(&self) -> watch::Receiver<bool> {
+        self.0.stopping.subscribe()
+    }
+
+    /// The SPA build.
+    #[must_use]
+    pub fn web_dir(&self) -> &Path {
+        &self.0.settings.web_dir
+    }
+
+    pub(crate) fn trusted_proxies(&self) -> &[IpAddr] {
+        &self.0.settings.trusted_proxies
+    }
+}
+
+/// Every route of the public port, with its layers.
+pub fn router(state: AppState) -> Router {
+    // The public list of design/security.md; everything else needs a token.
+    let public = Router::new()
+        .route("/health", get(health::health))
+        .route(
+            "/api/v1/setup",
+            get(setup::status).post(setup::create_owner),
+        )
+        .route("/api/v1/auth/login", post(session::login));
+    let json = Router::new()
+        .route("/api/v1/assets", post(assets::upload))
+        .route("/api/v1/assets/{id}", get(assets::detail))
+        .route("/api/v1/me", get(account::me))
+        .route("/api/v1/server", get(account::server))
+        .route("/api/v1/timeline/buckets", get(timeline::buckets))
+        .route("/api/v1/timeline/buckets/{month}", get(timeline::bucket))
+        .route_layer(middleware::compress_json());
+    let media = Router::new()
+        .route("/api/v1/assets/{id}/thumb", get(media::thumb))
+        .route("/api/v1/assets/{id}/preview", get(media::preview))
+        .route_layer(media::sandbox());
+    // Never compressed: responses that carry secrets, media and event streams.
+    let protected = Router::new()
+        .route("/api/v1/auth/logout", post(session::logout))
+        .route("/api/v1/events", get(events::events))
+        .merge(media)
+        .merge(json);
+    with_layers(public.merge(auth::protect(protected, state.clone())), state)
+}
+
+/// Wraps `routes` in what every response needs: the request id, client
+/// address and request log; the security headers; the body limit; `500
+/// server.internal` for a panic; `no-store` on every error; `405` with no body
+/// for a method a route does not have; and the web for any other path.
+pub fn with_layers(routes: Router<AppState>, state: AppState) -> Router {
+    routes
+        .fallback(web::file)
+        .layer(middleware::catch_panic())
+        .layer(DefaultBodyLimit::max(BODY_LIMIT))
+        // A response that set one of these keeps its own (media: `sandbox`).
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(middleware::CONTENT_SECURITY_POLICY),
+        ))
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        ))
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::REFERRER_POLICY,
+            HeaderValue::from_static("same-origin"),
+        ))
+        // No error is ever cached (design/media.md).
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::CACHE_CONTROL,
+            middleware::no_store_on_errors,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            middleware::request_context,
+        ))
+        .with_state(state)
+}
