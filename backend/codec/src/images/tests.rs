@@ -449,6 +449,16 @@ fn derived_images_carry_no_metadata() {
 }
 
 #[test]
+fn videos_are_refused_until_their_frame_is_extracted() {
+    for path in [corpus("videos/h264-utc-date.mp4"), fixture("plain.jpg")] {
+        for format in [Format::Mp4, Format::Mov] {
+            let error = process(&path, format).expect_err("refused");
+            assert!(matches!(error, ImageError::Video), "{format:?}: {error}");
+        }
+    }
+}
+
+#[test]
 fn a_file_is_only_decoded_as_its_detected_format() {
     let jpeg = fixture("plain.jpg");
     for format in [Format::Png, Format::Webp] {

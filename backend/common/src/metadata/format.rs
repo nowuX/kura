@@ -8,16 +8,18 @@ pub enum Format {
     Jpeg,
     Png,
     Webp,
+    Mp4,
+    Mov,
 }
 
 impl Format {
     /// Bytes [`Format::detect`] needs to decide.
-    pub const SIGNATURE_LEN: usize = 12;
+    pub(super) const SIGNATURE_LEN: usize = 12;
 
-    /// The format whose signature starts `head`, or `None` for anything else,
-    /// which is unsupported.
+    /// The image format whose signature starts `head`, or `None` for anything
+    /// else. ISO BMFF files (MP4, MOV) are decided by their `ftyp` brands.
     #[must_use]
-    pub fn detect(head: &[u8]) -> Option<Self> {
+    pub(super) fn detect(head: &[u8]) -> Option<Self> {
         if head.starts_with(&[0xFF, 0xD8, 0xFF]) {
             Some(Self::Jpeg)
         } else if head.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -36,13 +38,15 @@ impl Format {
             Self::Jpeg => "jpeg",
             Self::Png => "png",
             Self::Webp => "webp",
+            Self::Mp4 => "mp4",
+            Self::Mov => "mov",
         }
     }
 
     /// The format with that name, the inverse of [`Format::as_str`].
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
-        [Self::Jpeg, Self::Png, Self::Webp]
+        [Self::Jpeg, Self::Png, Self::Webp, Self::Mp4, Self::Mov]
             .into_iter()
             .find(|format| format.as_str() == name)
     }
@@ -67,7 +71,13 @@ mod tests {
 
     #[test]
     fn names_are_the_serialized_ones() {
-        for format in [Format::Jpeg, Format::Png, Format::Webp] {
+        for format in [
+            Format::Jpeg,
+            Format::Png,
+            Format::Webp,
+            Format::Mp4,
+            Format::Mov,
+        ] {
             let name = format.as_str();
             assert_eq!(Format::from_name(name), Some(format));
             let json = serde_json::to_string(&format).expect("json");

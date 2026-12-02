@@ -42,10 +42,15 @@ struct Instance {
 }
 
 fn fixture(name: &str) -> Vec<u8> {
+    corpus(&format!("../fixtures/{name}"))
+}
+
+/// A file of the test corpus, outside the fuzz seeds.
+fn corpus(name: &str) -> Vec<u8> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../common/tests/fixtures")
+        .join("../common/tests/corpus")
         .join(name);
-    std::fs::read(path).expect("read the fixture")
+    std::fs::read(path).expect("read the corpus file")
 }
 
 impl Instance {
@@ -497,6 +502,9 @@ async fn unsupported_files_are_refused_whatever_their_name() {
         ("gif", b"GIF89a, not supported".to_vec()),
         ("one byte", vec![0xFF]),
         ("no dimensions", jpeg[..20].to_vec()),
+        // Until video ingest arrives.
+        ("mp4", corpus("videos/h264-utc-date.mp4")),
+        ("mov", corpus("videos/hevc-quicktime.mov")),
     ] {
         let (response, body) = instance.upload(QUERY, bytes).await;
         assert_eq!(

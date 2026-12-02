@@ -1,6 +1,6 @@
 use std::io::{self, Read, Seek};
 
-use super::{CaptureDate, Format, exif, jpeg, png, source::Source, webp};
+use super::{CaptureDate, Format, Metadata, exif, jpeg, png, source::Source, webp};
 
 /// Width and height in pixels, both at least 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -24,7 +24,7 @@ impl Dimensions {
         u64::from(self.width) * u64::from(self.height)
     }
 
-    fn transposed(self) -> Self {
+    pub(super) fn transposed(self) -> Self {
         Self {
             width: self.height,
             height: self.width,
@@ -32,7 +32,8 @@ impl Dimensions {
     }
 }
 
-/// The EXIF orientation: how the stored pixels must be turned to display them.
+/// How the stored pixels must be turned to display them: an image's EXIF
+/// orientation, or a video track's matrix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Orientation {
     #[default]
@@ -120,14 +121,15 @@ impl ImageMetadata {
     }
 }
 
-/// Why an image could not be read.
+/// Why a file could not be read.
 #[derive(Debug, thiserror::Error)]
 pub enum ReadError {
-    /// Not JPEG, PNG or WebP.
+    /// Not a supported format.
     #[error("unsupported format")]
     Unsupported,
-    /// The decoder dimensions could not be read, so the file cannot be accepted.
-    #[error("unreadable image: {0}")]
+    /// The dimensions the pixel cap needs could not be read, so the file cannot
+    /// be accepted.
+    #[error("unreadable file: {0}")]
     Malformed(&'static str),
     /// Reading the file itself failed; not the file's fault.
     #[error("cannot read the file: {0}")]
@@ -142,30 +144,30 @@ pub(super) struct Found {
 }
 
 /// Reads the format, decoder dimensions and EXIF fields of an image from its
-/// headers, seeking past everything else. Blocking: call it off the async
-/// workers. Anomalies in the metadata never fail the read; only missing
-/// dimensions or an unsupported format do.
+/// headers, seeking past everything else, as [`read`](super::read) does; a
+/// video is unsupported here. Blocking: call it off the async workers.
 ///
 /// # Errors
 ///
-/// [`ReadError::Unsupported`] for any other format, [`ReadError::Malformed`]
-/// when the decoder dimensions cannot be read, [`ReadError::Io`] when reading
-/// the file fails.
+/// As [`read`](super::read), and [`ReadError::Unsupported`] for a video.
 pub fn read_image<R: Read + Seek>(file: R) -> Result<ImageMetadata, ReadError> {
-    let mut source = Source::new(file)?;
-    // A file shorter than any signature is no supported format.
-    let head: [u8; Format::SIGNATURE_LEN] = match source.read_array() {
-        Ok(head) => head,
-        Err(ReadError::Malformed(_)) => return Err(ReadError::Unsupported),
-        Err(error) => return Err(error),
-    };
-    let format = Format::detect(&head).ok_or(ReadError::Unsupported)?;
-    source.rewind()?;
+    match super::read(file)? {
+        Metadata::Image(image) => Ok(image),
+        Metadata::Video(_) => Err(ReadError::Unsupported),
+    }
+}
 
+/// Reads an image of a detected format from its start. Anomalies in the
+/// metadata never fail the read; only missing dimensions do.
+pub(super) fn read<R: Read + Seek>(
+    source: &mut Source<R>,
+    format: Format,
+) -> Result<ImageMetadata, ReadError> {
     let found = match format {
-        Format::Jpeg => jpeg::read(&mut source)?,
-        Format::Png => png::read(&mut source)?,
-        Format::Webp => webp::read(&mut source)?,
+        Format::Jpeg => jpeg::read(source)?,
+        Format::Png => png::read(source)?,
+        Format::Webp => webp::read(source)?,
+        Format::Mp4 | Format::Mov => return Err(ReadError::Unsupported),
     };
     let fields = found.exif.map_or_default(exif::read);
     Ok(ImageMetadata {

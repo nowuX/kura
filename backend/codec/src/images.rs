@@ -62,6 +62,9 @@ pub enum ImageError {
     Open(#[source] io::Error),
     #[error(transparent)]
     Metadata(#[from] ReadError),
+    /// Videos are refused until `codec` extracts their frame.
+    #[error("videos are not processed yet")]
+    Video,
     /// The message comes from libvips and can echo bytes from the file.
     #[error("{0}")]
     Vips(#[from] vips::Error),
@@ -74,16 +77,17 @@ pub enum ImageError {
 ///
 /// [`ImageError`] when the original cannot be read, decoded or encoded.
 pub fn process(path: &Path, format: Format) -> Result<Derived, ImageError> {
+    let load = loader(format)?;
     let mut file = File::open(path).map_err(ImageError::Open)?;
     let metadata = read_image(&mut file)?;
     drop(file);
 
-    let original = load(path, format, metadata.dimensions)?;
+    let original = load(path, metadata.dimensions)?;
     let has_profile = original.has_profile();
     let preview = match preview(&original, metadata.orientation, Profile::Embedded) {
         // The profile may be what cannot be used.
         Err(_) if has_profile => preview(
-            &load(path, format, metadata.dimensions)?,
+            &load(path, metadata.dimensions)?,
             metadata.orientation,
             Profile::Ignored,
         ),
@@ -118,13 +122,17 @@ fn preview(
         .in_memory()
 }
 
-/// Opens an original with the decoder of `format`, shrinking it as it decodes
+/// Opens an original of the decoder dimensions given, shrinking it as it decodes
 /// where the decoder can.
-fn load(path: &Path, format: Format, dimensions: Dimensions) -> Result<Image, vips::Error> {
+type Loader = fn(&Path, Dimensions) -> Result<Image, vips::Error>;
+
+/// The loader of `format`.
+fn loader(format: Format) -> Result<Loader, ImageError> {
     match format {
-        Format::Jpeg => Image::load_jpeg(path, jpeg_shrink(dimensions)),
-        Format::Png => Image::load_png(path),
-        Format::Webp => Image::load_webp(path, webp_scale(dimensions)),
+        Format::Jpeg => Ok(|path, dimensions| Image::load_jpeg(path, jpeg_shrink(dimensions))),
+        Format::Png => Ok(|path, _| Image::load_png(path)),
+        Format::Webp => Ok(|path, dimensions| Image::load_webp(path, webp_scale(dimensions))),
+        Format::Mp4 | Format::Mov => Err(ImageError::Video),
     }
 }
 
