@@ -1,6 +1,9 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { meQueryKey } from "@/api/@tanstack/react-query.gen";
 
+/** The key of the sign-out request, which the session looks for. */
+export const LOGOUT_KEY = ["logout"] as const;
+
 /** The sign-ins and sign-outs of this browser, in every tab. */
 export interface Session {
   /** A sign-in succeeded: goes on to `next`. */
@@ -33,13 +36,21 @@ export function createSession(
     }
   };
   const reload = () => leave(() => location.reload());
+  /**
+   * Signing out ends the session before its answer arrives, and the event
+   * streams of every tab may hear of it first.
+   */
+  const isSigningOut = () =>
+    queryClient.isMutating({ mutationKey: LOGOUT_KEY }) > 0;
   const change = (address: string) =>
     leave(() => {
       otherTabs.postMessage(null);
       location.replace(address);
     });
 
-  otherTabs.addEventListener("message", reload);
+  otherTabs.addEventListener("message", () =>
+    isSigningOut() ? leave(() => location.replace("/login")) : reload(),
+  );
   window.addEventListener("pageshow", (event) => {
     if (event.persisted) {
       // It may be a page left by `leave`, already empty.
@@ -52,8 +63,10 @@ export function createSession(
     start: change,
     finish: () => change("/login"),
     lost() {
-      // Only a page that had a session can lose it.
-      if (queryClient.getQueryData(meQueryKey()) !== undefined) {
+      if (isSigningOut()) {
+        change("/login");
+      } else if (queryClient.getQueryData(meQueryKey()) !== undefined) {
+        // Only a page that had a session can lose it.
         const { pathname, search, hash } = location;
         change(loginAddress(pathname + search + hash));
       }
