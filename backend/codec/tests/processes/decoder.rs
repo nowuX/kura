@@ -2,7 +2,7 @@
 
 use std::{fs, io, os::unix::fs::PermissionsExt, path::Path, time::Duration};
 
-use crate::support::{Dir, PROGRAM, decoder_of, eventually, fixture};
+use crate::support::{Dir, PROGRAM, decoder_of, eventually, fixture, process_with};
 use codec::{decoder::Decoder, images, images::Derived};
 use common::metadata::Format;
 
@@ -87,7 +87,7 @@ async fn a_decoder_that_breaks_fails_only_its_job() {
 }
 
 #[tokio::test]
-async fn it_limits_itself_and_leaves_nothing() {
+async fn it_runs_limited_and_leaves_nothing() {
     let dir = Dir::new();
     let path = dir.hanging_original("library/u/a.jpg");
     let decoder =
@@ -101,16 +101,8 @@ async fn it_limits_itself_and_leaves_nothing() {
         .parse()
         .expect("a number");
     let raised = (own + 500).min(1000).to_string();
-    // The last limit it sets.
-    let limits = eventually("the limits", || {
-        let limits = read("limits");
-        let line = limits
-            .lines()
-            .find(|line| line.starts_with("Max file size"))?;
-        let is_set = line.split_whitespace().nth(3) == Some("0");
-        is_set.then_some(limits)
-    })
-    .await;
+    // Set before it runs, so they are there once it is.
+    let limits = read("limits");
     assert_eq!(read("oom_score_adj").trim(), raised);
     let limit = |name: &str| {
         let line = limits.lines().find(|line| line.starts_with(name));
@@ -146,23 +138,17 @@ async fn it_limits_itself_and_leaves_nothing() {
 #[tokio::test]
 async fn what_it_starts_is_killed_with_it() {
     // It ends on its own with a process left behind, or is killed as it waits.
-    for (outputs, then) in [(">/dev/null 2>&1", "exit 0"), ("", "wait")] {
+    // It may write no file, so what it leaves is found by its arguments.
+    for (case, (outputs, then)) in [(">/dev/null 2>&1", "exit 0"), ("", "wait")]
+        .into_iter()
+        .enumerate()
+    {
         let dir = Dir::new();
-        let pid_file = dir.0.join("pid");
-        let body = format!(
-            "sleep 1000 {outputs} &\necho $! > {}\n{then}",
-            pid_file.display()
-        );
+        let seconds = format!("1000.{}{case}", std::process::id());
+        let body = format!("sleep {seconds} {outputs} &\n{then}");
         let program = script(&dir, &body);
         let mut decoder = start(&program, Format::Jpeg, Path::new("/x")).await;
-        let left = eventually("its pid", || {
-            fs::read_to_string(&pid_file)
-                .ok()?
-                .trim()
-                .parse::<u32>()
-                .ok()
-        })
-        .await;
+        let left = eventually("its pid", || process_with(&seconds)).await;
         if then == "exit 0" {
             decoder.output().await.expect("it ended");
         }

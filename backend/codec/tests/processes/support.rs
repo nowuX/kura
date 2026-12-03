@@ -64,6 +64,21 @@ pub(crate) fn decoder_of(path: &Path) -> Option<u32> {
         })
 }
 
+/// The process whose arguments hold `argument`, if there is one.
+pub(crate) fn process_with(argument: &str) -> Option<u32> {
+    fs::read_dir("/proc")
+        .expect("list /proc")
+        .find_map(|entry| {
+            let pid = entry.ok()?.file_name().to_str()?.parse().ok()?;
+            let arguments = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+            let arguments = String::from_utf8_lossy(&arguments);
+            arguments
+                .split('\0')
+                .any(|each| each == argument)
+                .then_some(pid)
+        })
+}
+
 /// Waits until `check` gives a value.
 pub(crate) async fn eventually<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
     let waiting = async {

@@ -26,7 +26,7 @@ jobs:
           persist-credentials: false
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain install
-      - name: Install libvips with AVIF (what codec links)
+      - name: Install libvips with AVIF (what codec links) and ffmpeg (what it runs)
         # A stalled mirror fails fast instead of holding the job. The retries go in
         # apt's config, so the browser's system packages get them too.
         timeout-minutes: 5
@@ -34,7 +34,7 @@ jobs:
           printf 'Acquire::Retries "3";\nAcquire::http::Timeout "30";\n' > /etc/apt/apt.conf.d/99-ci
           apt-get update
           apt-get install -y --no-install-recommends \
-            libvips-dev libheif-plugin-aomenc libheif-plugin-aomdec
+            libvips-dev libheif-plugin-aomenc libheif-plugin-aomdec ffmpeg
       - name: Format
         run: cargo fmt --all --check
       - name: Lint

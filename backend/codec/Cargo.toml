@@ -11,6 +11,7 @@ anyhow.workspace = true
 common = { path = "../common" }
 http.workspace = true
 rustix.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 thumbhash.workspace = true

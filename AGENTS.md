@@ -29,9 +29,10 @@ too and publishes the images (`.github/workflows/release.yml`).
 - `backend/licenses/notices.sh` writes the gitignored `THIRD-PARTY-LICENSES` of `api` and `codec`, and needs network
   (cargo-about 0.9.3: `cargo install --locked cargo-about@0.9.3 --features cli`; config in `backend/licenses/about.toml`).
   The SPA's comes from its build (`frontend/spa/scripts/notices.ts`)
-- `codec` links libvips 8.15 or newer, built with lcms2 and with AVIF through aom, so its
-  build and tests need the development files (Debian and Ubuntu: `libvips-dev
-  libheif-plugin-aomenc libheif-plugin-aomdec`; Arch: `libvips libheif aom`)
+- `codec` links libvips 8.15 or newer, built with lcms2 and with AVIF through aom, and runs
+  `ffprobe` and `ffmpeg` from the `PATH` for videos, so its build and tests need the
+  development files and ffmpeg (Debian and Ubuntu: `libvips-dev libheif-plugin-aomenc
+  libheif-plugin-aomdec ffmpeg`; Arch: `libvips libheif aom ffmpeg`)
 - Rust fuzz, part of the tests (a bounded run of the metadata reader, seeded with
   `backend/common/tests/fixtures` and `backend/common/tests/corpus/videos`), from `backend/common`:
   `mkdir -p fuzz/corpus/read_metadata && cargo +nightly-2026-11-26 fuzz run --target x86_64-unknown-linux-gnu read_metadata fuzz/corpus/read_metadata tests/fixtures tests/corpus/videos -- -max_total_time=60 -timeout=5 -rss_limit_mb=1024 -malloc_limit_mb=64 -max_len=131072`

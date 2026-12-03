@@ -51,6 +51,9 @@ pub struct VideoMetadata {
     /// From that `tkhd`'s matrix; [`Orientation::Normal`] when it cannot be
     /// read or is not a quarter turn or a mirror.
     pub orientation: Orientation,
+    /// That track's ID, from its `tkhd`, which picks it for the frame `codec`
+    /// extracts; `None` when that `tkhd` cannot be read or names track 0.
+    pub shown_track_id: Option<u32>,
     /// From `mvhd`, in whole milliseconds, from 1 to `i64::MAX`; `None` when
     /// unknown or out of that range.
     pub duration_ms: Option<u64>,
@@ -282,6 +285,8 @@ struct Track {
 #[derive(Clone, Copy)]
 struct TrackHeader {
     enabled: bool,
+    /// `None` when zero, which no track may use.
+    track_id: Option<u32>,
     /// `None` when zero.
     size: Option<Dimensions>,
     orientation: Orientation,
@@ -516,6 +521,7 @@ impl Movie {
             orientation: shown
                 .header
                 .map_or(Orientation::Normal, |header| header.orientation),
+            shown_track_id: shown.header.and_then(|header| header.track_id),
             duration_ms: self.duration_ms,
             creation_date: self
                 .tags
@@ -531,12 +537,14 @@ impl Movie {
 /// `tkhd`: version and flags, times, track id and duration, then the matrix
 /// and the presentation width and height in 16.16 fixed point.
 fn track_header(tkhd: &[u8]) -> Option<TrackHeader> {
-    let times = match tkhd.first()? {
-        0 => 20,
-        1 => 32,
+    // The creation and modification times come before the track id.
+    let (times, track_id_at) = match tkhd.first()? {
+        0 => (20, 12),
+        1 => (32, 20),
         _ => return None,
     };
     let enabled = tkhd.get(3)? & 1 != 0;
+    let track_id = be_u32(tkhd, track_id_at)?;
     // After the times: reserved, layer, alternate group, volume and reserved.
     let matrix = 4 + times + 16;
     let [a, b, c, d] = [0, 4, 12, 16].map(|at| be_u32(tkhd, matrix + at));
@@ -545,6 +553,7 @@ fn track_header(tkhd: &[u8]) -> Option<TrackHeader> {
     let fixed = |value: u32| value.saturating_add(0x8000) >> 16;
     Some(TrackHeader {
         enabled,
+        track_id: (track_id != 0).then_some(track_id),
         size: Dimensions::new(fixed(width), fixed(height)).ok(),
         orientation: orientation(a?, b?, c?, d?),
     })

@@ -277,6 +277,7 @@ dependencies = [
  "common",
  "http",
  "rustix",
+ "serde",
  "serde_json",
  "sqlx",
  "thiserror",

@@ -101,6 +101,7 @@ fn corpus_videos_give_their_format_geometry_and_duration() {
         assert_eq!(video.orientation, orientation, "{case}");
         assert_eq!(video.dimensions, coded, "{case}");
         assert_eq!(video.duration_ms, Some(2000), "{case}");
+        assert_eq!(video.shown_track_id, Some(1), "{case}");
     }
 }
 
@@ -201,6 +202,14 @@ fn tkhd_fixed(version: u8, flag: Flag, matrix: [i32; 4], width: u32, height: u32
     atom(*b"tkhd", &payload)
 }
 
+/// A `tkhd` from [`tkhd_fixed`] given a track ID.
+fn numbered(mut tkhd: Vec<u8>, track_id: u32) -> Vec<u8> {
+    // Past the box header, version and flags, and both times.
+    let at = if tkhd[8] == 0 { 20 } else { 28 };
+    tkhd[at..at + 4].copy_from_slice(&track_id.to_be_bytes());
+    tkhd
+}
+
 fn hdlr(handler: [u8; 4]) -> Vec<u8> {
     atom(*b"hdlr", &[&[0; 8][..], &handler, &[0; 13]].concat())
 }
@@ -269,6 +278,7 @@ fn a_minimal_mp4_is_read() {
             dimensions: size(1920, 1088),
             presentation: size(1920, 1080),
             orientation: Orientation::Normal,
+            shown_track_id: None,
             duration_ms: Some(1500),
             creation_date: None,
             creation_time: None,
@@ -322,6 +332,28 @@ fn the_first_enabled_video_track_is_shown_and_the_largest_is_capped() {
     ]))
     .expect("read");
     assert_eq!(none_enabled.presentation, size(640, 480), "the first one");
+}
+
+#[test]
+fn the_shown_track_is_named_by_its_id() {
+    let numbered_trak = |flag, track_id, version| {
+        let tkhd = tkhd_fixed(version, flag, IDENTITY, 64 << 16, 48 << 16);
+        trak(&numbered(tkhd, track_id), *b"vide", &stsd(&[(64, 48)]))
+    };
+    let video = read_video(&mp4(&[
+        numbered_trak(Disabled, 7, 0),
+        numbered_trak(Enabled, 9, 0),
+        numbered_trak(Enabled, 3, 0),
+    ]))
+    .expect("read");
+    assert_eq!(video.shown_track_id, Some(9), "the first enabled one");
+    let version_1 = read_video(&mp4(&[numbered_trak(Enabled, 0x0102_0304, 1)])).expect("read");
+    assert_eq!(version_1.shown_track_id, Some(0x0102_0304));
+    let zero = read_video(&mp4(&[numbered_trak(Enabled, 0, 0)])).expect("read");
+    assert_eq!(zero.shown_track_id, None, "no track may be 0");
+    let without_tkhd = trak(&[], *b"vide", &stsd(&[(640, 360)]));
+    let unreadable = read_video(&mp4(&[without_tkhd])).expect("read");
+    assert_eq!(unreadable.shown_track_id, None);
 }
 
 #[test]

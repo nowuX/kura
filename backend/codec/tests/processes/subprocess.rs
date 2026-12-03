@@ -1,0 +1,106 @@
+//! The children a job runs: their limits, `TMPDIR` and process group.
+
+use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+
+use codec::subprocess::{Limits, Subprocess};
+
+use crate::support::{Dir, eventually, process_with};
+
+const LIMITS: Limits = Limits {
+    address_space: 1536 * 1024 * 1024,
+    file_size: 4096,
+};
+
+/// A shell script to run as the child.
+fn script(dir: &Dir, body: &str) -> String {
+    let path = dir.0.join("child.sh");
+    fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("chmod");
+    path.to_str().expect("UTF-8").to_owned()
+}
+
+#[tokio::test]
+async fn a_child_runs_limited_in_a_tmpdir_and_group_of_its_own() {
+    let dir = Dir::new();
+    let program = script(
+        &dir,
+        "cat /proc/self/limits /proc/self/oom_score_adj; echo \"tmp=$TMPDIR\"; \
+         echo \"group=$(ps -o pgid= -p $$) self=$$\"",
+    );
+    let mut child = Subprocess::start(Path::new(&program), ["x"], LIMITS).expect("start");
+    let output = child.output(1 << 20).await.expect("output");
+    let status = child.end().await.expect("wait");
+    assert!(status.success(), "{status}");
+    let text = String::from_utf8(output.stdout).expect("UTF-8");
+    let limit = |name: &str| {
+        text.lines()
+            .find(|line| line.starts_with(name))
+            .unwrap_or_else(|| panic!("{name} in {text}"))
+            .split_whitespace()
+            .rev()
+            .nth(2)
+            .expect("a soft limit")
+            .to_owned()
+    };
+    assert_eq!(
+        limit("Max address space"),
+        (1536_u64 * 1024 * 1024).to_string()
+    );
+    assert_eq!(limit("Max file size"), "4096");
+    let own: i32 = fs::read_to_string("/proc/self/oom_score_adj")
+        .expect("read")
+        .trim()
+        .parse()
+        .expect("a number");
+    let lines: Vec<&str> = text.lines().collect();
+    let oom = lines
+        .iter()
+        .find(|line| line.parse::<i32>().is_ok())
+        .expect("its OOM score");
+    assert_eq!(*oom, (own + 500).min(1000).to_string());
+    let tmp = lines
+        .iter()
+        .find_map(|line| line.strip_prefix("tmp="))
+        .expect("its TMPDIR");
+    assert!(tmp.contains("codec-"), "{tmp}");
+    assert!(!Path::new(tmp).exists(), "removed when it ends");
+    let group = lines
+        .iter()
+        .find_map(|line| line.strip_prefix("group="))
+        .expect("its group");
+    let (group, own_pid) = group.split_once(" self=").expect("both");
+    assert_eq!(group.trim(), own_pid, "it leads a group of its own");
+}
+
+#[tokio::test]
+async fn a_dropped_child_is_killed_with_its_group() {
+    let dir = Dir::new();
+    let seconds = format!("1000.{}9", std::process::id());
+    let program = script(&dir, &format!("sleep {seconds} &\nwait"));
+    let child = Subprocess::start(Path::new(&program), ["x"], LIMITS).expect("start");
+    let left = eventually("the sleep", || process_with(&seconds)).await;
+    let environment = fs::read_to_string(format!("/proc/{left}/environ")).expect("read");
+    let tmp = environment
+        .split('\0')
+        .find_map(|variable| variable.strip_prefix("TMPDIR="))
+        .expect("TMPDIR")
+        .to_owned();
+    assert!(Path::new(&tmp).exists());
+    drop(child);
+    assert!(!Path::new(&tmp).exists(), "its TMPDIR is gone");
+    eventually("its death", || {
+        let stat = fs::read_to_string(format!("/proc/{left}/stat")).unwrap_or_default();
+        (stat.is_empty() || stat.contains(") Z ")).then_some(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn too_much_output_is_refused() {
+    let dir = Dir::new();
+    let program = script(&dir, "head -c 5000 /dev/zero");
+    let mut child = Subprocess::start(Path::new(&program), ["x"], LIMITS).expect("start");
+    let output = child.output(4999).await;
+    assert!(output.is_err(), "over the limit");
+    child.end().await.expect("wait");
+}
