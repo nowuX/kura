@@ -7,7 +7,7 @@ use common::metadata::Format;
 use super::answer;
 use crate::{
     images::Derived,
-    subprocess::{self, Limits, OutputError, Subprocess},
+    subprocess::{self, Cancel, Finished, Limits, OutputError, Subprocess},
 };
 
 /// Largest answer read, above what `api` accepts in a result.
@@ -50,6 +50,26 @@ impl Decoder {
         Subprocess::start(program, arguments, LIMITS).map(Self)
     }
 
+    /// Starts `program decode png` on a video's frame, written to the
+    /// decoder's `TMPDIR`, so the frame goes through the same image step as a
+    /// photo.
+    ///
+    /// # Errors
+    ///
+    /// When its `TMPDIR` or the frame cannot be written or the process cannot
+    /// be started.
+    pub async fn start_frame(
+        program: &Path,
+        max_image_pixels: u64,
+        png: Vec<u8>,
+    ) -> io::Result<Self> {
+        let max_image_pixels = max_image_pixels.to_string();
+        let arguments = ["decode", Format::Png.as_str(), &max_image_pixels];
+        Subprocess::start_with_input(program, arguments, LIMITS, "frame.png", png)
+            .await
+            .map(Self)
+    }
+
     /// Reads what the decoder writes until it ends.
     ///
     /// # Errors
@@ -63,6 +83,25 @@ impl Decoder {
                 Err(io::Error::other("the decoder's answer is too large"))
             }
         }
+    }
+
+    /// Reads the decoder's answer, unless `cancel` turns on first, and ends
+    /// it either way: the result or why there is none, the message able to
+    /// echo bytes from the original; `None` when it was cancelled.
+    pub async fn finish(self, cancel: Cancel) -> Option<Result<Derived, String>> {
+        let Finished { output, status } = self.0.finish(MAX_ANSWER, cancel).await?;
+        let output = match output {
+            Ok(output) => Output(output),
+            Err(OutputError::Io(error)) => return Some(Err(error.to_string())),
+            Err(OutputError::TooLarge(_)) => {
+                return Some(Err("the decoder's answer is too large".to_owned()));
+            }
+        };
+        Some(
+            status
+                .map_err(|error| error.to_string())
+                .and_then(|status| output.into_derived(status)),
+        )
     }
 
     /// Kills the decoder's whole process group, if it still runs, and removes

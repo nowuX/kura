@@ -2,9 +2,9 @@
 
 use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
-use codec::subprocess::{Limits, Subprocess};
+use codec::subprocess::{Cancel, Finished, Limits, Subprocess};
 
-use crate::support::{Dir, eventually, process_with};
+use crate::support::{Dir, eventually, process_with, tmpdir_of};
 
 const LIMITS: Limits = Limits {
     address_space: 1536 * 1024 * 1024,
@@ -79,15 +79,55 @@ async fn a_dropped_child_is_killed_with_its_group() {
     let program = script(&dir, &format!("sleep {seconds} &\nwait"));
     let child = Subprocess::start(Path::new(&program), ["x"], LIMITS).expect("start");
     let left = eventually("the sleep", || process_with(&seconds)).await;
-    let environment = fs::read_to_string(format!("/proc/{left}/environ")).expect("read");
-    let tmp = environment
-        .split('\0')
-        .find_map(|variable| variable.strip_prefix("TMPDIR="))
-        .expect("TMPDIR")
-        .to_owned();
-    assert!(Path::new(&tmp).exists());
+    let tmp = tmpdir_of(left);
+    assert!(tmp.exists());
     drop(child);
-    assert!(!Path::new(&tmp).exists(), "its TMPDIR is gone");
+    assert!(!tmp.exists(), "its TMPDIR is gone");
+    eventually("its death", || {
+        let stat = fs::read_to_string(format!("/proc/{left}/stat")).unwrap_or_default();
+        (stat.is_empty() || stat.contains(") Z ")).then_some(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_input_is_written_to_its_tmpdir_and_goes_with_it() {
+    let dir = Dir::new();
+    let program = script(&dir, "echo \"$TMPDIR\"; echo \"$2\"; cat \"$2\"");
+    let input = b"a frame".to_vec();
+    let child = Subprocess::start_with_input(Path::new(&program), ["x"], LIMITS, "in", input)
+        .await
+        .expect("start");
+    let Finished { output, status } = child.finish(1 << 20, Cancel::never()).await.expect("ended");
+    assert!(status.expect("wait").success());
+    let text = String::from_utf8(output.expect("output").stdout).expect("UTF-8");
+    let mut lines = text.lines();
+    let (tmp, path) = (
+        lines.next().expect("TMPDIR"),
+        lines.next().expect("its path"),
+    );
+    assert_eq!(
+        Path::new(path),
+        Path::new(tmp).join("in"),
+        "its last argument"
+    );
+    assert_eq!(lines.next(), Some("a frame"));
+    assert!(!Path::new(tmp).exists(), "gone with its TMPDIR");
+}
+
+#[tokio::test]
+async fn a_cancelled_child_is_killed_with_its_group_and_reaped() {
+    let dir = Dir::new();
+    let seconds = format!("1000.{}8", std::process::id());
+    let program = script(&dir, &format!("sleep {seconds} &\nwait"));
+    let child = Subprocess::start(Path::new(&program), ["x"], LIMITS).expect("start");
+    let left = eventually("the sleep", || process_with(&seconds)).await;
+    let tmp = tmpdir_of(left);
+    let (cancel, cancelled) = Cancel::new();
+    let finished = tokio::spawn(child.finish(1 << 20, cancelled));
+    cancel.send_replace(true);
+    assert!(finished.await.expect("joined").is_none(), "cancelled");
+    assert!(!tmp.exists(), "its TMPDIR is gone");
     eventually("its death", || {
         let stat = fs::read_to_string(format!("/proc/{left}/stat")).unwrap_or_default();
         (stat.is_empty() || stat.contains(") Z ")).then_some(())

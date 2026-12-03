@@ -31,6 +31,13 @@ impl Dir {
         path
     }
 
+    /// Copies a corpus video to a key.
+    pub(crate) fn video(&self, key: &str, name: &str) -> PathBuf {
+        let path = self.0.join(key);
+        fs::copy(corpus_video(name), &path).expect("copy the video");
+        path
+    }
+
     /// An original whose decoder never gets to read it.
     pub(crate) fn hanging_original(&self, key: &str) -> PathBuf {
         let path = self.0.join(key);
@@ -51,6 +58,13 @@ pub(crate) fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
+/// A video of the generated corpus.
+pub(crate) fn corpus_video(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../common/tests/corpus/videos")
+        .join(name)
+}
+
 /// The process decoding an original, if there is one.
 pub(crate) fn decoder_of(path: &Path) -> Option<u32> {
     let path = path.to_str().expect("UTF-8");
@@ -62,6 +76,16 @@ pub(crate) fn decoder_of(path: &Path) -> Option<u32> {
             let arguments = String::from_utf8_lossy(&arguments);
             (arguments.contains("\0decode\0") && arguments.contains(path)).then_some(pid)
         })
+}
+
+/// The `TMPDIR` a process runs with.
+pub(crate) fn tmpdir_of(pid: u32) -> PathBuf {
+    let environment = fs::read_to_string(format!("/proc/{pid}/environ")).expect("read");
+    let tmp = environment
+        .split('\0')
+        .find_map(|variable| variable.strip_prefix("TMPDIR="))
+        .expect("TMPDIR");
+    PathBuf::from(tmp)
 }
 
 /// The process whose arguments hold `argument`, if there is one.

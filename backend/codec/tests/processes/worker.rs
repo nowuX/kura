@@ -2,7 +2,8 @@
 
 use std::{
     collections::{HashMap, VecDeque},
-    fs,
+    env, fs,
+    os::unix::fs::{PermissionsExt, symlink},
     path::PathBuf,
     process::Stdio,
     sync::{Arc, Mutex, MutexGuard},
@@ -40,7 +41,9 @@ use tokio::{
     time::timeout,
 };
 
-use crate::support::{Dir, PROGRAM, SOON, decoder_of, eventually};
+use crate::support::{
+    Dir, PROGRAM, SOON, corpus_video, decoder_of, eventually, process_with, tmpdir_of,
+};
 
 const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const MOMENT: Duration = Duration::from_millis(300);
@@ -93,6 +96,13 @@ impl FakeApi {
         let body = eventually("a failure", || self.reports("fail").into_iter().next()).await;
         let request: FailRequest = serde_json::from_slice(&body).expect("JSON");
         request.error
+    }
+
+    /// Serves on `dir`'s socket.
+    fn serve(&self, dir: &Dir) {
+        let listener = UnixListener::bind(dir.0.join("sock")).expect("listen");
+        let router = self.router();
+        tokio::spawn(async move { axum::serve(listener, router).await });
     }
 
     fn router(&self) -> Router {
@@ -160,9 +170,7 @@ impl Running {
     }
 
     fn serve(&self) {
-        let listener = UnixListener::bind(self.dir.0.join("sock")).expect("listen");
-        let router = self.api.router();
-        tokio::spawn(async move { axum::serve(listener, router).await });
+        self.api.serve(&self.dir);
     }
 
     async fn stop(self) {
@@ -442,26 +450,11 @@ async fn the_binary_processes_the_queue_and_stops() {
     serve_real_api(&config, &repository, UploadLimits::default());
 
     dir.original("library/u/a.jpg", "full-exif.jpg");
-    queue(&repository, &mut database, 1, "library/u/a.jpg").await;
+    queue(&repository, &mut database, 1, "library/u/a.jpg", "jpeg").await;
     let hanging = dir.hanging_original("library/u/b.jpg");
-    queue(&repository, &mut database, 2, "library/u/b.jpg").await;
+    queue(&repository, &mut database, 2, "library/u/b.jpg", "jpeg").await;
 
-    let config_file = dir.0.join("codec.toml");
-    let [socket, token, data] = [dir.0.join("sock"), dir.0.join("token"), dir.0.clone()];
-    fs::write(
-        &config_file,
-        format!(
-            "api_socket = {socket:?}\ntoken_file = {token:?}\ndata_dir = {data:?}\nconcurrency = 2\n"
-        ),
-    )
-    .expect("write the configuration");
-    let mut codec = tokio::process::Command::new(PROGRAM)
-        .arg("--config")
-        .arg(&config_file)
-        .stdout(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .expect("start codec");
+    let codec = start_codec(&dir, 2, None);
 
     eventually("the decoder", || decoder_of(&hanging)).await;
     let (thumb, camera) = processed(&mut database, 1).await;
@@ -469,17 +462,197 @@ async fn the_binary_processes_the_queue_and_stops() {
     assert!(fs::exists(thumb).expect("stat"), "the thumbnail");
     assert!(camera.is_some(), "the camera");
 
-    let pid = codec.id().and_then(|id| i32::try_from(id).ok());
-    let pid = pid.and_then(Pid::from_raw).expect("a pid");
-    kill_process(pid, Signal::TERM).expect("signal");
-    let status = timeout(SOON, codec.wait()).await.expect("it stops");
-    assert!(status.expect("wait").success(), "cleanly");
+    stop_codec(codec).await;
     assert_eq!(decoder_of(&hanging), None, "killed");
     let (job, attempts): (String, i64) = sqlx::query_as("SELECT state, attempts FROM jobs")
         .fetch_one(&mut database)
         .await
         .expect("the only job left");
     assert_eq!((job.as_str(), attempts), ("queued", 0), "released");
+}
+
+/// The binary on `dir`'s socket and data, with `path` first in its `PATH`.
+fn start_codec(
+    dir: &Dir,
+    concurrency: u32,
+    path: Option<&std::path::Path>,
+) -> tokio::process::Child {
+    let config_file = dir.0.join("codec.toml");
+    let [socket, token, data] = [dir.0.join("sock"), dir.0.join("token"), dir.0.clone()]
+        .map(|path| path.to_str().expect("UTF-8").to_owned());
+    fs::write(
+        &config_file,
+        format!(
+            "api_socket = {socket:?}\ntoken_file = {token:?}\ndata_dir = {data:?}\nconcurrency = {concurrency}\n"
+        ),
+    )
+    .expect("write the configuration");
+    let mut command = tokio::process::Command::new(PROGRAM);
+    if let Some(path) = path {
+        let paths = env::var_os("PATH").unwrap_or_default();
+        let paths = [path.to_owned()]
+            .into_iter()
+            .chain(env::split_paths(&paths));
+        command.env("PATH", env::join_paths(paths).expect("a PATH"));
+    }
+    command
+        .arg("--config")
+        .arg(&config_file)
+        .stdout(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("start codec")
+}
+
+/// Stops the binary with `SIGTERM`, as Docker does.
+async fn stop_codec(mut codec: tokio::process::Child) {
+    let pid = codec.id().and_then(|id| i32::try_from(id).ok());
+    let pid = pid.and_then(Pid::from_raw).expect("a pid");
+    kill_process(pid, Signal::TERM).expect("signal");
+    let status = timeout(SOON, codec.wait()).await.expect("it stops");
+    assert!(status.expect("wait").success(), "cleanly");
+}
+
+/// Video jobs with the real worker API: each from its frame, with its own
+/// camera, while a broken or truncated video fails only its own job.
+#[tokio::test]
+async fn videos_are_processed_and_a_broken_one_fails_alone() {
+    let dir = Dir::new();
+    let config = config(&dir, 3);
+    let (repository, mut database) = real_database(&dir).await;
+    let store = Store::new(dir.0.clone());
+    serve_real_api(&config, &repository, UploadLimits::default());
+
+    dir.video("library/u/a.mov", "hevc-quicktime.mov");
+    queue(&repository, &mut database, 1, "library/u/a.mov", "mov").await;
+    // `moov` is intact, but every sample is zeros: ffmpeg decodes nothing.
+    let mut broken = fs::read(corpus_video("h264-utc-date.mp4")).expect("read");
+    let samples = broken
+        .windows(4)
+        .position(|window| window == b"mdat")
+        .expect("an mdat")
+        + 4;
+    broken[samples..].fill(0);
+    fs::write(dir.0.join("library/u/b.mp4"), broken).expect("write");
+    queue(&repository, &mut database, 2, "library/u/b.mp4", "mp4").await;
+    dir.original("library/u/c.jpg", "full-exif.jpg");
+    queue(&repository, &mut database, 3, "library/u/c.jpg", "jpeg").await;
+    let truncated = fs::read(corpus_video("h264-utc-date.mp4")).expect("read");
+    fs::write(dir.0.join("library/u/d.mp4"), &truncated[..200]).expect("write");
+    queue(&repository, &mut database, 4, "library/u/d.mp4", "mp4").await;
+    dir.video("library/u/e.mp4", "rotated.mp4");
+    queue(&repository, &mut database, 5, "library/u/e.mp4", "mp4").await;
+
+    let stop = watch::Sender::new(false);
+    let worker = tokio::spawn(Worker::new(&config, PathBuf::from(PROGRAM)).run(stop.subscribe()));
+    let (thumb, camera) = processed(&mut database, 1).await;
+    assert_eq!(
+        camera.as_deref(),
+        Some("Apple iPhone 15 Pro"),
+        "the video's"
+    );
+    let thumb = fs::read(store.local_file(&Key::parse(thumb).expect("a key"))).expect("read");
+    assert_eq!(webp_size(&thumb), (64, 48), "its frame, never upscaled");
+    let (preview, thumbhash): (String, Vec<u8>) =
+        sqlx::query_as("SELECT preview_key, thumbhash FROM contents WHERE hash = ?")
+            .bind([1_u8; 32].as_slice())
+            .fetch_one(&mut database)
+            .await
+            .expect("the content");
+    let preview = fs::read(store.local_file(&Key::parse(preview).expect("a key"))).expect("read");
+    assert_eq!(&preview[4..12], b"ftypavif", "an AVIF preview");
+    assert!(!thumbhash.is_empty(), "a ThumbHash");
+    let (thumb, camera) = processed(&mut database, 5).await;
+    assert_eq!(camera, None);
+    let thumb = fs::read(store.local_file(&Key::parse(thumb).expect("a key"))).expect("read");
+    assert_eq!(webp_size(&thumb), (48, 64), "turned by its display matrix");
+    processed(&mut database, 3).await;
+    // Its samples are broken; it is cut inside `moov`, before any child runs.
+    for (content, error) in [(2, "ffmpeg failed"), (4, "unreadable file")] {
+        let (attempts, failure) = failed(&mut database, content).await;
+        assert_eq!(attempts, 1, "content {content}");
+        assert!(failure.contains(error), "content {content}: {failure}");
+    }
+
+    stop.send_replace(true);
+    timeout(SOON, worker)
+        .await
+        .expect("it stops")
+        .expect("without panicking");
+}
+
+/// The binary with a stand-in ffprobe or ffmpeg that never ends, nor what it
+/// starts: the lease is extended while it runs, and the deadline kills it
+/// with its group, its `TMPDIR` gone before the failure is reported.
+#[tokio::test]
+async fn the_deadline_and_the_lease_cover_a_video_s_children() {
+    let paths = env::var_os("PATH").unwrap_or_default();
+    let ffprobe = env::split_paths(&paths)
+        .map(|path| path.join("ffprobe"))
+        .find(|path| path.exists())
+        .expect("ffprobe on the PATH");
+    for (case, hanging) in ["ffprobe", "ffmpeg"].into_iter().enumerate() {
+        let dir = Dir::new();
+        let api = FakeApi::default();
+        api.serve(&dir);
+        let _ = config(&dir, 1);
+        let bin = dir.0.join("bin");
+        fs::create_dir(&bin).expect("create");
+        let seconds = format!("1000.{}{case}", std::process::id());
+        let program = bin.join(hanging);
+        fs::write(&program, format!("#!/bin/sh\nsleep {seconds} &\nwait\n")).expect("write");
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).expect("chmod");
+        if hanging == "ffmpeg" {
+            symlink(&ffprobe, bin.join("ffprobe")).expect("link");
+        }
+        dir.video("library/u/a.mp4", "h264-utc-date.mp4");
+        let mut job = job("library/u/a.mp4");
+        job.format = Format::Mp4;
+        job.lease_ms = 300;
+        job.job_deadline_ms = 1500;
+
+        let codec = start_codec(&dir, 1, Some(&bin));
+        api.give(vec![job]);
+        let left = eventually(hanging, || process_with(&seconds)).await;
+        let tmp = tmpdir_of(left);
+        let error = api.failure().await;
+        assert!(error.contains("deadline"), "{hanging}: {error}");
+        assert!(!tmp.exists(), "{hanging}: its TMPDIR is gone");
+        assert!(api.reports("extend").len() >= 2, "{hanging}: extended");
+        eventually("its death", || {
+            process_with(&seconds).is_none().then_some(())
+        })
+        .await;
+        stop_codec(codec).await;
+    }
+}
+
+/// A WebP's width and height, from its lossy `VP8 ` chunk.
+fn webp_size(webp: &[u8]) -> (u16, u16) {
+    assert_eq!(
+        (&webp[..4], &webp[8..16]),
+        (&b"RIFF"[..], &b"WEBPVP8 "[..]),
+        "a lossy WebP"
+    );
+    let word = |at: usize| u16::from_le_bytes([webp[at], webp[at + 1]]) & 0x3fff;
+    (word(26), word(28))
+}
+
+/// Waits until a content's job has failed once: its attempts and error.
+async fn failed(database: &mut SqliteConnection, content: u8) -> (i64, String) {
+    for _ in 0..400 {
+        let (attempts, error): (i64, Option<String>) =
+            sqlx::query_as("SELECT attempts, error FROM jobs WHERE content_hash = ?")
+                .bind([content; 32].as_slice())
+                .fetch_one(&mut *database)
+                .await
+                .expect("the job");
+        if let Some(error) = error {
+            return (attempts, error);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("content {content} has not failed");
 }
 
 /// A result below `api`'s free-space reserve gets `503`, and the worker keeps
@@ -490,7 +663,7 @@ async fn a_result_below_the_free_space_reserve_waits_for_space() {
     let config = config(&dir, 1);
     let (repository, mut database) = real_database(&dir).await;
     dir.original("library/u/a.jpg", "full-exif.jpg");
-    queue(&repository, &mut database, 1, "library/u/a.jpg").await;
+    queue(&repository, &mut database, 1, "library/u/a.jpg", "jpeg").await;
     // No disk has that much free.
     let full = UploadLimits {
         min_free_space: u64::MAX,
@@ -615,10 +788,17 @@ async fn processed(database: &mut SqliteConnection, content: u8) -> (String, Opt
 }
 
 /// A content with its asset and its job.
-async fn queue(repository: &Repository, database: &mut SqliteConnection, content: u8, key: &str) {
+async fn queue(
+    repository: &Repository,
+    database: &mut SqliteConnection,
+    content: u8,
+    key: &str,
+    format: &str,
+) {
     let hash = [content; 32];
-    sqlx::query("INSERT INTO contents (hash, format) VALUES (?, 'jpeg')")
+    sqlx::query("INSERT INTO contents (hash, format) VALUES (?, ?)")
         .bind(hash.as_slice())
+        .bind(format)
         .execute(&mut *database)
         .await
         .expect("insert the content");

@@ -62,8 +62,8 @@ pub enum ImageError {
     Open(#[source] io::Error),
     #[error(transparent)]
     Metadata(#[from] ReadError),
-    /// Videos are refused until `codec` extracts their frame.
-    #[error("videos are not processed yet")]
+    /// A video goes through the image step as its frame, a PNG.
+    #[error("a video is processed through its frame")]
     Video,
     /// Its decoder dimensions hold more pixels than `max_image_pixels`.
     #[error("the image has {pixels} pixels, more than max_image_pixels ({max})")]

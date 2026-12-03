@@ -6,7 +6,10 @@ use std::{
     process::Command,
 };
 
-use codec::video::{self, VideoError};
+use codec::{
+    subprocess::Cancel,
+    video::{self, VideoError},
+};
 
 use crate::support::{Dir, fixture};
 
@@ -67,9 +70,10 @@ async fn every_corpus_video_gives_a_frame_of_its_shown_size() {
         // Its first track, not ffmpeg's choice of the larger one.
         ("two-video-tracks.mp4", (64, 48)),
     ] {
-        let png = video::frame(&corpus(name), MAX_PIXELS)
+        let png = video::frame(&corpus(name), MAX_PIXELS, &Cancel::never())
             .await
-            .unwrap_or_else(|error| panic!("{name}: {error}"));
+            .unwrap_or_else(|error| panic!("{name}: {error}"))
+            .png;
         assert_eq!(png_size(&png), size, "{name}");
     }
 }
@@ -108,7 +112,10 @@ async fn the_frame_is_the_first_keyframe_at_or_after_a_tenth_of_the_duration() {
         ("hevc-quicktime.mov", false),
     ] {
         let path = corpus(name);
-        let frame = video::frame(&path, MAX_PIXELS).await.expect("a frame");
+        let frame = video::frame(&path, MAX_PIXELS, &Cancel::never())
+            .await
+            .expect("a frame")
+            .png;
         assert!(
             frame == reference(&path, Some("0.5")),
             "{name}: the keyframe at 0.5 s"
@@ -137,7 +144,10 @@ async fn without_a_keyframe_past_a_tenth_it_is_the_first_frame() {
         ("h264-utc-date.mp4", 100),
     ] {
         let path = lasting(&dir, name, seconds);
-        let frame = video::frame(&path, MAX_PIXELS).await.expect("a frame");
+        let frame = video::frame(&path, MAX_PIXELS, &Cancel::never())
+            .await
+            .expect("a frame")
+            .png;
         assert!(frame == reference(&path, None), "{name} at {seconds} s");
     }
 }
@@ -153,7 +163,10 @@ async fn the_frame_comes_from_the_shown_track() {
     }
     let path = dir.0.join("swapped.mp4");
     fs::write(&path, swapped).expect("write");
-    let png = video::frame(&path, MAX_PIXELS).await.expect("a frame");
+    let png = video::frame(&path, MAX_PIXELS, &Cancel::never())
+        .await
+        .expect("a frame")
+        .png;
     assert_eq!(png_size(&png), (128, 96), "the second track");
     // No track header can be read: the first video stream, not the larger.
     let mut headless = video.clone();
@@ -163,7 +176,10 @@ async fn the_frame_comes_from_the_shown_track() {
     }
     let path = dir.0.join("headless.mp4");
     fs::write(&path, headless).expect("write");
-    let png = video::frame(&path, MAX_PIXELS).await.expect("a frame");
+    let png = video::frame(&path, MAX_PIXELS, &Cancel::never())
+        .await
+        .expect("a frame")
+        .png;
     assert_eq!(png_size(&png), (64, 48), "the first video stream");
 }
 
@@ -172,7 +188,10 @@ async fn without_a_duration_in_mvhd_ffprobe_gives_it() {
     let dir = Dir::new();
     // A time scale and duration of 0: the reader has none.
     let path = patched(&dir, "h264-utc-date.mp4", 60, &[0; 8]);
-    let frame = video::frame(&path, MAX_PIXELS).await.expect("a frame");
+    let frame = video::frame(&path, MAX_PIXELS, &Cancel::never())
+        .await
+        .expect("a frame")
+        .png;
     assert_eq!(
         frame,
         reference(&path, Some("0.5")),
@@ -182,7 +201,7 @@ async fn without_a_duration_in_mvhd_ffprobe_gives_it() {
 
 #[tokio::test]
 async fn too_many_pixels_are_refused_before_ffmpeg() {
-    match video::frame(&corpus("h264-utc-date.mp4"), 64 * 48 - 1).await {
+    match video::frame(&corpus("h264-utc-date.mp4"), 64 * 48 - 1, &Cancel::never()).await {
         Err(VideoError::TooManyPixels { pixels, max }) => {
             assert_eq!((pixels, max), (64 * 48, 64 * 48 - 1));
         }
@@ -191,10 +210,13 @@ async fn too_many_pixels_are_refused_before_ffmpeg() {
     // The larger track counts, though the frame comes from the other one.
     let two = corpus("two-video-tracks.mp4");
     assert!(matches!(
-        video::frame(&two, 128 * 96 - 1).await,
+        video::frame(&two, 128 * 96 - 1, &Cancel::never()).await,
         Err(VideoError::TooManyPixels { pixels: 12_288, .. })
     ));
-    let png = video::frame(&two, 128 * 96).await.expect("exactly at it");
+    let png = video::frame(&two, 128 * 96, &Cancel::never())
+        .await
+        .expect("exactly at it")
+        .png;
     assert_eq!(png_size(&png), (64, 48));
     // Its sample entry says 64 x 48 too: only ffprobe, decoding the stream,
     // sees 128 x 96.
@@ -203,7 +225,7 @@ async fn too_many_pixels_are_refused_before_ffmpeg() {
     let dir = Dir::new();
     let path = patched(&dir, "two-video-tracks.mp4", size, &[0, 64, 0, 48]);
     assert!(matches!(
-        video::frame(&path, 64 * 48).await,
+        video::frame(&path, 64 * 48, &Cancel::never()).await,
         Err(VideoError::TooManyPixels { pixels: 12_288, .. })
     ));
 }
@@ -211,12 +233,12 @@ async fn too_many_pixels_are_refused_before_ffmpeg() {
 #[tokio::test]
 async fn what_is_not_a_readable_video_gives_no_frame() {
     assert!(matches!(
-        video::frame(&fixture("plain.jpg"), MAX_PIXELS).await,
+        video::frame(&fixture("plain.jpg"), MAX_PIXELS, &Cancel::never()).await,
         Err(VideoError::NotVideo)
     ));
     let dir = Dir::new();
     assert!(matches!(
-        video::frame(&dir.0.join("missing.mp4"), MAX_PIXELS).await,
+        video::frame(&dir.0.join("missing.mp4"), MAX_PIXELS, &Cancel::never()).await,
         Err(VideoError::Open(_))
     ));
     let truncated = dir.0.join("truncated.mp4");
@@ -226,7 +248,7 @@ async fn what_is_not_a_readable_video_gives_no_frame() {
     )
     .expect("write");
     assert!(matches!(
-        video::frame(&truncated, MAX_PIXELS).await,
+        video::frame(&truncated, MAX_PIXELS, &Cancel::never()).await,
         Err(VideoError::Metadata(_))
     ));
 }
@@ -245,7 +267,7 @@ async fn a_video_whose_samples_are_broken_fails_in_ffmpeg() {
     video[samples..].fill(0);
     let path = dir.0.join("zeroed.mp4");
     fs::write(&path, video).expect("write");
-    match video::frame(&path, MAX_PIXELS).await {
+    match video::frame(&path, MAX_PIXELS, &Cancel::never()).await {
         Err(VideoError::Failed { program, message }) => {
             assert_eq!(program, "ffmpeg");
             assert!(message.starts_with("exit status"), "{message}");

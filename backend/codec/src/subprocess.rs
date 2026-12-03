@@ -26,6 +26,7 @@ use rustix::{
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
     process::{Child, Command},
+    sync::watch,
     time,
 };
 
@@ -56,7 +57,26 @@ pub struct Limits {
 #[derive(Debug)]
 pub struct Subprocess {
     child: Child,
-    tmp: PathBuf,
+    /// Dropped after the group is killed, as every field is.
+    _tmp: Tmp,
+}
+
+/// A child's `TMPDIR`, removed when it is dropped, even before the child
+/// starts.
+#[derive(Debug)]
+struct Tmp(PathBuf);
+
+/// Turned on by the worker when a job's children must stop (its deadline, a
+/// lost lease, a stop): the one running is killed and reaped, and no other
+/// one starts.
+#[derive(Debug, Clone)]
+pub struct Cancel(watch::Receiver<bool>);
+
+/// How a child that was not cancelled ended.
+#[derive(Debug)]
+pub struct Finished {
+    pub output: Result<Output, OutputError>,
+    pub status: io::Result<ExitStatus>,
 }
 
 /// What a child wrote until it closed its outputs.
@@ -90,15 +110,51 @@ impl Subprocess {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
+        Self::spawn(program, arguments, limits, Tmp::create()?)
+    }
+
+    /// Like [`Subprocess::start`], with `input` written first to a file named
+    /// `name` in the child's `TMPDIR`, whose path is its last argument: the
+    /// child reads it, and it goes with the `TMPDIR`.
+    ///
+    /// # Errors
+    ///
+    /// When its `TMPDIR` or the file cannot be written or the process cannot
+    /// be started.
+    pub async fn start_with_input<I, S>(
+        program: &Path,
+        arguments: I,
+        limits: Limits,
+        name: &str,
+        input: Vec<u8>,
+    ) -> io::Result<Self>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let tmp = Tmp::create()?;
+        let path = tmp.0.join(name);
+        // Off the async workers: it can be a whole decoded frame.
+        tokio::fs::write(&path, input).await?;
+        let arguments = arguments
+            .into_iter()
+            .map(|argument| argument.as_ref().to_owned())
+            .chain([path.into_os_string()]);
+        Self::spawn(program, arguments, limits, tmp)
+    }
+
+    fn spawn<I, S>(program: &Path, arguments: I, limits: Limits, tmp: Tmp) -> io::Result<Self>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
         // Read here, so the child only writes it: allocating between `fork`
         // and `exec` is not safe.
         let oom_score = raised_oom_score()?;
-        let tmp = env::temp_dir().join(format!("codec-{}", Id::generate()));
-        DirBuilder::new().mode(0o700).create(&tmp)?;
         let mut command = Command::new(program);
         command
             .args(arguments)
-            .env("TMPDIR", &tmp)
+            .env("TMPDIR", &tmp.0)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -109,13 +165,8 @@ impl Subprocess {
         unsafe {
             command.pre_exec(move || apply(&oom_score, limits));
         }
-        match command.spawn() {
-            Ok(child) => Ok(Self { child, tmp }),
-            Err(error) => {
-                let _ = fs::remove_dir_all(&tmp);
-                Err(error)
-            }
-        }
+        let child = command.spawn()?;
+        Ok(Self { child, _tmp: tmp })
     }
 
     /// Reads what the child writes until it closes its outputs and ends:
@@ -141,6 +192,18 @@ impl Subprocess {
         Ok(Output { stdout, stderr })
     }
 
+    /// Reads the child's output as [`Subprocess::output`] does, unless
+    /// `cancel` turns on first, and ends it either way. `None` when it was
+    /// cancelled.
+    pub async fn finish(mut self, max_stdout: u64, mut cancel: Cancel) -> Option<Finished> {
+        let output = tokio::select! {
+            output = self.output(max_stdout) => Some(output),
+            () = cancel.cancelled() => None,
+        };
+        let status = self.end().await;
+        output.map(|output| Finished { output, status })
+    }
+
     /// Waits until the child itself has ended, without reaping it.
     async fn exited(&self) -> io::Result<()> {
         let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
@@ -164,9 +227,8 @@ impl Subprocess {
     /// When waiting for the process fails.
     pub async fn end(mut self) -> io::Result<ExitStatus> {
         self.kill();
-        let status = self.child.wait().await;
-        self.remove_tmp();
-        status
+        // The `TMPDIR` goes when `self` is dropped, after this.
+        self.child.wait().await
     }
 
     fn kill(&self) {
@@ -181,13 +243,59 @@ impl Subprocess {
         let id = i32::try_from(self.child.id()?).ok()?;
         Pid::from_raw(id)
     }
+}
 
-    /// Removes the `TMPDIR`, a few times over while what is left of the group,
+/// For a job that is dropped (a panic); every other one calls
+/// [`Subprocess::end`].
+impl Drop for Subprocess {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+impl Cancel {
+    /// A cancel, and what turns it on.
+    #[must_use]
+    pub fn new() -> (watch::Sender<bool>, Self) {
+        let (sender, receiver) = watch::channel(false);
+        (sender, Self(receiver))
+    }
+
+    /// One that never turns on.
+    #[must_use]
+    pub fn never() -> Self {
+        Self::new().1
+    }
+
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        *self.0.borrow()
+    }
+
+    /// Completes once it turns on; never, once nothing can turn it on.
+    async fn cancelled(&mut self) {
+        if self.0.wait_for(|cancelled| *cancelled).await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+impl Tmp {
+    /// A new directory only this user can open.
+    fn create() -> io::Result<Self> {
+        let path = env::temp_dir().join(format!("codec-{}", Id::generate()));
+        DirBuilder::new().mode(0o700).create(&path)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for Tmp {
+    /// Removes the directory, a few times over while what is left of a group,
     /// killed but not yet gone, still writes in it.
-    fn remove_tmp(&self) {
+    fn drop(&mut self) {
         let mut tries = 0;
         loop {
-            match fs::remove_dir_all(&self.tmp) {
+            match fs::remove_dir_all(&self.0) {
                 Ok(()) => return,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => return,
                 Err(error)
@@ -198,21 +306,10 @@ impl Subprocess {
                     std::thread::sleep(REMOVE_RETRY);
                 }
                 Err(error) => {
-                    tracing::warn!(path = %self.tmp.display(), %error, "cannot remove a TMPDIR");
+                    tracing::warn!(path = %self.0.display(), %error, "cannot remove a TMPDIR");
                     return;
                 }
             }
-        }
-    }
-}
-
-/// For a job that is dropped (its deadline, a stop, a panic); every other one
-/// calls [`Subprocess::end`].
-impl Drop for Subprocess {
-    fn drop(&mut self) {
-        if self.child.id().is_some() {
-            self.kill();
-            self.remove_tmp();
         }
     }
 }

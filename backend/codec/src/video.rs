@@ -16,7 +16,7 @@ use std::{
 use common::metadata::{self, Metadata, ReadError, VideoMetadata};
 use serde::Deserialize;
 
-use crate::subprocess::{Limits, Output, OutputError, Subprocess};
+use crate::subprocess::{Cancel, Finished, Limits, Output, OutputError, Subprocess};
 
 /// Provisional until measured (design/architecture.md).
 const FFPROBE_LIMITS: Limits = Limits {
@@ -75,6 +75,17 @@ pub enum VideoError {
     Probe(#[source] serde_json::Error),
     #[error("ffmpeg found no frame")]
     NoFrame,
+    #[error("the job was cancelled")]
+    Cancelled,
+}
+
+/// A video's frame, and what the image step cannot read from it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Frame {
+    /// An 8-bit RGB PNG, turned upright.
+    pub png: Vec<u8>,
+    /// The camera name from the video's metadata.
+    pub camera: Option<String>,
 }
 
 /// What ffprobe tells of a video.
@@ -140,14 +151,18 @@ impl Probe {
     }
 }
 
-/// The frame of the video at `path`, as an 8-bit RGB PNG, once its dimensions
-/// pass `max_image_pixels`.
+/// The frame of the video at `path`, once its dimensions pass
+/// `max_image_pixels`; `cancel` kills the child that runs and starts no other.
 ///
 /// # Errors
 ///
-/// [`VideoError`] when it is not a readable video, has too many pixels, or
-/// ffprobe or ffmpeg fail or find no frame.
-pub async fn frame(path: &Path, max_image_pixels: u64) -> Result<Vec<u8>, VideoError> {
+/// [`VideoError`] when it is not a readable video, has too many pixels,
+/// ffprobe or ffmpeg fail or find no frame, or it is cancelled.
+pub async fn frame(
+    path: &Path,
+    max_image_pixels: u64,
+    cancel: &Cancel,
+) -> Result<Frame, VideoError> {
     let video = read(path).await?;
     let check = |pixels: u64| {
         if pixels > max_image_pixels {
@@ -162,7 +177,7 @@ pub async fn frame(path: &Path, max_image_pixels: u64) -> Result<Vec<u8>, VideoE
     // Before ffprobe and ffmpeg run at all.
     let coded = check(video.dimensions.pixels())?;
     let input = input(path).map_err(VideoError::Open)?;
-    let probe = probe(&input).await?;
+    let probe = probe(&input, cancel).await?;
     // ffmpeg may decode a stream the reader does not count.
     let largest = check(coded.max(probe.largest_pixels))?;
     let max_png = largest
@@ -173,14 +188,17 @@ pub async fn frame(path: &Path, max_image_pixels: u64) -> Result<Vec<u8>, VideoE
         .map(Duration::from_millis)
         .or(probe.duration);
     // A seek ffmpeg cannot take is past every keyframe anyway.
-    if let Some(at) = duration.and_then(|duration| seek(duration / 10))
-        && let Some(png) = extract(&input, video.shown_track_id, Some(&at), max_png).await?
-    {
-        return Ok(png);
+    let mut png = None;
+    if let Some(at) = duration.and_then(|duration| seek(duration / 10)) {
+        png = extract(&input, video.shown_track_id, Some(&at), max_png, cancel).await?;
     }
-    extract(&input, video.shown_track_id, None, max_png)
-        .await?
-        .ok_or(VideoError::NoFrame)
+    if png.is_none() {
+        png = extract(&input, video.shown_track_id, None, max_png, cancel).await?;
+    }
+    Ok(Frame {
+        png: png.ok_or(VideoError::NoFrame)?,
+        camera: video.camera,
+    })
 }
 
 /// The reader's view of the video, off the async workers.
@@ -214,7 +232,7 @@ fn input(path: &Path) -> io::Result<OsString> {
     Ok(input)
 }
 
-async fn probe(input: &OsString) -> Result<Probe, VideoError> {
+async fn probe(input: &OsString, cancel: &Cancel) -> Result<Probe, VideoError> {
     let mut arguments: Vec<OsString> = ["-hide_banner"].map(OsString::from).to_vec();
     arguments.extend(INPUT_OPTIONS.map(OsString::from));
     arguments.extend(
@@ -227,7 +245,7 @@ async fn probe(input: &OsString) -> Result<Probe, VideoError> {
         .map(OsString::from),
     );
     arguments.push(input.clone());
-    let output = run("ffprobe", arguments, FFPROBE_LIMITS, MAX_PROBE).await?;
+    let output = run("ffprobe", arguments, FFPROBE_LIMITS, MAX_PROBE, cancel).await?;
     Probe::parse(&output.stdout).map_err(VideoError::Probe)
 }
 
@@ -239,6 +257,7 @@ async fn extract(
     track_id: Option<u32>,
     at: Option<&str>,
     max_png: u64,
+    cancel: &Cancel,
 ) -> Result<Option<Vec<u8>>, VideoError> {
     let mut arguments: Vec<OsString> = ["-nostdin", "-hide_banner"].map(OsString::from).to_vec();
     arguments.extend(INPUT_OPTIONS.map(OsString::from));
@@ -269,21 +288,28 @@ async fn extract(
         ]
         .map(OsString::from),
     );
-    let output = run("ffmpeg", arguments, FFMPEG_LIMITS, max_png).await?;
+    let output = run("ffmpeg", arguments, FFMPEG_LIMITS, max_png, cancel).await?;
     Ok((!output.stdout.is_empty()).then_some(output.stdout))
 }
 
-/// Runs `program` until it ends, killing its group either way.
+/// Runs `program` until it ends or is cancelled, killing its group either
+/// way; none starts once cancelled.
 async fn run(
     program: &'static str,
     arguments: Vec<OsString>,
     limits: Limits,
     max_stdout: u64,
+    cancel: &Cancel,
 ) -> Result<Output, VideoError> {
-    let mut child = Subprocess::start(Path::new(program), arguments, limits)
+    if cancel.is_cancelled() {
+        return Err(VideoError::Cancelled);
+    }
+    let child = Subprocess::start(Path::new(program), arguments, limits)
         .map_err(|source| VideoError::Start { program, source })?;
-    let output = child.output(max_stdout).await;
-    let status = child.end().await;
+    let Finished { output, status } = child
+        .finish(max_stdout, cancel.clone())
+        .await
+        .ok_or(VideoError::Cancelled)?;
     let failed = |message: String| VideoError::Failed { program, message };
     let output = output.map_err(|error| match error {
         OutputError::TooLarge(limit) => failed(format!("it wrote more than {limit} bytes")),

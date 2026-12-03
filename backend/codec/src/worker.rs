@@ -1,5 +1,6 @@
-//! The worker: claims as many jobs as it has free slots, runs each in a
-//! decoder, extends their leases and reports on them (design/pipeline.md).
+//! The worker: claims as many jobs as it has free slots, runs each in its
+//! children (ffprobe and ffmpeg for a video's frame, then a decoder), extends
+//! their leases and reports on them (design/pipeline.md).
 
 mod backoff;
 
@@ -8,6 +9,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use common::{
     config::CodecConfig,
     id::Id,
+    metadata::Format,
     storage::Store,
     text::replace_control_or_bidi,
     worker::{ClaimRequest, ClientError, Job, WorkerClient},
@@ -20,11 +22,13 @@ use tokio::{
 };
 
 use self::backoff::Backoff;
-use crate::{decoder::Decoder, images::Derived};
+use crate::{decoder::Decoder, images::Derived, subprocess::Cancel, video};
 
 /// How long a release may take while stopping, inside Docker's grace period
 /// and the time `api` accepts releases for.
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(3);
+/// What a cancelled job gives, which is discarded.
+const CANCELLED: &str = "the job was cancelled";
 /// Longest host name kept in a worker id.
 const MAX_HOST_NAME: usize = 100;
 
@@ -152,33 +156,63 @@ impl Worker {
         }
     }
 
-    /// Runs the job's decoder until it answers, or until it must be killed.
+    /// Runs the job's children until the decoder answers, or until they must
+    /// be killed: the deadline covers them all, and the one running is
+    /// killed with its group and reaped before the job is reported on.
     async fn decode(
         &self,
         job: &Job,
         stop: &mut watch::Receiver<bool>,
         lease_lost: impl Future<Output = ()>,
     ) -> Result<Derived, Outcome> {
-        let path = self.store.local_file(&job.key);
-        let mut decoder = Decoder::start(&self.program, job.format, job.max_image_pixels, &path)
-            .map_err(|error| Outcome::Failed(format!("cannot start the decoder: {error}")))?;
-        let output = tokio::select! {
-            output = decoder.output() => {
-                output.map_err(|error| Outcome::Failed(error.to_string()))
-            }
-            () = time::sleep(job.deadline()) => Err(Outcome::Failed(format!(
+        let (cancel, cancelled) = Cancel::new();
+        let mut derive = std::pin::pin!(self.derive(job, cancelled));
+        let outcome = tokio::select! {
+            derived = &mut derive => return derived.map_err(Outcome::Failed),
+            () = time::sleep(job.deadline()) => Outcome::Failed(format!(
                 "the job ran past its deadline of {} s",
                 job.deadline().as_secs()
-            ))),
-            () = lease_lost => Err(Outcome::LeaseLost),
-            () = stopped(stop) => Err(Outcome::Stopped),
+            )),
+            () = lease_lost => Outcome::LeaseLost,
+            () = stopped(stop) => Outcome::Stopped,
         };
-        let status = decoder.end().await;
-        let output = output?;
-        status
-            .map_err(|error| error.to_string())
-            .and_then(|status| output.into_derived(status))
-            .map_err(Outcome::Failed)
+        cancel.send_replace(true);
+        // What it gives once cancelled is discarded.
+        let _ = derive.await;
+        Err(outcome)
+    }
+
+    /// What the job's original gives: a photo straight from its decoder, a
+    /// video from its frame, with the camera from its own metadata.
+    async fn derive(&self, job: &Job, cancel: Cancel) -> Result<Derived, String> {
+        let path = self.store.local_file(&job.key);
+        let max_image_pixels = job.max_image_pixels;
+        let (decoder, camera) = match job.format {
+            Format::Jpeg | Format::Png | Format::Webp => {
+                let decoder = Decoder::start(&self.program, job.format, max_image_pixels, &path);
+                (decoder, None)
+            }
+            Format::Mp4 | Format::Mov => {
+                let frame = video::frame(&path, max_image_pixels, &cancel)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                if cancel.is_cancelled() {
+                    return Err(CANCELLED.to_owned());
+                }
+                let decoder =
+                    Decoder::start_frame(&self.program, max_image_pixels, frame.png).await;
+                (decoder, Some(frame.camera))
+            }
+        };
+        let decoder = decoder.map_err(|error| format!("cannot start the decoder: {error}"))?;
+        let mut derived = decoder
+            .finish(cancel)
+            .await
+            .ok_or_else(|| CANCELLED.to_owned())??;
+        if let Some(camera) = camera {
+            derived.result.camera = camera;
+        }
+        Ok(derived)
     }
 
     /// Extends the job's lease until it is lost.

@@ -479,8 +479,9 @@ fn derived_images_carry_no_metadata() {
     }
 }
 
+/// A video goes through the image step only as its frame, a PNG.
 #[test]
-fn videos_are_refused_until_their_frame_is_extracted() {
+fn a_video_itself_is_refused() {
     for path in [corpus("videos/h264-utc-date.mp4"), fixture("plain.jpg")] {
         for format in [Format::Mp4, Format::Mov] {
             let error = process(&path, format).expect_err("refused");
