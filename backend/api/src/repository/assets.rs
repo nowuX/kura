@@ -1,6 +1,6 @@
 //! The `contents` and `assets` tables (design/data-model.md).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use sqlx::SqliteConnection;
 
@@ -214,6 +214,37 @@ impl Repository {
         content_hash: &[u8; 32],
     ) -> Result<Option<Id>, sqlx::Error> {
         find(&self.reader, user_id, content_hash).await
+    }
+
+    /// The user's assets with any of those contents, by content: each hash a
+    /// BLAKE3 in lowercase hex, as the existence check takes them.
+    ///
+    /// # Errors
+    ///
+    /// Any SQLite error.
+    pub async fn assets_by_content(
+        &self,
+        user_id: Id,
+        hashes_hex: &[&str],
+    ) -> Result<HashMap<String, Id>, sqlx::Error> {
+        if hashes_hex.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let user_id = user_id.as_bytes().as_slice();
+        let hashes =
+            serde_json::to_string(hashes_hex).map_err(|error| sqlx::Error::Encode(error.into()))?;
+        let rows = sqlx::query!(
+            r#"SELECT lower(hex(content_hash)) AS "hash!: String", id AS "id: Vec<u8>"
+               FROM assets
+               WHERE user_id = ? AND content_hash IN (SELECT unhex(value) FROM json_each(?))"#,
+            user_id,
+            hashes,
+        )
+        .fetch_all(&self.reader)
+        .await?;
+        rows.into_iter()
+            .map(|row| Ok((row.hash, id_from(&row.id)?)))
+            .collect()
     }
 
     /// The original a job on that content reads, any of its copies; `None`

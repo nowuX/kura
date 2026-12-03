@@ -23,6 +23,7 @@ use crate::{
         account::me,
         account::server,
         assets::upload,
+        assets::exists,
         assets::detail,
         media::thumb,
         media::preview,

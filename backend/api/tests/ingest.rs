@@ -1143,3 +1143,150 @@ async fn a_slow_body_with_enough_progress_is_received() {
     let (answer, _, _) = receive_paced(Body::from_stream(paced(&late)), 600 * 1024).await;
     assert_eq!(answer, Ok(()), "inside the first window");
 }
+
+fn exists_request(session: &Secret, body: &Value) -> Request<Body> {
+    Request::post("/api/v1/assets/exists")
+        .header(header::ORIGIN, ORIGIN)
+        .header(
+            header::COOKIE,
+            format!("__Host-kura_session={}", session.expose()),
+        )
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .expect("request")
+}
+
+fn blake3_hex(bytes: &[u8]) -> String {
+    blake3::hash(bytes).to_hex().to_string()
+}
+
+#[tokio::test]
+async fn the_existence_check_answers_each_hash_in_order() {
+    let instance = Instance::new().await;
+    let (_, body) = instance.upload(QUERY, fixture("plain.jpg")).await;
+    let id = body["id"].as_str().expect("an id").to_owned();
+    let (_, other) = instance.other_user().await;
+    let (response, _) = instance
+        .send(upload_request(&other, QUERY, fixture("plain.png")))
+        .await;
+    assert_eq!(response.status(), StatusCode::CREATED, "another user's");
+
+    let [jpeg, png, never] = [
+        blake3_hex(&fixture("plain.jpg")),
+        blake3_hex(&fixture("plain.png")),
+        blake3_hex(b"never uploaded"),
+    ];
+    let hashes = json!({ "hashes": [never, jpeg, png, jpeg] });
+    let (response, body) = instance
+        .send(exists_request(&instance.session, &hashes))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({ "items": [
+            { "hash": never, "state": "missing" },
+            { "hash": jpeg, "state": "present", "asset_id": id },
+            // Only in the other user's library.
+            { "hash": png, "state": "missing" },
+            { "hash": jpeg, "state": "present", "asset_id": id },
+        ] })
+    );
+    let (response, body) = instance
+        .send(exists_request(&other, &json!({ "hashes": [jpeg, png] })))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK, "{body}");
+    assert_eq!(body["items"][0]["state"], "missing", "not theirs");
+    assert_eq!(body["items"][1]["state"], "present", "theirs");
+
+    // The same content in both libraries: each user sees their own asset.
+    let (response, theirs) = instance
+        .send(upload_request(&other, QUERY, fixture("plain.jpg")))
+        .await;
+    assert_eq!(response.status(), StatusCode::CREATED, "{theirs}");
+    let (_, body) = instance
+        .send(exists_request(&other, &json!({ "hashes": [jpeg] })))
+        .await;
+    assert_eq!(body["items"][0]["asset_id"], theirs["id"], "their own copy");
+    assert_ne!(body["items"][0]["asset_id"], json!(id));
+
+    let (response, body) = instance
+        .send(exists_request(&instance.session, &json!({ "hashes": [] })))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "items": [] }));
+}
+
+#[tokio::test]
+async fn the_existence_check_takes_up_to_1000_well_formed_hashes() {
+    let instance = Instance::new().await;
+    let hash = blake3_hex(b"a");
+    for (case, hashes, field) in [
+        (
+            "upper case",
+            json!([hash, hash.to_uppercase()]),
+            "hashes[1]",
+        ),
+        ("short", json!([&hash[1..]]), "hashes[0]"),
+        ("long", json!([format!("{hash}0")]), "hashes[0]"),
+        ("not hex", json!([format!("{}g", &hash[1..])]), "hashes[0]"),
+        ("not a string", json!([1]), "hashes[0]"),
+        ("not a list", json!(hash), "hashes"),
+        ("too many", json!(vec![&hash; 1001]), "hashes"),
+    ] {
+        let (response, body) = instance
+            .send(exists_request(
+                &instance.session,
+                &json!({ "hashes": hashes }),
+            ))
+            .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{case}: {body}");
+        assert_eq!(code(&body), "request.invalid", "{case}");
+        assert_eq!(body["errors"][0]["field"], field, "{case}");
+    }
+    let (response, body) = instance
+        .send(exists_request(&instance.session, &json!({})))
+        .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::BAD_REQUEST,
+        "no hashes: {body}"
+    );
+    assert_eq!(code(&body), "request.invalid");
+
+    // 1000 hashes, all different, fit the 256 KiB body limit.
+    let many: Vec<String> = (0..1000_u32)
+        .map(|n| blake3_hex(&n.to_le_bytes()))
+        .collect();
+    let (response, body) = instance
+        .send(exists_request(
+            &instance.session,
+            &json!({ "hashes": many }),
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body["items"].as_array().map(Vec::len), Some(1000));
+    let huge = json!({ "hashes": [hash], "padding": "x".repeat(256 * 1024) });
+    let (response, body) = instance
+        .send(exists_request(&instance.session, &huge))
+        .await;
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(code(&body), "request.body_too_large");
+}
+
+#[tokio::test]
+async fn the_existence_check_needs_a_token_and_the_site_origin() {
+    let instance = Instance::new().await;
+    let body = json!({ "hashes": [] });
+    let mut anonymous = exists_request(&instance.session, &body);
+    anonymous.headers_mut().remove(header::COOKIE);
+    let (response, _) = instance.send(anonymous).await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let mut cross_site = exists_request(&instance.session, &body);
+    cross_site.headers_mut().insert(
+        header::ORIGIN,
+        http::HeaderValue::from_static("https://evil.example.com"),
+    );
+    let (response, body) = instance.send(cross_site).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(code(&body), "request.origin_invalid");
+}

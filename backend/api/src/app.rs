@@ -193,6 +193,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/auth/login", post(session::login));
     let json = Router::new()
         .route("/api/v1/assets", post(assets::upload))
+        .route("/api/v1/assets/exists", post(assets::exists))
         .route("/api/v1/assets/{id}", get(assets::detail))
         .route("/api/v1/me", get(account::me))
         .route("/api/v1/server", get(account::server))

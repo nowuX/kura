@@ -1,0 +1,33 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT lower(hex(content_hash)) AS \"hash!: String\", id AS \"id: Vec<u8>\"\n               FROM assets\n               WHERE user_id = ? AND content_hash IN (SELECT unhex(value) FROM json_each(?))",
+  "describe": {
+    "columns": [
+      {
+        "name": "hash!: String",
+        "ordinal": 0,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "id: Vec<u8>",
+        "ordinal": 1,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      null,
+      false
+    ]
+  },
+  "hash": "b40266080156db8a81054963618925779d0a915c7efde1557974a0178d22242a"
+}

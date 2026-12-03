@@ -1,4 +1,5 @@
-//! Assets (design/api.md): the upload request (design/ingest.md) and the detail.
+//! Assets (design/api.md): the upload request and the existence check
+//! (design/ingest.md), and the detail.
 
 use axum::{
     extract::{Request, State},
@@ -9,7 +10,7 @@ use common::{id::Id, metadata::Format, storage::stored_file_name};
 use http::{HeaderMap, StatusCode, header};
 use jiff::Timestamp;
 use percent_encoding::percent_decode_str;
-use serde::Serialize;
+use serde::{Deserialize, Deserializer, Serialize, de};
 use utoipa::ToSchema;
 
 use crate::{
@@ -25,6 +26,8 @@ use crate::{
 
 /// Longest decoded file name, in bytes of UTF-8 (design/api.md, conventions).
 const MAX_FILE_NAME_BYTES: usize = 1024;
+/// Most hashes one existence check takes.
+const MAX_HASHES: usize = 1000;
 
 /// An asset as a timeline shows it.
 #[derive(Debug, Serialize, ToSchema)]
@@ -171,6 +174,114 @@ pub async fn detail(
         uploaded_at: format!("{uploaded_at:.3}"),
         preview_v: detail.preview_hash,
     }))
+}
+
+/// A BLAKE3 hash in lowercase hex.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(transparent)]
+#[schema(value_type = String, pattern = "^[0-9a-f]{64}$")]
+pub struct ContentHash(String);
+
+impl<'de> Deserialize<'de> for ContentHash {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let hash = String::deserialize(deserializer)?;
+        let is_hash = hash.len() == 64
+            && hash
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+        if is_hash {
+            Ok(Self(hash))
+        } else {
+            Err(de::Error::custom("not a BLAKE3 hash in lowercase hex"))
+        }
+    }
+}
+
+/// The hashes of files to look for in the caller's library.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct ExistsRequest {
+    /// Up to 1000; an empty list is allowed.
+    #[schema(max_items = 1000)]
+    pub hashes: Vec<ContentHash>,
+}
+
+/// Each hash of the request, in its order.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Existences {
+    pub items: Vec<Existence>,
+}
+
+/// Whether the caller's library has a file.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Existence {
+    pub hash: ContentHash,
+    pub state: ExistenceState,
+    /// The asset with that content; absent when `missing`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub asset_id: Option<String>,
+}
+
+/// Where a file is in the caller's library.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExistenceState {
+    Missing,
+    Present,
+}
+
+/// Which of those files the caller's library already has, looking only at
+/// the caller's own assets, never the whole server's.
+///
+/// # Errors
+///
+/// `400 request.invalid` for a malformed hash or more than 1000, or `500
+/// server.internal` when the database fails.
+#[utoipa::path(
+    post,
+    path = "/api/v1/assets/exists",
+    request_body = ExistsRequest,
+    responses(
+        (status = 200, body = Existences),
+        (status = 400, body = crate::error::ErrorBody, description = "request.invalid"),
+        (status = 401, description = "No valid token"),
+        (status = 403, body = crate::error::ErrorBody, description = "request.origin_invalid"),
+        (status = 413, body = crate::error::ErrorBody, description = "request.body_too_large"),
+    ),
+)]
+pub async fn exists(
+    State(state): State<AppState>,
+    auth: Auth,
+    Json(ExistsRequest { hashes }): Json<ExistsRequest>,
+) -> Result<Json<Existences>, ApiError> {
+    if hashes.len() > MAX_HASHES {
+        return Err(ApiError::invalid(
+            format!("At most {MAX_HASHES} hashes"),
+            Some("hashes".to_owned()),
+        ));
+    }
+    let hex: Vec<&str> = hashes.iter().map(|hash| hash.0.as_str()).collect();
+    let present = state
+        .repository()
+        .assets_by_content(auth.user_id, &hex)
+        .await
+        .map_err(ApiError::internal)?;
+    let items = hashes
+        .into_iter()
+        .map(|hash| {
+            let asset_id = present.get(&hash.0).map(Id::to_string);
+            Existence {
+                state: if asset_id.is_some() {
+                    ExistenceState::Present
+                } else {
+                    ExistenceState::Missing
+                },
+                hash,
+                asset_id,
+            }
+        })
+        .collect();
+    Ok(Json(Existences { items }))
 }
 
 /// The raw bytes of a file, streamed as the request body.

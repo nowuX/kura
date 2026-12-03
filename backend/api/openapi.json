@@ -164,6 +164,70 @@
         }
       }
     },
+    "/api/v1/assets/exists": {
+      "post": {
+        "tags": [
+          "assets"
+        ],
+        "summary": "Which of those files the caller's library already has, looking only at\nthe caller's own assets, never the whole server's.",
+        "description": "# Errors\n\n`400 request.invalid` for a malformed hash or more than 1000, or `500\nserver.internal` when the database fails.",
+        "operationId": "exists",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExistsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Existences"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "request.invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid token"
+          },
+          "403": {
+            "description": "request.origin_invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "request.body_too_large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/assets/{id}": {
       "get": {
         "tags": [
@@ -816,6 +880,11 @@
           }
         }
       },
+      "ContentHash": {
+        "type": "string",
+        "description": "A BLAKE3 hash in lowercase hex.",
+        "pattern": "^[0-9a-f]{64}$"
+      },
       "ErrorBody": {
         "type": "object",
         "description": "The body of every error answer.",
@@ -873,6 +942,66 @@
             "format": "int64",
             "description": "Only on `auth.*` waits: seconds to wait before trying again.",
             "minimum": 0
+          }
+        }
+      },
+      "Existence": {
+        "type": "object",
+        "description": "Whether the caller's library has a file.",
+        "required": [
+          "hash",
+          "state"
+        ],
+        "properties": {
+          "asset_id": {
+            "type": "string",
+            "description": "The asset with that content; absent when `missing`."
+          },
+          "hash": {
+            "$ref": "#/components/schemas/ContentHash"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ExistenceState"
+          }
+        }
+      },
+      "ExistenceState": {
+        "type": "string",
+        "description": "Where a file is in the caller's library.",
+        "enum": [
+          "missing",
+          "present"
+        ]
+      },
+      "Existences": {
+        "type": "object",
+        "description": "Each hash of the request, in its order.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Existence"
+            }
+          }
+        }
+      },
+      "ExistsRequest": {
+        "type": "object",
+        "description": "The hashes of files to look for in the caller's library.",
+        "required": [
+          "hashes"
+        ],
+        "properties": {
+          "hashes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ContentHash"
+            },
+            "description": "Up to 1000; an empty list is allowed.",
+            "maxItems": 1000
           }
         }
       },
