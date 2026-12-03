@@ -1290,3 +1290,41 @@ async fn the_existence_check_needs_a_token_and_the_site_origin() {
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert_eq!(code(&body), "request.origin_invalid");
 }
+
+#[tokio::test]
+async fn an_upload_is_served_back_as_its_original() {
+    let instance = Instance::new().await;
+    let mp4 = corpus("videos/h264-utc-date.mp4");
+    let query = format!("filename=clip.MP4&mtime={MTIME}");
+    let (_, body) = instance.upload(&query, mp4.clone()).await;
+    let id = body["id"].as_str().expect("an id");
+    let request = Request::get(format!("/api/v1/assets/{id}/original?download"))
+        .header(
+            header::COOKIE,
+            format!("__Host-kura_session={}", instance.session.expose()),
+        )
+        .body(Body::empty())
+        .expect("request");
+    let response = router(instance.state.clone())
+        .oneshot(request)
+        .await
+        .expect("the router never fails");
+    assert_eq!(response.status(), StatusCode::OK);
+    let headers = response.headers().clone();
+    assert_eq!(headers[header::CONTENT_TYPE], "video/mp4");
+    assert_eq!(
+        headers[header::ETAG].to_str().expect("text"),
+        format!("\"{}\"", blake3_hex(&mp4))
+    );
+    assert_eq!(
+        headers[header::CONTENT_DISPOSITION],
+        "attachment; filename=\"clip.MP4\"; filename*=UTF-8''clip.MP4"
+    );
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    assert_eq!(bytes, mp4, "byte for byte");
+}

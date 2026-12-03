@@ -43,6 +43,38 @@ impl Format {
         }
     }
 
+    /// The `Content-Type` its originals are served with.
+    #[must_use]
+    pub const fn content_type(self) -> &'static str {
+        match self {
+            Self::Jpeg => "image/jpeg",
+            Self::Png => "image/png",
+            Self::Webp => "image/webp",
+            Self::Mp4 => "video/mp4",
+            Self::Mov => "video/quicktime",
+        }
+    }
+
+    /// The extension a download name gets when its own does not match.
+    #[must_use]
+    pub const fn extension(self) -> &'static str {
+        match self {
+            Self::Jpeg => "jpg",
+            Self::Png => "png",
+            Self::Webp => "webp",
+            Self::Mp4 => "mp4",
+            Self::Mov => "mov",
+        }
+    }
+
+    /// Whether `extension` names this format, ignoring case: its own
+    /// extension, or `jpeg` for JPEG.
+    #[must_use]
+    pub fn has_extension(self, extension: &str) -> bool {
+        extension.eq_ignore_ascii_case(self.extension())
+            || (self == Self::Jpeg && extension.eq_ignore_ascii_case("jpeg"))
+    }
+
     /// Whether it is a video format.
     #[must_use]
     pub const fn is_video(self) -> bool {
@@ -64,6 +96,16 @@ impl Format {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extensions_match_ignoring_case_and_jpeg_has_two() {
+        assert!(Format::Jpeg.has_extension("JPG"));
+        assert!(Format::Jpeg.has_extension("jpeg"));
+        assert!(Format::Mov.has_extension("MOV"));
+        assert!(!Format::Mov.has_extension("mp4"));
+        assert!(!Format::Png.has_extension("jpeg"));
+        assert!(!Format::Webp.has_extension(""));
+    }
 
     #[test]
     fn detects_each_signature() {

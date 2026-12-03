@@ -25,6 +25,7 @@ use crate::{
         assets::upload,
         assets::exists,
         assets::detail,
+        media::original,
         media::thumb,
         media::preview,
         timeline::buckets,

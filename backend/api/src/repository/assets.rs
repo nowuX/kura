@@ -119,6 +119,18 @@ impl DerivedFile {
     }
 }
 
+/// An asset's original, as its route serves it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OriginalFile {
+    pub key: Key,
+    /// The BLAKE3 hex of its content.
+    pub hash: String,
+    /// Detected at ingest.
+    pub format: Format,
+    /// The name it was uploaded with, as stored.
+    pub file_name: String,
+}
+
 /// What the viewer needs of an asset beyond its timeline item.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssetDetail {
@@ -428,6 +440,35 @@ impl Repository {
             DerivedKind::Preview => row.preview_key,
         })
         .map(DerivedFile::parse)
+        .transpose()
+    }
+
+    /// The asset's original.
+    ///
+    /// # Errors
+    ///
+    /// Any SQLite error.
+    pub async fn original_file(
+        &self,
+        asset: ReadableAsset,
+    ) -> Result<Option<OriginalFile>, sqlx::Error> {
+        let id = asset.id();
+        let id = id.as_bytes().as_slice();
+        let row = sqlx::query!(
+            r#"SELECT a.key, lower(hex(a.content_hash)) AS "hash!: String", c.format, a.file_name
+               FROM assets a JOIN contents c ON c.hash = a.content_hash WHERE a.id = ?"#,
+            id,
+        )
+        .fetch_optional(&self.reader)
+        .await?;
+        row.map(|row| {
+            Ok(OriginalFile {
+                key: Key::parse(row.key).map_err(|error| sqlx::Error::Decode(error.into()))?,
+                hash: row.hash,
+                format: format_from(&row.format)?,
+                file_name: row.file_name,
+            })
+        })
         .transpose()
     }
 

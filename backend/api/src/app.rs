@@ -203,6 +203,7 @@ pub fn router(state: AppState) -> Router {
     let media = Router::new()
         .route("/api/v1/assets/{id}/thumb", get(media::thumb))
         .route("/api/v1/assets/{id}/preview", get(media::preview))
+        .route("/api/v1/assets/{id}/original", get(media::original))
         .route_layer(media::sandbox());
     // Never compressed: responses that carry secrets, media and event streams.
     let protected = Router::new()

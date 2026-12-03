@@ -30,7 +30,7 @@ mod timeline;
 
 pub use assets::{
     AssetDetail, AssetMonths, AssetState, DerivedFile, InsertedAsset, JobSource, NewAsset,
-    OwnedAsset, Thumb,
+    OriginalFile, OwnedAsset, Thumb,
 };
 pub use queue::{Claim, ClaimedJob, CodecOutcome, Enqueued, FailedJob, LeasedJob, NewJob, Swept};
 pub use timeline::{Month, MonthCount, Position, TimelineItem};

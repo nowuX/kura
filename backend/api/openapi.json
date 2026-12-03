@@ -266,6 +266,70 @@
         }
       }
     },
+    "/api/v1/assets/{id}/original": {
+      "get": {
+        "tags": [
+          "media"
+        ],
+        "summary": "An asset's original, inline, or as a download with `?download`.",
+        "description": "# Errors\n\n`404` when the caller may not see it or its file is gone, or `500\nserver.internal` when the database fails.",
+        "operationId": "original",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The asset's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "download",
+            "in": "query",
+            "description": "Present to download it: `Content-Disposition: attachment`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The original, of the format detected at ingest",
+            "content": {
+              "image/jpeg": {},
+              "image/png": {},
+              "image/webp": {},
+              "video/mp4": {},
+              "video/quicktime": {}
+            }
+          },
+          "206": {
+            "description": "The range asked for",
+            "content": {
+              "image/jpeg": {},
+              "image/png": {},
+              "image/webp": {},
+              "video/mp4": {},
+              "video/quicktime": {}
+            }
+          },
+          "304": {
+            "description": "`If-None-Match` names the content"
+          },
+          "401": {
+            "description": "No valid token"
+          },
+          "404": {
+            "description": "No such asset, or not the caller's to see"
+          },
+          "416": {
+            "description": "The range is outside the file"
+          }
+        }
+      }
+    },
     "/api/v1/assets/{id}/preview": {
       "get": {
         "tags": [

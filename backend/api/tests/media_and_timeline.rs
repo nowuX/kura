@@ -191,6 +191,47 @@ impl Instance {
         thumb
     }
 
+    /// Writes the asset's original with `bytes`, gives it that name and
+    /// format, and answers its `ETag`: the content's hash.
+    async fn original(&self, id: Id, bytes: &[u8], file_name: &str, format: &str) -> String {
+        let key = Key::parse(format!("library/u/{id}.jpg")).expect("a key");
+        let path = self.state.store().local_file(&key);
+        fs::create_dir_all(path.parent().expect("a folder")).expect("create the folder");
+        fs::write(&path, bytes).expect("write the original");
+        let mut database = self.database().await;
+        sqlx::query("UPDATE assets SET file_name = ? WHERE id = ?")
+            .bind(file_name)
+            .bind(id.as_bytes().as_slice())
+            .execute(&mut database)
+            .await
+            .expect("name it");
+        sqlx::query(
+            "UPDATE contents SET format = ?
+             WHERE hash = (SELECT content_hash FROM assets WHERE id = ?)",
+        )
+        .bind(format)
+        .bind(id.as_bytes().as_slice())
+        .execute(&mut database)
+        .await
+        .expect("set its format");
+        format!("\"{}\"", blake3::hash(id.as_bytes()).to_hex())
+    }
+
+    /// Moves the asset's original to `key`, as an upload with that name would
+    /// have placed it.
+    async fn move_original(&self, id: Id, key: &str) {
+        let store = self.state.store();
+        let from = store.local_file(&Key::parse(format!("library/u/{id}.jpg")).expect("a key"));
+        let to = store.local_file(&Key::parse(key.to_owned()).expect("a key"));
+        fs::rename(from, to).expect("move the original");
+        sqlx::query("UPDATE assets SET key = ? WHERE id = ?")
+            .bind(key)
+            .bind(id.as_bytes().as_slice())
+            .execute(&mut self.database().await)
+            .await
+            .expect("move its key");
+    }
+
     /// An asset with both derived files.
     async fn ready(&self) -> Id {
         let id = self.asset(DATE).await;
@@ -434,12 +475,15 @@ async fn errors_on_media_are_never_stored() {
             format!("/api/v1/assets/{lost}/thumb?v={}", hash(b"lost")),
             404,
         ),
+        // Its original is gone from the disk.
         (format!("/api/v1/assets/{ready}/original"), 404),
+        (format!("/api/v1/assets/{ready}/original?download"), 404),
     ] {
         let answer = instance.get(&path).await;
         assert_eq!(answer.status, status, "{path}");
         assert_eq!(answer.header(header::CACHE_CONTROL), "no-store", "{path}");
         assert_eq!(answer.header(header::ETAG), "", "{path}");
+        assert_eq!(answer.header(header::CONTENT_DISPOSITION), "", "{path}");
     }
     let url = thumb_url(ready);
     let mut anonymous = request(&instance.session, Method::GET, &url);
@@ -480,12 +524,18 @@ async fn an_unreadable_file_is_an_internal_error() {
 async fn only_the_owner_sees_an_asset() {
     let instance = Instance::new().await;
     let id = instance.ready().await;
+    // On the disk, so only the access check can refuse it.
+    instance
+        .original(id, b"an original", "José.jpg", "jpeg")
+        .await;
     let preview = format!("/api/v1/assets/{id}/preview?v={}", hash(PREVIEW));
     for path in [
         format!("/api/v1/assets/{id}"),
         format!("/api/v1/assets/{id}/thumb"),
         thumb_url(id),
         preview,
+        format!("/api/v1/assets/{id}/original"),
+        format!("/api/v1/assets/{id}/original?download"),
     ] {
         // Not even with the ETag, or a stale `v`.
         let mut request = request(&instance.other, Method::GET, &path);
@@ -747,4 +797,220 @@ async fn videos_carry_their_type_and_duration() {
     );
     let detail = instance.get(&format!("/api/v1/assets/{mov}")).await.json();
     assert_eq!(detail["type"], "video");
+}
+
+const ORIGINAL: &[u8] = b"the bytes of an original";
+
+#[tokio::test]
+async fn originals_are_served_inline_for_good() {
+    let instance = Instance::new().await;
+    let id = instance.asset(DATE).await;
+    let etag = instance.original(id, ORIGINAL, "José.jpg", "jpeg").await;
+    let url = format!("/api/v1/assets/{id}/original");
+    let answer = instance.get(&url).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(answer.body, ORIGINAL);
+    assert_eq!(answer.header(header::CONTENT_TYPE), "image/jpeg");
+    assert_eq!(answer.header(header::ETAG), etag);
+    assert_eq!(answer.header(header::CACHE_CONTROL), IMMUTABLE);
+    assert_eq!(answer.header(header::CONTENT_SECURITY_POLICY), "sandbox");
+    assert_eq!(answer.header(header::X_CONTENT_TYPE_OPTIONS), "nosniff");
+    assert_eq!(answer.header(header::ACCEPT_RANGES), "bytes");
+    assert_eq!(answer.header(header::CONTENT_DISPOSITION), "", "inline");
+    assert_eq!(answer.header(header::LAST_MODIFIED), "");
+
+    for if_range in [None, Some(etag.as_str())] {
+        let mut headers = vec![(header::RANGE, "bytes=4-8")];
+        headers.extend(if_range.map(|value| (header::IF_RANGE, value)));
+        let answer = instance.get_with(&url, &headers).await;
+        assert_eq!(answer.status, StatusCode::PARTIAL_CONTENT);
+        assert_eq!(answer.body, &ORIGINAL[4..=8]);
+        assert_eq!(answer.header(header::CONTENT_TYPE), "image/jpeg");
+        assert_eq!(answer.header(header::ETAG), etag);
+        assert_eq!(answer.header(header::CACHE_CONTROL), IMMUTABLE);
+    }
+    let answer = instance
+        .get_with(
+            &url,
+            &[
+                (header::RANGE, "bytes=4-8"),
+                (header::IF_RANGE, "\"other\""),
+            ],
+        )
+        .await;
+    assert_eq!(answer.status, StatusCode::OK, "a range of other bytes");
+    assert_eq!(answer.body, ORIGINAL);
+
+    for value in [etag.clone(), format!("W/{etag}"), "*".to_owned()] {
+        let answer = instance
+            .get_with(&url, &[(header::IF_NONE_MATCH, &value)])
+            .await;
+        assert_eq!(answer.status, StatusCode::NOT_MODIFIED, "{value}");
+        assert_eq!(answer.header(header::ETAG), etag);
+        assert_eq!(answer.header(header::CACHE_CONTROL), IMMUTABLE);
+        assert_eq!(answer.body, "");
+    }
+    // Conditions on the file's own size and time never apply.
+    for (name, value) in [
+        (header::IF_MODIFIED_SINCE, "Fri, 01 Jan 2100 00:00:00 GMT"),
+        (header::IF_UNMODIFIED_SINCE, "Thu, 01 Jan 1970 00:00:00 GMT"),
+        (header::IF_MATCH, "\"other\""),
+    ] {
+        let answer = instance.get_with(&url, &[(name.clone(), value)]).await;
+        assert_eq!(answer.status, StatusCode::OK, "{name}");
+    }
+    let outside = instance
+        .get_with(&url, &[(header::RANGE, "bytes=100-")])
+        .await;
+    assert_eq!(outside.status, StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(outside.header(header::CACHE_CONTROL), "no-store");
+}
+
+#[tokio::test]
+async fn each_format_has_its_own_content_type_whatever_the_name() {
+    let instance = Instance::new().await;
+    for (format, content_type) in [
+        ("jpeg", "image/jpeg"),
+        ("png", "image/png"),
+        ("webp", "image/webp"),
+        ("mp4", "video/mp4"),
+        ("mov", "video/quicktime"),
+    ] {
+        let id = instance.asset(DATE).await;
+        // Bytes and a name that say HTML.
+        instance
+            .original(id, b"<html><script>alert(1)</script>", "page.html", format)
+            .await;
+        // Where an upload named so goes, so the file's own guess is `text/html`.
+        instance
+            .move_original(id, &format!("library/u/{id}-page.html"))
+            .await;
+        let answer = instance.get(&format!("/api/v1/assets/{id}/original")).await;
+        assert_eq!(answer.status, StatusCode::OK, "{format}");
+        assert_eq!(
+            answer.header(header::CONTENT_TYPE),
+            content_type,
+            "{format}"
+        );
+        assert_eq!(answer.header(header::CONTENT_SECURITY_POLICY), "sandbox");
+    }
+}
+
+#[tokio::test]
+async fn a_download_is_named_after_the_upload_with_the_detected_extension() {
+    let instance = Instance::new().await;
+    for (file_name, format, disposition) in [
+        (
+            "José.jpg",
+            "jpeg",
+            "attachment; filename=\"Jos_.jpg\"; filename*=UTF-8''Jos%C3%A9.jpg",
+        ),
+        (
+            "IMG_0001.JPEG",
+            "jpeg",
+            "attachment; filename=\"IMG_0001.JPEG\"; filename*=UTF-8''IMG_0001.JPEG",
+        ),
+        (
+            "clip.MOV",
+            "mov",
+            "attachment; filename=\"clip.MOV\"; filename*=UTF-8''clip.MOV",
+        ),
+        (
+            "clip.mp4",
+            "mov",
+            "attachment; filename=\"clip.mp4.mov\"; filename*=UTF-8''clip.mp4.mov",
+        ),
+        (
+            "scan",
+            "png",
+            "attachment; filename=\"scan.png\"; filename*=UTF-8''scan.png",
+        ),
+        // As stored from `photo<U+202E>gpj.exe`.
+        (
+            "photo_gpj.exe",
+            "webp",
+            "attachment; filename=\"photo_gpj.exe.webp\"; filename*=UTF-8''photo_gpj.exe.webp",
+        ),
+        (
+            "a \"b\" 50%\\c.mp4",
+            "mp4",
+            "attachment; filename=\"a _b_ 50__c.mp4\"; filename*=UTF-8''a%20%22b%22%2050%25%5Cc.mp4",
+        ),
+        (
+            "../x;y.png",
+            "png",
+            "attachment; filename=\".._x_y.png\"; filename*=UTF-8''..%2Fx%3By.png",
+        ),
+    ] {
+        let id = instance.asset(DATE).await;
+        instance.original(id, ORIGINAL, file_name, format).await;
+        let answer = instance
+            .get(&format!("/api/v1/assets/{id}/original?download"))
+            .await;
+        assert_eq!(answer.status, StatusCode::OK, "{file_name}");
+        assert_eq!(answer.body, ORIGINAL, "{file_name}");
+        assert_eq!(
+            answer.header(header::CONTENT_DISPOSITION),
+            disposition,
+            "{file_name}"
+        );
+        let ranged = instance
+            .get_with(
+                &format!("/api/v1/assets/{id}/original?download=1"),
+                &[(header::RANGE, "bytes=0-3")],
+            )
+            .await;
+        assert_eq!(ranged.status, StatusCode::PARTIAL_CONTENT, "{file_name}");
+        assert_eq!(
+            ranged.header(header::CONTENT_DISPOSITION),
+            disposition,
+            "{file_name}: a range of a download"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_head_or_a_refusal_of_an_original_follows_the_same_rules() {
+    let instance = Instance::new().await;
+    let id = instance.asset(DATE).await;
+    let etag = instance.original(id, ORIGINAL, "José.jpg", "jpeg").await;
+    let download = format!("/api/v1/assets/{id}/original?download");
+    let head = instance
+        .send(request(&instance.session, Method::HEAD, &download))
+        .await;
+    assert_eq!(head.status, StatusCode::OK);
+    assert_eq!(head.body, "");
+    assert_eq!(
+        head.header(header::CONTENT_LENGTH),
+        ORIGINAL.len().to_string()
+    );
+    assert_eq!(head.header(header::CONTENT_TYPE), "image/jpeg");
+    assert_eq!(head.header(header::ETAG), etag);
+    assert_eq!(head.header(header::CACHE_CONTROL), IMMUTABLE);
+    assert!(
+        head.header(header::CONTENT_DISPOSITION)
+            .starts_with("attachment;"),
+        "a HEAD of a download is one too"
+    );
+
+    let not_modified = instance
+        .get_with(&download, &[(header::IF_NONE_MATCH, &etag)])
+        .await;
+    assert_eq!(not_modified.status, StatusCode::NOT_MODIFIED);
+    assert_eq!(not_modified.header(header::CACHE_CONTROL), IMMUTABLE);
+    assert_eq!(not_modified.header(header::CONTENT_DISPOSITION), "");
+    let outside = instance
+        .get_with(&download, &[(header::RANGE, "bytes=100-")])
+        .await;
+    assert_eq!(outside.status, StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(outside.header(header::CACHE_CONTROL), "no-store");
+    assert_eq!(outside.header(header::CONTENT_DISPOSITION), "");
+    let repeated = instance
+        .get(&format!(
+            "/api/v1/assets/{id}/original?download=1&download=2"
+        ))
+        .await;
+    assert_eq!(repeated.status, StatusCode::BAD_REQUEST);
+    assert_eq!(repeated.header(header::CACHE_CONTROL), "no-store");
+    assert_eq!(repeated.header(header::CONTENT_DISPOSITION), "");
 }
