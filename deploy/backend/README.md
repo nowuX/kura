@@ -110,6 +110,6 @@ To take the current Debian packages in `codec`, `docker compose build --no-cache
 ## Licenses
 
 Each image has the licenses of what it includes in `/usr/share/doc/kura`: Kura's, its
-dependencies' (`THIRD-PARTY-LICENSES`) and Rust's standard library's. Debian packages have
-theirs in `/usr/share/doc/<package>/copyright`, and their source is at
-[snapshot.debian.org](https://snapshot.debian.org/).
+dependencies' (`THIRD-PARTY-LICENSES`) and Rust's standard library's. Debian packages (in
+`codec`: libvips, ffmpeg and their libraries) have theirs in `/usr/share/doc/<package>/copyright`,
+and their source is at [snapshot.debian.org](https://snapshot.debian.org/).

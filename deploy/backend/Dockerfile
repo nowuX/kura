@@ -51,10 +51,11 @@ LABEL org.opencontainers.image.source=${KURA_SOURCE_URL:-https://github.com/nowu
 USER 65532:65532
 ENTRYPOINT ["api"]
 
-# Debian's slim images keep the copyright file of every package they install.
+# Debian's slim images keep the copyright file of every package they install,
+# which is why ffmpeg is Debian's too, not a static build (design/deployment.md).
 FROM debian:trixie-20261123-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS codec
 RUN apt-get update \
-    && apt-get install --yes --no-install-recommends libvips42t64 libheif-plugin-aomenc \
+    && apt-get install --yes --no-install-recommends libvips42t64 libheif-plugin-aomenc ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 COPY LICENSE /usr/share/doc/kura/
 COPY --from=build /out/COPYRIGHT-library.html /kura/backend/codec/THIRD-PARTY-LICENSES /usr/share/doc/kura/
