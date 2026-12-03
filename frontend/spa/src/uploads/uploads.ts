@@ -11,6 +11,12 @@ export interface Upload {
   progress: number;
 }
 
+/** A file waiting for its turn. */
+export interface QueuedUpload {
+  id: number;
+  file: File;
+}
+
 export interface FailedUpload {
   id: number;
   file: File;
@@ -26,6 +32,8 @@ export interface Skipped {
 
 export interface UploadsState {
   queued: number;
+  /** The queued files, in the order they go. */
+  waiting: readonly QueuedUpload[];
   sending: readonly Upload[];
   failed: readonly FailedUpload[];
   uploaded: number;
@@ -36,12 +44,16 @@ export interface UploadsState {
   isStorageFull: boolean;
   /** Something is queued or being sent. */
   isBusy: boolean;
+  /** Bytes sent per second lately, once it is known. */
+  speed: number | undefined;
 }
 
 export interface Uploads {
   store: Store<UploadsState>;
   add(files: readonly File[]): void;
   retry(ids: readonly number[]): void;
+  /** Takes files out of the queue, or stops sending them: none is uploaded. */
+  cancel(ids: readonly number[]): void;
   /** Forgets what has ended. */
   clear(): void;
   /** Aborts everything, for good: the session ended. */
@@ -63,14 +75,12 @@ const INSECURE_CONCURRENCY = 2;
 /** The wait after a `429 asset.too_many_uploads`, doubling up to the last. */
 const FIRST_RETRY_MS = 1000;
 const LAST_RETRY_MS = 30_000;
+/** The speed is that of this last span, measured at least this often. */
+const SPEED_SPAN_MS = 3000;
+const SPEED_TICK_MS = 1000;
 
 const readServer: ReadLimits = async () =>
   (await server({ throwOnError: true })).data;
-
-interface Waiting {
-  id: number;
-  file: File;
-}
 
 const noneSkipped = (): Skipped => ({
   unsupported: 0,
@@ -91,7 +101,7 @@ export function createUploads(
     ? SECURE_CONCURRENCY
     : INSECURE_CONCURRENCY;
   let nextId = 0;
-  let queue: Waiting[] = [];
+  let queue: QueuedUpload[] = [];
   let isStopped = false;
   const sending = new Map<number, Upload>();
   const failed = new Map<number, FailedUpload>();
@@ -105,9 +115,38 @@ export function createUploads(
   let isReadingLimits = false;
   let retryMs = FIRST_RETRY_MS;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Of the files no longer being sent, in this batch. */
+  let sentBefore = 0;
+  let samples: { at: number; bytes: number }[] = [];
+  let ticker: ReturnType<typeof setInterval> | undefined;
 
-  const read = (): UploadsState => ({
+  const sentBytes = () => {
+    let bytes = sentBefore;
+    for (const { file, progress } of sending.values()) {
+      bytes += file.size * progress;
+    }
+    return bytes;
+  };
+
+  /** Bytes per second over the last span, from the samples taken so far. */
+  const measure = (): number | undefined => {
+    const now = Date.now();
+    samples.push({ at: now, bytes: sentBytes() });
+    // The oldest kept is the last one at or before the span's start.
+    while ((samples[1]?.at ?? now) <= now - SPEED_SPAN_MS) {
+      samples.shift();
+    }
+    const first = samples[0];
+    const span = first ? now - first.at : 0;
+    if (!first || span < SPEED_TICK_MS) {
+      return undefined;
+    }
+    return ((sentBytes() - first.bytes) * 1000) / span;
+  };
+
+  const read = (speed?: number): UploadsState => ({
     queued: queue.length,
+    waiting: [...queue],
     sending: [...sending.values()],
     failed: [...failed.values()],
     uploaded,
@@ -115,27 +154,44 @@ export function createUploads(
     skipped,
     isStorageFull,
     isBusy: queue.length > 0 || sending.size > 0,
+    speed,
   });
   const store = createStore(read());
 
   const publish = () => {
     const wasBusy = store.get().isBusy;
-    const state = read();
-    if (state.isBusy && !wasBusy) {
+    const isBusy = queue.length > 0 || sending.size > 0;
+    if (isBusy && !wasBusy) {
       window.addEventListener("beforeunload", askBeforeLeaving);
-    } else if (!state.isBusy && wasBusy) {
+      // A stalled upload slows down too.
+      ticker = setInterval(publish, SPEED_TICK_MS);
+    } else if (!isBusy && wasBusy) {
       window.removeEventListener("beforeunload", askBeforeLeaving);
     }
-    if (!state.isBusy) {
+    if (!isBusy) {
       // The next batch starts afresh.
       limits = undefined;
       clearRetry();
       retryMs = FIRST_RETRY_MS;
+      clearInterval(ticker);
+      ticker = undefined;
+      sentBefore = 0;
+      samples = [];
     }
-    store.set(state);
+    store.set(read(isBusy ? measure() : undefined));
   };
 
-  const start = ({ id, file }: Waiting) => {
+  /** Ends the sending of a file, keeping what it sent in the speed. */
+  const takeOut = (id: number) => {
+    const upload = sending.get(id);
+    if (upload) {
+      sentBefore += upload.file.size * upload.progress;
+    }
+    sending.delete(id);
+    aborts.delete(id);
+  };
+
+  const start = ({ id, file }: QueuedUpload) => {
     sending.set(id, { id, file, progress: 0 });
     const { done, abort } = send(file, (progress) => {
       if (sending.has(id)) {
@@ -160,7 +216,7 @@ export function createUploads(
   };
 
   /** Records what `api` answered instead of taking the file. */
-  const refused = (upload: Waiting, error: unknown) => {
+  const refused = (upload: QueuedUpload, error: unknown) => {
     switch (error instanceof ApiError ? error.entries[0]?.code : undefined) {
       case "asset.duplicate":
         present += 1;
@@ -211,11 +267,11 @@ export function createUploads(
   };
 
   const finish = (id: number, record: () => void) => {
-    if (isStopped) {
+    // Stopped, or cancelled.
+    if (isStopped || !sending.has(id)) {
       return;
     }
-    sending.delete(id);
-    aborts.delete(id);
+    takeOut(id);
     record();
     pump();
   };
@@ -299,6 +355,21 @@ export function createUploads(
       for (const { id, file } of again) {
         failed.delete(id);
         queue.push({ id, file });
+      }
+      pump();
+    },
+    cancel(ids) {
+      if (isStopped) {
+        return;
+      }
+      const cancelled = new Set(ids);
+      queue = queue.filter(({ id }) => !cancelled.has(id));
+      for (const id of cancelled) {
+        const abort = aborts.get(id);
+        if (abort) {
+          takeOut(id);
+          abort();
+        }
       }
       pump();
     },

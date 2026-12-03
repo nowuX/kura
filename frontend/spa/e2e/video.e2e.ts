@@ -160,12 +160,23 @@ test("the volume and the mute carry over, and stay on the device", async ({
   await expect(video).toHaveJSProperty("muted", false);
 });
 
-test("a focused video plays and pauses with Space", async ({ page, kura }) => {
+test("a video fills the window, and plays and pauses with Space when focused", async ({
+  page,
+  kura,
+}) => {
   await mockVideos(page, 2);
   await openTimeline(page, kura);
   await cell(page, "2025-12-0").click();
   const video = slide(page).locator("video");
   await expect(video).toHaveJSProperty("paused", false);
+  // 64 by 48, enlarged to the window's height, under the buttons.
+  const { width, height } = page.viewportSize() ?? { width: 0, height: 0 };
+  expect(await video.boundingBox()).toEqual({
+    x: (width - (height * 4) / 3) / 2,
+    y: 0,
+    width: (height * 4) / 3,
+    height,
+  });
   await video.click({ position: { x: 32, y: 4 } });
   await expect(video).toBeFocused();
   // It lasts two seconds.

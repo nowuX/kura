@@ -1,5 +1,9 @@
 import "photoswipe/style.css";
-import PhotoSwipe, { type ItemHolder, type SlideData } from "photoswipe";
+import PhotoSwipe, {
+  type ItemHolder,
+  type SlideData,
+  type ZoomLevelOption,
+} from "photoswipe";
 import { createRoot, type Root } from "react-dom/client";
 import type { Asset } from "@/api/types.gen";
 import { assetLabel, Placeholder } from "@/grid/thumbnail";
@@ -11,14 +15,27 @@ import { createVideoSlide, type VideoSlide } from "./video";
 /** The long side of a preview (design/derived-images.md). */
 const PREVIEW_SIZE = 2048;
 
+/**
+ * Larger than any window: PhotoSwipe never enlarges a slide, so its size only
+ * gives its shape, and it fills the window.
+ */
+const FILL_SIZE = 16_384;
+
 /** How much every photo can be enlarged, at least. */
 const MIN_ZOOM = 2;
 
 const HIDE_MS = 200;
 
 type Content = NonNullable<ItemHolder["slide"]>["content"];
+type ZoomLevel = Parameters<
+  Extract<ZoomLevelOption, (...args: never) => unknown>
+>[0];
 
 const SCROLL_KEYS = new Set([" ", "PageUp", "PageDown", "Home", "End"]);
+
+/** An arrow to the left, in the size of PhotoSwipe's icons. */
+const BACK_ICON =
+  '<path d="M24 15H11.83l5.59-5.59L16 8l-8 8 8 8 1.41-1.41L11.83 17H24v-2z" id="pswp__icn-back"/>';
 
 /** PhotoSwipe's download icon, from its documentation. */
 const DOWNLOAD_ICON =
@@ -73,14 +90,20 @@ export function openLightbox({
     showHideAnimationType: "fade",
     showAnimationDuration: 0,
     hideAnimationDuration: HIDE_MS,
-    // At 1, a pixel of the preview takes one of the page.
-    secondaryZoomLevel: ({ fit }) =>
-      Math.max(Math.min(1, fit * 3), fit * MIN_ZOOM),
-    maxZoomLevel: ({ fit }) => Math.max(1, fit * MIN_ZOOM),
+    secondaryZoomLevel: (levels) =>
+      Math.max(
+        Math.min(previewLevel(levels), levels.fit * 3),
+        levels.fit * MIN_ZOOM,
+      ),
+    maxZoomLevel: (levels) =>
+      Math.max(previewLevel(levels), levels.fit * MIN_ZOOM),
+    // Only the back button, `Esc` and the browser's back close it.
+    bgClickAction: false,
+    imageClickAction: "zoom",
+    close: false,
     counter: false,
     // It would scroll the page to what it focuses.
     returnFocus: false,
-    closeTitle: m.close(),
     zoomTitle: m.zoom(),
     arrowPrevTitle: m.previous_photo(),
     arrowNextTitle: m.next_photo(),
@@ -178,6 +201,20 @@ export function openLightbox({
   });
 
   pswp.on("uiRegister", () => {
+    pswp.ui?.registerElement({
+      name: "back",
+      title: m.close(),
+      order: 1,
+      isButton: true,
+      html: {
+        isCustomSVG: true,
+        inner: BACK_ICON,
+        outlineID: "pswp__icn-back",
+      },
+      onClick: "close",
+      // At the left, the actions at the right.
+      onInit: (element) => element.style.setProperty("margin-right", "auto"),
+    });
     pswp.ui?.registerElement({
       name: "download",
       title: m.download(),
@@ -301,17 +338,20 @@ function slideData(asset: Asset | undefined): SlideData {
     return { asset, type: "placeholder" };
   }
   const { width, height } = asset;
-  if (asset.type === "video") {
-    // The original plays, at its own size.
-    return { asset, type: "video", width, height };
-  }
-  const scale = Math.min(1, PREVIEW_SIZE / Math.max(width, height));
+  const longSide = Math.max(width, height, 1);
+  const scale = FILL_SIZE / longSide;
   return {
     asset,
-    type: "image",
+    type: asset.type === "video" ? "video" : "image",
     width: Math.round(width * scale),
     height: Math.round(height * scale),
+    previewWidth: (width * Math.min(longSide, PREVIEW_SIZE)) / longSide,
   };
+}
+
+/** The zoom level at which a pixel of the preview takes one of the page. */
+function previewLevel({ itemData, elementSize }: ZoomLevel): number {
+  return itemData.previewWidth / (elementSize?.x || 1);
 }
 
 function assetOf(data: SlideData): Asset {

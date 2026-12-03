@@ -234,16 +234,17 @@ test("zoom stops at the size of a large preview", async ({ page, kura }) => {
   ).toBe(0);
 });
 
-test("a preview that fits in the window can be zoomed too", async ({
+test("a small preview fills the window, and can be zoomed too", async ({
   page,
   kura,
 }) => {
   await page.setViewportSize({ width: 2560, height: 1440 });
   await mockLibrary(page, { months: [{ month: "2025-12", count: 4 }] });
   await openTimeline(page, kura);
+  // 1920 by 1080, and 1000 by 1000.
   for (const [id, size] of [
-    ["2025-12-2", 1920],
-    ["2025-12-3", 1000],
+    ["2025-12-2", 2560],
+    ["2025-12-3", 1440],
   ] as const) {
     await cell(page, id).click();
     const image = preview(page, id);
@@ -256,6 +257,27 @@ test("a preview that fits in the window can be zoomed too", async ({
     await page.goBack();
     await expect(viewer(page)).toHaveCount(0);
   }
+});
+
+test("only the back arrow closes it, not a click around the photo", async ({
+  page,
+  kura,
+}) => {
+  await mockLibrary(page, { months: [{ month: "2025-12", count: 4 }] });
+  await openTimeline(page, kura);
+  // 1000 by 1000, so there is black on both sides.
+  await cell(page, "2025-12-3").click();
+  await expect(preview(page, "2025-12-3")).toBeVisible();
+  await page.mouse.click(200, 600);
+  await page.mouse.click(1100, 150);
+  await page.waitForTimeout(500);
+  await expect(viewer(page)).toBeVisible();
+  const back = viewer(page).getByRole("button", { name: "Close" });
+  const box = await back.boundingBox();
+  expect(box?.x).toBeLessThan(100);
+  expect(box?.y).toBeLessThan(100);
+  await back.click();
+  await expect(viewer(page)).toHaveCount(0);
 });
 
 test.describe("by touch", () => {

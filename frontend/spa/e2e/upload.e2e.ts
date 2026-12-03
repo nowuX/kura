@@ -282,6 +282,37 @@ test("the rows of many files are counted, not drawn", async ({
   expect(await panel(page).getByRole("listitem").count()).toBeLessThan(30);
 });
 
+test("queued files are listed with their size, and any can be left out", async ({
+  page,
+  kura,
+}) => {
+  await limitUploads(page, { uploads_per_user: 1 });
+  const held: (() => Promise<void>)[] = [];
+  let isHolding = true;
+  await page.route("**/api/v1/assets?*", (route) =>
+    isHolding ? held.push(() => route.continue()) : route.continue(),
+  );
+  await open(page, kura);
+  await choose(page, await photoFiles(3, "keep"));
+  await expect.poll(() => held.length).toBe(1);
+  const rows = panel(page).getByRole("listitem").filter({ hasText: "keep-" });
+  await expect(rows).toHaveCount(3);
+  await expect(rows.nth(2)).toContainText("keep-2.jpg");
+  await expect(rows.nth(2)).toContainText(/\d kB/);
+  await expect(panel(page)).toContainText(/kB\/s|MB\/s/);
+
+  // One waiting, and the one being sent.
+  await panel(page).getByRole("button", { name: "Cancel keep-2.jpg" }).click();
+  await panel(page).getByRole("button", { name: "Cancel keep-0.jpg" }).click();
+  await expect(rows).toHaveCount(1);
+  isHolding = false;
+  await Promise.all(held.map((go) => go()));
+  await expect(panel(page)).toContainText("Uploads finished");
+  await expect(panel(page)).toContainText("Uploaded: 1");
+  await expect(panel(page)).not.toContainText("Failed");
+  await expect(thumbnails(page)).toHaveCount(1);
+});
+
 test("signing out during an upload aborts it without asking", async ({
   page,
   kura,

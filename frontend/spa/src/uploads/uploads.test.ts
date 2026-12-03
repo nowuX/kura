@@ -397,6 +397,7 @@ test("the end of the session aborts everything, and nothing starts", async () =>
   expect(asksBeforeLeaving()).toBe(false);
   expect(uploads.store.get()).toEqual({
     queued: 0,
+    waiting: [],
     sending: [],
     failed: [],
     uploaded: 0,
@@ -404,6 +405,7 @@ test("the end of the session aborts everything, and nothing starts", async () =>
     skipped: { unsupported: 0, tooLarge: 0, tooManyPixels: 0 },
     isStorageFull: false,
     isBusy: false,
+    speed: undefined,
   });
 });
 
@@ -416,4 +418,77 @@ test("a refused session is told before another file goes", async () => {
   await settle();
   expect(onUnauthorized).toHaveBeenCalledOnce();
   expect(sent).toHaveLength(4);
+});
+
+test("a queued file can be taken out, and goes nowhere", async () => {
+  const uploads = create();
+  uploads.add(files(6));
+  await settle();
+  const [fifth, sixth] = uploads.store.get().waiting;
+  expect([fifth?.file.name, sixth?.file.name]).toEqual(["4.jpg", "5.jpg"]);
+  uploads.cancel([fifth?.id ?? 0]);
+  expect(uploads.store.get()).toMatchObject({ queued: 1 });
+  expect(uploads.store.get().waiting.map(({ file }) => file.name)).toEqual([
+    "5.jpg",
+  ]);
+  for (const { resolve } of sent) {
+    resolve();
+  }
+  await settle();
+  sent[4]?.resolve();
+  await settle();
+  expect(sent.map(({ name }) => name)).toEqual([
+    "0.jpg",
+    "1.jpg",
+    "2.jpg",
+    "3.jpg",
+    "5.jpg",
+  ]);
+  expect(uploads.store.get()).toMatchObject({ uploaded: 5, failed: [] });
+});
+
+test("a file being sent can be stopped, and is not counted as failed", async () => {
+  const uploads = create();
+  uploads.add(files(5));
+  await settle();
+  const [first] = uploads.store.get().sending;
+  uploads.cancel([first?.id ?? 0]);
+  expect(sent[0]?.abort).toHaveBeenCalledOnce();
+  // Its place goes to the next one.
+  expect(sent).toHaveLength(5);
+  sent[0]?.reject(new ApiError(null, []));
+  for (const { resolve } of sent.slice(1)) {
+    resolve();
+  }
+  await settle();
+  expect(uploads.store.get()).toMatchObject({
+    uploaded: 4,
+    failed: [],
+    isBusy: false,
+  });
+});
+
+test("the speed is that of the last seconds, and falls when the sending stops", async () => {
+  vi.useFakeTimers();
+  const uploads = create();
+  uploads.add(files(2, 1000));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(uploads.store.get().speed).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(1000);
+  sent[0]?.progress(0.5);
+  sent[1]?.progress(0.5);
+  expect(uploads.store.get().speed).toBe(1000);
+  await vi.advanceTimersByTimeAsync(1000);
+  sent[0]?.resolve();
+  await vi.advanceTimersByTimeAsync(0);
+  // What the finished one sent counts.
+  expect(uploads.store.get().speed).toBe(500);
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(uploads.store.get().speed).toBe(0);
+  sent[1]?.resolve();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(uploads.store.get()).toMatchObject({
+    speed: undefined,
+    isBusy: false,
+  });
 });

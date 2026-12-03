@@ -14,6 +14,8 @@ vi.mock("@/components/language-selector", () => ({
 }));
 vi.mock("@/grid/timeline", () => ({ Timeline: () => null }));
 vi.mock("@/viewer/viewer", () => ({ Viewer: () => null }));
+// The sizes read the language from the browser.
+vi.mock("@/uploads/sizes", () => ({}));
 
 vi.stubGlobal("window", new EventTarget());
 const uploads = createUploads(() => {});

@@ -5,7 +5,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { getRouteApi, useRouter } from "@tanstack/react-router";
-import { X } from "lucide-react";
+import { ArrowLeft } from "lucide-react";
 import {
   type ReactNode,
   useEffect,
@@ -251,10 +251,10 @@ function Cover({
         variant="ghost"
         size="icon"
         aria-label={m.close()}
-        className="absolute top-3 right-3"
+        className="absolute top-3 left-3"
         onClick={onClose}
       >
-        <X aria-hidden />
+        <ArrowLeft aria-hidden />
       </Button>
       {children}
     </div>
