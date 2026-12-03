@@ -5,6 +5,7 @@ import { expect, photos, signIn, test } from "./instance";
 import {
   asset,
   generate,
+  mockEvents,
   mockLibrary,
   openTimeline,
   thumbnails,
@@ -35,28 +36,6 @@ function cell(page: Page, id: string) {
 async function openLink(page: Page, url: string, path: string) {
   await page.goto(`${url}${path}`);
   await signIn(page);
-}
-
-/** Lets the test send the events, instead of `api`. */
-async function mockEvents(page: Page) {
-  await page.addInitScript({
-    content: `
-      window.EventSource = class extends EventTarget {
-        constructor() {
-          super();
-          window.events = this;
-          setTimeout(() => this.dispatchEvent(new Event("open")));
-        }
-        close() {}
-      };
-    `,
-  });
-  return (name: string, month: string, id: string) => {
-    const data = JSON.stringify({ assets: [{ id, capture_month: month }] });
-    return page.evaluate(
-      `events.dispatchEvent(new MessageEvent(${JSON.stringify(name)}, { data: ${JSON.stringify(data)} }))`,
-    );
-  };
 }
 
 test("an uploaded photo opens from the grid, and back closes it", async ({
@@ -532,5 +511,6 @@ test("the viewer in Spanish", async ({ page, kura }) => {
   for (const name of ["Foto anterior", "Foto siguiente", "Zoom", "Cerrar"]) {
     await expect(dialog.getByRole("button", { name })).toBeVisible();
   }
+  await expect(dialog.getByRole("link", { name: "Descargar" })).toBeVisible();
   expect(await dialog.locator("[aria-roledescription]").count()).toBe(0);
 });

@@ -48,3 +48,12 @@ test("a photo with no thumbnail shows its state", () => {
   expect(failed).toContain('aria-label="Could not be processed"');
   expect(failed).not.toContain("<img");
 });
+
+test("a video has a play badge, with its duration when known", () => {
+  const html = draw({ type: "video", duration: 83_400, v: "k3" });
+  expect(html).toMatch(/alt="Video, September 22, 2026 at 10:00\sAM"/);
+  expect(html).toContain("1:23</span>");
+  expect(draw({ type: "video", state: "failed" })).toContain("lucide-play");
+  expect(draw({ type: "video" })).not.toMatch(/\d:\d\d<\/span>/);
+  expect(draw({ v: "k3" })).not.toContain("lucide-play");
+});

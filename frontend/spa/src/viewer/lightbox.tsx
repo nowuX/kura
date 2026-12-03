@@ -2,10 +2,11 @@ import "photoswipe/style.css";
 import PhotoSwipe, { type ItemHolder, type SlideData } from "photoswipe";
 import { createRoot, type Root } from "react-dom/client";
 import type { Asset } from "@/api/types.gen";
-import { momentLabel } from "@/grid/dates";
-import { Placeholder } from "@/grid/thumbnail";
-import { mediaUrl } from "@/lib/media";
+import { assetLabel, Placeholder } from "@/grid/thumbnail";
+import { mediaUrl, originalUrl } from "@/lib/media";
 import { m } from "@/paraglide/messages";
+import { soundPreference } from "@/preferences/sound";
+import { createVideoSlide, type VideoSlide } from "./video";
 
 /** The long side of a preview (design/derived-images.md). */
 const PREVIEW_SIZE = 2048;
@@ -19,10 +20,14 @@ type Content = NonNullable<ItemHolder["slide"]>["content"];
 
 const SCROLL_KEYS = new Set([" ", "PageUp", "PageDown", "Home", "End"]);
 
+/** PhotoSwipe's download icon, from its documentation. */
+const DOWNLOAD_ICON =
+  '<path d="M20.5 14.3 17.1 18V10h-2.2v7.9l-3.4-3.6L10 16l6 6.1 6-6.1ZM23 23H9v2h14Z" id="pswp__icn-download"/>';
+
 export interface Lightbox {
   /** The assets to go through, which include the one on screen or are ignored. */
   update(assets: readonly Asset[]): void;
-  /** Tries again the previews that failed. */
+  /** Tries again the previews and the videos that failed. */
   retry(): void;
   /** Leaves nothing on screen at once; `onClose` is not called. */
   destroy(): void;
@@ -47,14 +52,19 @@ export function openLightbox({
   let assets = initial;
   let shownId = assetId;
   const placeholders = new Map<Content, Root>();
+  const videos = new Map<Content, VideoSlide>();
   const focused = document.activeElement;
 
-  const removePlaceholder = (content: Content) => {
+  const removeContent = (content: Content) => {
     const root = placeholders.get(content);
     placeholders.delete(content);
     // React may be drawing now.
     queueMicrotask(() => root?.unmount());
+    videos.get(content)?.destroy();
+    videos.delete(content);
   };
+  const hasFailed = (content: Content) =>
+    content.isError() || videos.get(content)?.hasFailed() === true;
 
   const pswp = new PhotoSwipe({
     index: assets.findIndex(({ id }) => id === assetId),
@@ -85,8 +95,14 @@ export function openLightbox({
 
   pswp.on("contentLoad", (event) => {
     const { content } = event;
-    const { state } = assetOf(content.data);
-    if (state !== "ready") {
+    const asset = assetOf(content.data);
+    const { state } = asset;
+    if (state === "ready" && asset.type === "video") {
+      event.preventDefault();
+      const video = createVideoSlide(asset, previewUrl(asset), soundPreference);
+      videos.set(content, video);
+      content.element = video.element;
+    } else if (state !== "ready") {
       event.preventDefault();
       const element = document.createElement("div");
       // What is behind is black, whatever the theme.
@@ -97,7 +113,29 @@ export function openLightbox({
       content.element = element;
     }
   });
-  pswp.on("contentDestroy", ({ content }) => removePlaceholder(content));
+  pswp.on("contentDestroy", ({ content }) => removeContent(content));
+  pswp.on("contentActivate", ({ content }) => videos.get(content)?.play());
+  pswp.on("contentDeactivate", ({ content }) => videos.get(content)?.pause());
+  pswp.on("pointerDown", (event) => {
+    const content = pswp.currSlide?.content;
+    const video = content && videos.get(content);
+    if (video?.isOnControls(event.originalEvent)) {
+      // Its controls take it, not a swipe.
+      event.preventDefault();
+    }
+  });
+  // A video takes the focus and the clicks on its picture.
+  pswp.addFilter(
+    "preventPointerEvent",
+    (prevent, event, type) =>
+      prevent && !(type === "down" && event.target instanceof HTMLVideoElement),
+  );
+  pswp.on("tapAction", (event) => {
+    // A tap on a video is for it: the buttons stay.
+    if (event.originalEvent.target instanceof HTMLVideoElement) {
+      event.preventDefault();
+    }
+  });
   pswp.on("contentLoadImage", (event) => {
     event.preventDefault();
     loadPreview(event.content, previewUrl);
@@ -112,16 +150,24 @@ export function openLightbox({
   });
   pswp.on("keydown", ({ originalEvent }) => {
     const { key, target } = originalEvent;
-    const isPress = key === " " && target instanceof HTMLButtonElement;
+    const isPress =
+      key === " " &&
+      (target instanceof HTMLButtonElement ||
+        target instanceof HTMLVideoElement);
     // The page behind stays where it is.
     if (SCROLL_KEYS.has(key) && !isPress) {
       originalEvent.preventDefault();
     }
   });
-  pswp.on("close", onClose);
+  pswp.on("close", () => {
+    for (const video of videos.values()) {
+      video.pause();
+    }
+    onClose();
+  });
   pswp.on("destroy", () => {
-    for (const content of placeholders.keys()) {
-      removePlaceholder(content);
+    for (const content of [...placeholders.keys(), ...videos.keys()]) {
+      removeContent(content);
     }
     const { activeElement, body } = document;
     const hadFocus =
@@ -129,6 +175,31 @@ export function openLightbox({
     if (hadFocus && focused instanceof HTMLElement) {
       focused.focus({ preventScroll: true });
     }
+  });
+
+  pswp.on("uiRegister", () => {
+    pswp.ui?.registerElement({
+      name: "download",
+      title: m.download(),
+      order: 8,
+      isButton: true,
+      tagName: "a",
+      html: {
+        isCustomSVG: true,
+        inner: DOWNLOAD_ICON,
+        outlineID: "pswp__icn-download",
+      },
+      onInit: (element) => {
+        element.setAttribute("download", "");
+        // Even of one that failed to be processed: its original is there.
+        pswp.on("change", () => {
+          const asset = assets[pswp.currIndex];
+          if (asset) {
+            element.setAttribute("href", originalUrl(asset.id, "download"));
+          }
+        });
+      },
+    });
   });
 
   pswp.on("afterInit", () => {
@@ -194,11 +265,20 @@ export function openLightbox({
     retry() {
       const { contentLoader, mainScroll } = pswp;
       contentLoader._cachedItems = contentLoader._cachedItems.filter(
-        (content) => content.hasSlide || !content.isError(),
+        (content) => {
+          if (content.hasSlide || !hasFailed(content)) {
+            return true;
+          }
+          content.destroy();
+          return false;
+        },
       );
       for (const { slide } of mainScroll.itemHolders) {
-        if (slide?.content.isError()) {
+        if (slide && hasFailed(slide.content)) {
+          const { content } = slide;
           pswp.refreshSlideContent(slide.index);
+          // PhotoSwipe only takes it off the screen.
+          content.destroy();
         }
       }
       contentLoader.updateLazy();
@@ -221,6 +301,10 @@ function slideData(asset: Asset | undefined): SlideData {
     return { asset, type: "placeholder" };
   }
   const { width, height } = asset;
+  if (asset.type === "video") {
+    // The original plays, at its own size.
+    return { asset, type: "video", width, height };
+  }
   const scale = Math.min(1, PREVIEW_SIZE / Math.max(width, height));
   return {
     asset,
@@ -263,7 +347,7 @@ async function loadPreview(
     }
     image.onload = () => content.onLoaded();
     image.onerror = () => content.onError();
-    image.alt = m.photo_label({ date: momentLabel(asset.captured_at) });
+    image.alt = assetLabel(asset);
     image.src = url;
   } catch {
     if (isCurrent()) {

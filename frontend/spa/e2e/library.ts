@@ -106,6 +106,28 @@ export function twoYears(count: number) {
   );
 }
 
+/** Lets the test send the events, instead of `api`. */
+export async function mockEvents(page: Page) {
+  await page.addInitScript({
+    content: `
+      window.EventSource = class extends EventTarget {
+        constructor() {
+          super();
+          window.events = this;
+          setTimeout(() => this.dispatchEvent(new Event("open")));
+        }
+        close() {}
+      };
+    `,
+  });
+  return (name: string, month: string, id: string) => {
+    const data = JSON.stringify({ assets: [{ id, capture_month: month }] });
+    return page.evaluate(
+      `events.dispatchEvent(new MessageEvent(${JSON.stringify(name)}, { data: ${JSON.stringify(data)} }))`,
+    );
+  };
+}
+
 export async function openTimeline(page: Page, url: string) {
   await page.goto(`${url}/login`);
   await signIn(page);

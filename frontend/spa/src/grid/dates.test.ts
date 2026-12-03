@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { dayLabel, momentLabel, monthLabel } from "./dates";
+import { dayLabel, durationLabel, momentLabel, monthLabel } from "./dates";
 
 const locale = vi.hoisted(() => ({ current: "en" }));
 vi.mock("@/preferences/language", () => ({
@@ -41,4 +41,12 @@ test("a month and a moment", () => {
 test("dates of any supported year", () => {
   expect(monthLabel("1826-01")).toBe("January 1826");
   expect(dayLabel("0001-01-01")).toContain("Jan 1");
+});
+
+test("a duration, to the second", () => {
+  expect(durationLabel(0)).toBe("0:00");
+  expect(durationLabel(7400)).toBe("0:07");
+  expect(durationLabel(59_600)).toBe("1:00");
+  expect(durationLabel(754_000)).toBe("12:34");
+  expect(durationLabel(3_723_000)).toBe("1:02:03");
 });

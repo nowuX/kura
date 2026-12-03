@@ -48,7 +48,7 @@ export function createPreference<Choice extends string>(
   };
 }
 
-function load(key: string): string | null {
+export function load(key: string): string | null {
   try {
     return localStorage.getItem(key);
   } catch {
@@ -56,7 +56,7 @@ function load(key: string): string | null {
   }
 }
 
-function save(key: string, value: string | null) {
+export function save(key: string, value: string | null) {
   try {
     if (value === null) {
       localStorage.removeItem(key);
