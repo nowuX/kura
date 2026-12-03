@@ -36,6 +36,25 @@ async function open(page: Page, url: string) {
   await expect(page.getByText("No photos yet")).toBeVisible();
 }
 
+/** Answers `GET /api/v1/server` with other limits. */
+async function limitUploads(
+  page: Page,
+  limits: { max_upload_size?: number; uploads_per_user?: number },
+) {
+  await page.route("**/api/v1/server", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: { ...(await response.json()), ...limits },
+    });
+  });
+}
+
+/** An error answer of `api` with its code. */
+function refusal(status: number, code: string) {
+  return { status, json: { errors: [{ code, message: code }] } };
+}
+
 function panel(page: Page) {
   return page.getByRole("region", { name: "Uploads" });
 }
@@ -85,9 +104,17 @@ test("the picker shows only the supported formats", async ({ page, kura }) => {
     .locator('input[type="file"]')
     .getAttribute("accept");
   expect(accept?.split(",")).toEqual(
-    expect.arrayContaining(["image/jpeg", "image/png", "image/webp", ".jpg"]),
+    expect.arrayContaining([
+      "image/jpeg",
+      "image/png",
+      "image/webp",
+      "video/mp4",
+      "video/quicktime",
+      ".jpg",
+      ".mp4",
+      ".mov",
+    ]),
   );
-  expect(accept).not.toContain("video");
 });
 
 test("files dropped from outside upload, and nothing of the page does", async ({
@@ -123,21 +150,100 @@ test("a file that fails says why and can be retried", async ({
   await expect(panel(page)).not.toContainText("Failed");
 });
 
-test("what the server refuses is told with its reason", async ({
+test("what is already there or not accepted is counted, not failed", async ({
   page,
   kura,
 }) => {
   await open(page, kura);
   await choose(page, [await photo("a.jpg")]);
   await expect(panel(page)).toContainText("Uploaded: 1");
+  await panel(page).getByRole("button", { name: "Close" }).click();
   await choose(page, [
     await photo("a.jpg"),
     { name: "n.jpg", mimeType: "image/jpeg", buffer: Buffer.from("text") },
   ]);
-  await expect(panel(page)).toContainText(
-    "This file is already in your library.",
+  await expect(panel(page)).toContainText("Uploads finished");
+  await expect(panel(page)).toContainText("Already present: 1");
+  await expect(panel(page)).toContainText("Unsupported: 1");
+  await expect(panel(page)).not.toContainText("Failed");
+  await expect(panel(page).getByRole("listitem")).toHaveCount(2);
+});
+
+test("the server's limits skip files too large and cap the uploads at once", async ({
+  page,
+  kura,
+}) => {
+  const small = await photo("small.jpg");
+  await limitUploads(page, {
+    max_upload_size: small.buffer.length + 10,
+    uploads_per_user: 1,
+  });
+  const held: (() => Promise<void>)[] = [];
+  let isHolding = true;
+  await page.route("**/api/v1/assets?*", (route) =>
+    isHolding ? held.push(() => route.continue()) : route.continue(),
   );
-  await expect(panel(page)).toContainText("Kura does not accept this format.");
+  await open(page, kura);
+  const large = {
+    ...(await photo("large.jpg")),
+    buffer: Buffer.concat([small.buffer, Buffer.alloc(100)]),
+  };
+  await choose(page, [large, small, await photo("other.jpg")]);
+  await expect(panel(page)).toContainText("Too large: 1");
+  await expect(panel(page)).toContainText("Queued: 1");
+  await expect.poll(() => held.length).toBe(1);
+  isHolding = false;
+  await Promise.all(held.map((go) => go()));
+  await expect(panel(page)).toContainText("Uploaded: 2");
+  await expect(panel(page)).toContainText("Too large: 1");
+});
+
+test("too many uploads at once are tried again", async ({ page, kura }) => {
+  let refusals = 1;
+  await page.route("**/api/v1/assets?*", (route) =>
+    refusals-- > 0
+      ? route.fulfill(refusal(429, "asset.too_many_uploads"))
+      : route.continue(),
+  );
+  await open(page, kura);
+  await choose(page, [await photo("a.jpg")]);
+  await expect(panel(page)).toContainText("Uploaded: 1");
+  await expect(panel(page)).not.toContainText("Failed");
+});
+
+test("a resolution too large is counted, not failed", async ({
+  page,
+  kura,
+}) => {
+  await page.route("**/api/v1/assets?*", (route) =>
+    route.fulfill(refusal(413, "asset.too_many_pixels")),
+  );
+  await open(page, kura);
+  await choose(page, [await photo("huge.jpg")]);
+  await expect(panel(page)).toContainText("Resolution too large: 1");
+  await expect(panel(page)).not.toContainText("Failed");
+});
+
+test("a full server stops the rest of the queue, until it is retried", async ({
+  page,
+  kura,
+}) => {
+  await limitUploads(page, { uploads_per_user: 1 });
+  let isFull = true;
+  await page.route("**/api/v1/assets?*", (route) =>
+    isFull
+      ? route.fulfill(refusal(507, "server.storage_full"))
+      : route.continue(),
+  );
+  await open(page, kura);
+  await choose(page, await photoFiles(3));
+  await expect(panel(page)).toContainText("Server storage full");
+  await expect(panel(page)).toContainText("Failed: 3");
+  await expect(panel(page)).toContainText("The server's storage is full.");
+  isFull = false;
+  await panel(page).getByRole("button", { name: "Retry all" }).click();
+  await expect(panel(page)).toContainText("Uploaded: 3");
+  await expect(panel(page)).not.toContainText("Failed");
 });
 
 test("a photo with no date of its own takes the file's", async ({

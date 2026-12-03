@@ -13,6 +13,7 @@ const translations = new Map<string, (entry: ErrorEntry) => string>([
     ({ request_id }) =>
       m["error.server.internal"]({ request_id: request_id ?? "" }),
   ],
+  ["server.storage_full", () => m["error.server.storage_full"]()],
   ["setup.invalid_code", () => m["error.setup.invalid_code"]()],
   ["auth.invalid_credentials", () => m["error.auth.invalid_credentials"]()],
   ["auth.busy", () => m["error.auth.busy"]()],
@@ -21,8 +22,12 @@ const translations = new Map<string, (entry: ErrorEntry) => string>([
   ["user.password_too_short", () => m["error.user.password_too_short"]()],
   ["user.password_too_long", () => m["error.user.password_too_long"]()],
   ["asset.empty", () => m["error.asset.empty"]()],
+  ["asset.too_large", () => m["error.asset.too_large"]()],
+  ["asset.upload_stalled", () => m["error.asset.upload_stalled"]()],
   ["asset.duplicate", () => m["error.asset.duplicate"]()],
   ["asset.unsupported_format", () => m["error.asset.unsupported_format"]()],
+  ["asset.too_many_pixels", () => m["error.asset.too_many_pixels"]()],
+  ["asset.too_many_uploads", () => m["error.asset.too_many_uploads"]()],
   ["asset.filename_too_long", () => m["error.asset.filename_too_long"]()],
 ]);
 

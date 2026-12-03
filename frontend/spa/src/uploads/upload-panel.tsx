@@ -14,16 +14,36 @@ export function UploadPanel({ uploads }: { uploads: Uploads }) {
   const state = useStore(uploads.store);
   const [isOpen, setIsOpen] = useState(true);
   const listId = useId();
-  const { queued, sending, failed, uploaded, isBusy } = state;
-  if (!isBusy && failed.length === 0 && uploaded === 0) {
+  const {
+    queued,
+    sending,
+    failed,
+    uploaded,
+    present,
+    skipped,
+    isStorageFull,
+    isBusy,
+  } = state;
+  const counts = (
+    [
+      ["queued", queued, m.uploads_queued],
+      ["uploaded", uploaded, m.uploads_uploaded],
+      ["present", present, m.uploads_present],
+      ["unsupported", skipped.unsupported, m.uploads_unsupported],
+      ["too-large", skipped.tooLarge, m.uploads_too_large],
+      ["too-many-pixels", skipped.tooManyPixels, m.uploads_too_many_pixels],
+      ["failed", failed.length, m.uploads_failed],
+    ] as const
+  ).filter(([, count]) => count > 0);
+  if (!isBusy && counts.length === 0) {
     return null;
   }
   const hasRows = sending.length + failed.length > 0;
-  const counts = [
-    queued > 0 && m.uploads_queued({ count: queued }),
-    uploaded > 0 && m.uploads_uploaded({ count: uploaded }),
-    failed.length > 0 && m.uploads_failed({ count: failed.length }),
-  ].filter((count) => count !== false);
+  const status = isBusy
+    ? m.uploading()
+    : isStorageFull
+      ? m.uploads_storage_full()
+      : m.uploads_finished();
   return (
     <section
       aria-label={m.uploads()}
@@ -32,13 +52,15 @@ export function UploadPanel({ uploads }: { uploads: Uploads }) {
       <header className="flex items-center gap-1 py-2 pr-2 pl-4">
         <div className="mr-auto min-w-0">
           <p role="status" className="font-medium text-sm">
-            {isBusy ? m.uploading() : m.uploads_finished()}
+            {status}
           </p>
-          <ul className="flex flex-wrap gap-x-3 text-muted-foreground text-xs">
-            {counts.map((count) => (
-              <li key={count}>{count}</li>
-            ))}
-          </ul>
+          {counts.length > 0 && (
+            <ul className="flex flex-wrap gap-x-3 text-muted-foreground text-xs">
+              {counts.map(([key, count, label]) => (
+                <li key={key}>{label({ count })}</li>
+              ))}
+            </ul>
+          )}
         </div>
         {failed.length > 1 && (
           <Button

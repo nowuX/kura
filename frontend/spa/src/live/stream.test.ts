@@ -54,6 +54,7 @@ beforeEach(() => {
       }),
       abort: () => {},
     }),
+    async () => ({ max_upload_size: 1024, uploads_per_user: 16 }),
   );
 });
 

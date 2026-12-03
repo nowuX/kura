@@ -33,6 +33,19 @@ test("the code of the answer is translated", async () => {
   expect(errorMessage(error)).toBe("Demasiados intentos, espera un momento.");
 });
 
+test.each([
+  "server.storage_full",
+  "asset.too_large",
+  "asset.too_many_pixels",
+  "asset.too_many_uploads",
+  "asset.upload_stalled",
+])("the upload code %s is translated in every language", (code) => {
+  for (const locale of ["en", "es"] as const) {
+    overwriteGetLocale(() => locale);
+    expect(entryMessage({ code, message: "" })).not.toContain(code);
+  }
+});
+
 test("an internal error shows its reference", () => {
   const entry = { code: "server.internal", message: "", request_id: "0193" };
   expect(entryMessage(entry)).toContain("0193");
