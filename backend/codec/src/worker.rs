@@ -160,7 +160,7 @@ impl Worker {
         lease_lost: impl Future<Output = ()>,
     ) -> Result<Derived, Outcome> {
         let path = self.store.local_file(&job.key);
-        let mut decoder = Decoder::start(&self.program, job.format, &path)
+        let mut decoder = Decoder::start(&self.program, job.format, job.max_image_pixels, &path)
             .map_err(|error| Outcome::Failed(format!("cannot start the decoder: {error}")))?;
         let output = tokio::select! {
             output = decoder.output() => {

@@ -200,6 +200,7 @@ async fn lease_jobs(
             key: source.key,
             format: source.format,
             job_deadline_ms: millis(state.limits().job_deadline),
+            max_image_pixels: state.upload_limits().max_image_pixels,
         });
     }
     Ok(jobs)
@@ -258,8 +259,9 @@ async fn fail(
 }
 
 /// Stores a result: its derived files are linked and committed while the
-/// writer connection is held, and only if the lease is still active, so a
-/// rejected result leaves nothing behind.
+/// writer connection is held, and only if the lease is still active and the
+/// disk above the free-space reserve, so a rejected result leaves nothing
+/// behind.
 async fn result(
     State(workers): State<Workers>,
     Path(id): Path<Id>,
@@ -282,6 +284,8 @@ async fn result(
         .begin_result(id, &lease.hash(), now_ms())
         .await
         .map_err(refused)?;
+    // After the lease, so a result for a lost lease gets `409` and is discarded.
+    above_reserve(&workers.state).await?;
     let thumb_key = store
         .put_derived(DerivedKind::Thumb, result.thumb.extension(), thumb)
         .await
@@ -301,6 +305,27 @@ async fn result(
         .map_err(internal)?;
     events::content_changed(&workers.state, &content_hash).await;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// `503` while the data disk's actual free space is below `min_free_space`,
+/// without subtracting the uploads in progress: the worker retries later, so
+/// derived files never eat the space that keeps SQLite writing.
+async fn above_reserve(state: &AppState) -> Result<(), StatusCode> {
+    let measure = {
+        let state = state.clone();
+        tokio::task::spawn_blocking(move || state.store().free_space())
+    };
+    let free_space = measure.await.map_err(internal)?.map_err(internal)?;
+    let min_free_space = state.upload_limits().min_free_space;
+    if free_space < min_free_space {
+        tracing::warn!(
+            free_space,
+            min_free_space,
+            "a result was refused: the data disk is below the free-space reserve; processing is paused"
+        );
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    Ok(())
 }
 
 /// The lease token of a request about a job; `400` without a well-formed one.

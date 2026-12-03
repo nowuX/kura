@@ -2,15 +2,15 @@
 //! its bytes into `staging/` while hashing them, and a finalize step that
 //! checks, places and records the file.
 
-use std::{
-    fs, io,
-    task::{Poll, ready},
-};
+mod progress;
+
+use std::{fs, future::Future, io, task::Poll};
 
 use axum::body::Body;
 use futures_util::{StreamExt, stream};
 use http::StatusCode;
 use jiff::Timestamp;
+use tokio::time::Instant;
 
 use common::{
     id::Id,
@@ -28,6 +28,8 @@ use crate::{
     search_text,
     uploads::{self, Refusal, Reservation},
 };
+
+use self::progress::Progress;
 
 /// An upload whose bytes are in `staging/`.
 #[derive(Debug)]
@@ -78,10 +80,19 @@ impl From<ApiError> for Refused {
     }
 }
 
-/// The body ended the upload: it failed, or is not as long as declared.
+/// The body ended the upload: it failed, is not as long as declared, or stalled.
 #[derive(Debug, thiserror::Error)]
 #[error("the upload's body was cut")]
 struct BodyCut;
+
+/// How a body ended the upload.
+#[derive(Debug, Clone, Copy)]
+enum Ended {
+    /// It failed, or is not as long as declared.
+    Cut,
+    /// It brought less than the minimum progress.
+    Stalled,
+}
 
 /// The gates an upload passes before its body is read, after its token and
 /// `Content-Length` (design/ingest.md): `max_upload_size`, the user's uploads
@@ -150,12 +161,14 @@ pub async fn admit(state: &AppState, user_id: Id, declared: u64) -> Result<Reser
 }
 
 /// Streams `body` into `staging/` while computing its BLAKE3. If the body
-/// fails or is not `declared_length` long, or this future is dropped (the client
-/// went away), nothing is left in `staging/`.
+/// fails, is not `declared_length` long or stalls (less than 256 KiB in any
+/// 60 s window), or this future is dropped (the client went away), nothing is
+/// left in `staging/`.
 ///
 /// # Errors
 ///
-/// `400 request.invalid` for a cut body, `500 server.internal` when the disk fails.
+/// `400 request.invalid` for a cut body, `408 asset.upload_stalled` for a
+/// stalled one, `500 server.internal` when the disk fails.
 pub async fn receive(
     store: &Store,
     body: Body,
@@ -163,33 +176,61 @@ pub async fn receive(
 ) -> Result<Received, ApiError> {
     let mut hasher = blake3::Hasher::new();
     let mut length: u64 = 0;
-    let mut cut = false;
+    let mut ended = None;
+    let mut progress = Progress::new(Instant::now());
+    let mut stall = std::pin::pin!(tokio::time::sleep_until(progress.deadline()));
     let mut body = body.into_data_stream();
     let chunks = stream::poll_fn(|context| {
-        let chunk = match ready!(body.poll_next_unpin(context)) {
-            None if length == declared_length => return Poll::Ready(None),
-            Some(Ok(chunk)) => chunk,
-            None | Some(Err(_)) => {
-                cut = true;
+        // Bytes already waiting are counted before the deadline is looked at,
+        // so a chunk that brings the window back to 256 KiB keeps the body.
+        let chunk = match body.poll_next_unpin(context) {
+            Poll::Pending => {
+                if stall.as_mut().poll(context).is_ready() {
+                    ended = Some(Ended::Stalled);
+                    return Poll::Ready(Some(Err(BodyCut)));
+                }
+                return Poll::Pending;
+            }
+            Poll::Ready(None) if length == declared_length => return Poll::Ready(None),
+            Poll::Ready(Some(Ok(chunk))) => chunk,
+            Poll::Ready(None | Some(Err(_))) => {
+                ended = Some(Ended::Cut);
                 return Poll::Ready(Some(Err(BodyCut)));
             }
         };
-        length = u64::try_from(chunk.len()).map_or(u64::MAX, |len| length.saturating_add(len));
+        let chunk_length = u64::try_from(chunk.len()).unwrap_or(u64::MAX);
+        length = length.saturating_add(chunk_length);
         if length > declared_length {
-            cut = true;
+            ended = Some(Ended::Cut);
             return Poll::Ready(Some(Err(BodyCut)));
+        }
+        let now = Instant::now();
+        progress.record(now, chunk_length);
+        let deadline = progress.deadline();
+        // A body that is never pending must still keep its pace.
+        if now >= deadline {
+            ended = Some(Ended::Stalled);
+            return Poll::Ready(Some(Err(BodyCut)));
+        }
+        if deadline != stall.deadline() {
+            stall.as_mut().reset(deadline);
         }
         hasher.update(&chunk);
         Poll::Ready(Some(Ok(chunk)))
     });
-    match store.write_staging(Id::generate(), chunks).await {
-        Ok(staging) => Ok(Received {
+    match (store.write_staging(Id::generate(), chunks).await, ended) {
+        (Ok(staging), _) => Ok(Received {
             staging,
             hash: *hasher.finalize().as_bytes(),
             length,
         }),
-        Err(_) if cut => Err(wrong_length()),
-        Err(error) => Err(ApiError::internal(error)),
+        (Err(_), Some(Ended::Cut)) => Err(wrong_length()),
+        (Err(_), Some(Ended::Stalled)) => Err(ApiError::new(
+            StatusCode::REQUEST_TIMEOUT,
+            "asset.upload_stalled",
+            "The upload stopped making progress",
+        )),
+        (Err(error), None) => Err(ApiError::internal(error)),
     }
 }
 
@@ -199,8 +240,9 @@ pub async fn receive(
 ///
 /// # Errors
 ///
-/// [`Refused`], with `400 request.invalid`, `409 asset.duplicate`, `415
-/// asset.unsupported_format` or `500 server.internal`.
+/// [`Refused`], with `400 request.invalid`, `409 asset.duplicate`, `413
+/// asset.too_many_pixels`, `415 asset.unsupported_format` or `500
+/// server.internal`.
 ///
 /// # Panics
 ///
@@ -297,8 +339,8 @@ pub async fn empty_staging(store: &Store) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// The checks before the file takes its place: its format and dimensions, and
-/// that the user does not have it.
+/// The checks before the file takes its place: its format, the pixel cap on
+/// its decoder dimensions, and that the user does not have it.
 async fn check(
     state: &AppState,
     received: &Received,
@@ -320,6 +362,14 @@ async fn check(
             ));
         }
     };
+    // Before anything is queued: a few-MB PNG can declare 30,000 × 30,000.
+    if metadata.decoded_dimensions().pixels() > state.upload_limits().max_image_pixels {
+        return Err(ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "asset.too_many_pixels",
+            "The file has more pixels than the server accepts",
+        ));
+    }
     let existing = state
         .repository()
         .find_asset_by_content(upload.user_id, &received.hash)

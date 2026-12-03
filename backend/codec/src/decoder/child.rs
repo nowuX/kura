@@ -26,10 +26,12 @@ const OOM_SCORE_RAISE: i32 = 500;
 const MAX_OOM_SCORE: i32 = 1000;
 
 /// `codec decode`: writes the result, or the error and a failure status.
-pub fn run(format: Format, path: &Path) -> ExitCode {
+pub fn run(format: Format, max_image_pixels: u64, path: &Path) -> ExitCode {
     let answer = limit()
         .map_err(|error| format!("cannot limit the decoder: {error}"))
-        .and_then(|()| images::process(path, format).map_err(|error| error.to_string()))
+        .and_then(|()| {
+            images::process(path, format, max_image_pixels).map_err(|error| error.to_string())
+        })
         .and_then(|derived| answer::encode(&derived).map_err(|error| error.to_string()));
     let (bytes, status) = match answer {
         Ok(bytes) => (bytes, ExitCode::SUCCESS),

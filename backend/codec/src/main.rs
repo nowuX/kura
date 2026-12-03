@@ -14,9 +14,14 @@ use tokio::sync::watch;
 
 fn main() -> ExitCode {
     let command = Command::parse(std::env::args_os().skip(1));
-    if let Ok(Command::Decode { format, path }) = &command {
+    if let Ok(Command::Decode {
+        format,
+        max_image_pixels,
+        path,
+    }) = &command
+    {
         // Its standard output is the result: nothing may be logged there.
-        return decoder::run(*format, path);
+        return decoder::run(*format, *max_image_pixels, path);
     }
     logging::init();
     let worked = match &command {

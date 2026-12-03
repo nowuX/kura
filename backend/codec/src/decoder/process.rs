@@ -43,17 +43,24 @@ pub struct Output {
 }
 
 impl Decoder {
-    /// Starts `program decode` on an original.
+    /// Starts `program decode` on an original, which refuses one whose
+    /// decoder dimensions hold more than `max_image_pixels`.
     ///
     /// # Errors
     ///
     /// When its `TMPDIR` cannot be created or the process cannot be started.
-    pub fn start(program: &Path, format: Format, path: &Path) -> io::Result<Self> {
+    pub fn start(
+        program: &Path,
+        format: Format,
+        max_image_pixels: u64,
+        path: &Path,
+    ) -> io::Result<Self> {
         let tmp = env::temp_dir().join(format!("codec-{}", Id::generate()));
         DirBuilder::new().mode(0o700).create(&tmp)?;
         let child = Command::new(program)
             .arg("decode")
             .arg(format.as_str())
+            .arg(max_image_pixels.to_string())
             .arg(path)
             .env("TMPDIR", &tmp)
             .stdin(Stdio::null())

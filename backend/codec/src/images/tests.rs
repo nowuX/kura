@@ -1,8 +1,13 @@
 use std::{env, fs, path::PathBuf};
 
-use common::{id::Id, metadata::Orientation};
+use common::{config::UploadLimits, id::Id, metadata::Orientation};
 
 use super::*;
+
+/// [`super::process`] with the default `max_image_pixels`.
+fn process(path: &Path, format: Format) -> Result<Derived, ImageError> {
+    super::process(path, format, UploadLimits::default().max_image_pixels)
+}
 
 const RED: [u8; 3] = [200, 30, 30];
 const BLUE: [u8; 3] = [30, 30, 200];
@@ -307,6 +312,32 @@ fn a_phone_layout_is_processed_past_its_vendor_segments() {
     assert_eq!(
         processed.derived.result.camera.as_deref(),
         Some("Xiaomi POCO X8 Pro")
+    );
+}
+
+#[test]
+fn too_many_pixels_are_refused_before_decoding() {
+    let mut png = fs::read(fixture("plain.png")).expect("read");
+    // IHDR's width and height, past the signature and the chunk's header: the
+    // data that follows is far too short for them, which only a decode finds.
+    png[16..24].copy_from_slice(&[0, 0, 0x75, 0x30, 0, 0, 0x75, 0x30]);
+    let original = Original::new();
+    fs::write(&original.0, &png).expect("write");
+    match super::process(&original.0, Format::Png, 200_000_000) {
+        Err(ImageError::TooManyPixels { pixels, max }) => {
+            assert_eq!((pixels, max), (900_000_000, 200_000_000));
+        }
+        other => panic!("not refused for its pixels: {other:?}"),
+    }
+    let dimensions = read_image(&mut File::open(fixture("plain.png")).expect("open"))
+        .expect("read")
+        .dimensions;
+    let exactly = super::process(&fixture("plain.png"), Format::Png, dimensions.pixels());
+    assert!(exactly.is_ok(), "exactly at the cap: {exactly:?}");
+    let over = super::process(&fixture("plain.png"), Format::Png, dimensions.pixels() - 1);
+    assert!(
+        matches!(over, Err(ImageError::TooManyPixels { .. })),
+        "one pixel over: {over:?}"
     );
 }
 

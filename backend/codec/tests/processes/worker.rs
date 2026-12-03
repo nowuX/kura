@@ -206,6 +206,7 @@ fn job(key: &str) -> Job {
         key: Key::parse(key.to_owned()).expect("a key"),
         format: Format::Jpeg,
         job_deadline_ms: 60_000,
+        max_image_pixels: UploadLimits::default().max_image_pixels,
     }
 }
 
@@ -301,6 +302,18 @@ async fn a_result_waits_for_an_api_that_cannot_take_it() {
     .await;
     assert_eq!(results[0].len(), results[1].len(), "the same result");
     assert!(running.api.reports("fail").is_empty(), "not a failure");
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn a_photo_over_the_job_s_pixels_is_a_failure() {
+    let running = Running::new(1);
+    let mut job = running.job();
+    job.max_image_pixels = 1;
+    running.api.give(vec![job]);
+    let error = running.api.failure().await;
+    assert!(error.contains("more than max_image_pixels (1)"), "{error}");
+    assert!(running.api.reports("result").is_empty(), "nothing decoded");
     running.stop().await;
 }
 
@@ -424,38 +437,9 @@ async fn a_stop_with_the_api_gone_ends_too() {
 async fn the_binary_processes_the_queue_and_stops() {
     let dir = Dir::new();
     let config = config(&dir, 2);
-    let repository = Repository::open(&dir.0).await.expect("open the database");
-    let settings = Settings {
-        public_url: PublicUrl::parse("https://photos.example.com").expect("public_url"),
-        trusted_proxies: vec![],
-        upload_limits: UploadLimits::default(),
-        limits: Limits::default(),
-        web_dir: "no SPA build".into(),
-    };
+    let (repository, mut database) = real_database(&dir).await;
     let store = Store::new(dir.0.clone());
-    let state = AppState::new(
-        repository.clone(),
-        Store::new(dir.0.clone()),
-        settings,
-        None,
-    );
-    let listener = UnixListener::bind(&config.api_socket).expect("listen");
-    tokio::spawn(server::run_workers(
-        listener,
-        workers::router(state.clone(), &config.token),
-        state.stopping(),
-    ));
-    let options = SqliteConnectOptions::new().filename(dir.0.join("db/kura.sqlite"));
-    let mut database = SqliteConnection::connect_with(&options)
-        .await
-        .expect("connect");
-    sqlx::query(
-        "INSERT INTO users (id, name, name_key, password_hash, created_at)
-         VALUES (zeroblob(16), 'u', 'u', 'x', 0)",
-    )
-    .execute(&mut database)
-    .await
-    .expect("insert the user");
+    serve_real_api(&config, &repository, UploadLimits::default());
 
     dir.original("library/u/a.jpg", "full-exif.jpg");
     queue(&repository, &mut database, 1, "library/u/a.jpg").await;
@@ -480,24 +464,10 @@ async fn the_binary_processes_the_queue_and_stops() {
         .expect("start codec");
 
     eventually("the decoder", || decoder_of(&hanging)).await;
-    let mut done = false;
-    for _ in 0..200 {
-        let (thumb, camera): (Option<String>, Option<String>) =
-            sqlx::query_as("SELECT thumb_key, camera FROM contents WHERE hash = ?")
-                .bind([1; 32].as_slice())
-                .fetch_one(&mut database)
-                .await
-                .expect("the content");
-        if let Some(thumb) = thumb {
-            let thumb = store.local_file(&Key::parse(thumb).expect("a key"));
-            assert!(fs::exists(thumb).expect("stat"), "the thumbnail");
-            assert!(camera.is_some(), "the camera");
-            done = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert!(done, "the photo is processed");
+    let (thumb, camera) = processed(&mut database, 1).await;
+    let thumb = store.local_file(&Key::parse(thumb).expect("a key"));
+    assert!(fs::exists(thumb).expect("stat"), "the thumbnail");
+    assert!(camera.is_some(), "the camera");
 
     let pid = codec.id().and_then(|id| i32::try_from(id).ok());
     let pid = pid.and_then(Pid::from_raw).expect("a pid");
@@ -510,6 +480,138 @@ async fn the_binary_processes_the_queue_and_stops() {
         .await
         .expect("the only job left");
     assert_eq!((job.as_str(), attempts), ("queued", 0), "released");
+}
+
+/// A result below `api`'s free-space reserve gets `503`, and the worker keeps
+/// it, retrying with backoff, until `api` takes it.
+#[tokio::test]
+async fn a_result_below_the_free_space_reserve_waits_for_space() {
+    let dir = Dir::new();
+    let config = config(&dir, 1);
+    let (repository, mut database) = real_database(&dir).await;
+    dir.original("library/u/a.jpg", "full-exif.jpg");
+    queue(&repository, &mut database, 1, "library/u/a.jpg").await;
+    // No disk has that much free.
+    let full = UploadLimits {
+        min_free_space: u64::MAX,
+        ..UploadLimits::default()
+    };
+    let (below, refused) = serve_real_api(&config, &repository, full);
+    let stop = watch::Sender::new(false);
+    let worker = tokio::spawn(Worker::new(&config, PathBuf::from(PROGRAM)).run(stop.subscribe()));
+
+    eventually("a result refused and tried again", || {
+        (*refused.lock().expect("lock") >= 2).then_some(())
+    })
+    .await;
+    let (state, thumb): (String, Option<String>) = sqlx::query_as(
+        "SELECT jobs.state, contents.thumb_key FROM jobs
+         JOIN contents ON contents.hash = jobs.content_hash",
+    )
+    .fetch_one(&mut database)
+    .await
+    .expect("the job");
+    assert_eq!(
+        (state.as_str(), thumb),
+        ("leased", None),
+        "kept, not failed"
+    );
+
+    // Space comes back: the same database behind an `api` with the default reserve.
+    below.abort();
+    let _ = below.await;
+    fs::remove_file(&config.api_socket).expect("remove the socket");
+    let room = UploadLimits {
+        min_free_space: 0,
+        ..UploadLimits::default()
+    };
+    let (_api, refused) = serve_real_api(&config, &repository, room);
+    processed(&mut database, 1).await;
+    let jobs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM jobs")
+        .fetch_one(&mut database)
+        .await
+        .expect("count");
+    assert_eq!(jobs, 0, "done, never failed");
+    assert_eq!(*refused.lock().expect("lock"), 0, "taken at once");
+
+    stop.send_replace(true);
+    timeout(SOON, worker)
+        .await
+        .expect("it stops")
+        .expect("without panicking");
+}
+
+/// The database of a real `api`, with its one user.
+async fn real_database(dir: &Dir) -> (Repository, SqliteConnection) {
+    let repository = Repository::open(&dir.0).await.expect("open the database");
+    let options = SqliteConnectOptions::new().filename(dir.0.join("db/kura.sqlite"));
+    let mut database = SqliteConnection::connect_with(&options)
+        .await
+        .expect("connect");
+    sqlx::query(
+        "INSERT INTO users (id, name, name_key, password_hash, created_at)
+         VALUES (zeroblob(16), 'u', 'u', 'x', 0)",
+    )
+    .execute(&mut database)
+    .await
+    .expect("insert the user");
+    (repository, database)
+}
+
+/// The real worker API on `config`'s socket, and how many times it answered
+/// `503`.
+fn serve_real_api(
+    config: &CodecConfig,
+    repository: &Repository,
+    upload_limits: UploadLimits,
+) -> (JoinHandle<()>, Arc<Mutex<u32>>) {
+    let settings = Settings {
+        public_url: PublicUrl::parse("https://photos.example.com").expect("public_url"),
+        trusted_proxies: vec![],
+        upload_limits,
+        limits: Limits::default(),
+        web_dir: "no SPA build".into(),
+    };
+    let data = config.data_dir.clone();
+    let state = AppState::new(repository.clone(), Store::new(data), settings, None);
+    let refused = Arc::new(Mutex::new(0_u32));
+    let counting = {
+        let refused = Arc::clone(&refused);
+        axum::middleware::from_fn(
+            move |request: axum::extract::Request, next: axum::middleware::Next| {
+                let refused = Arc::clone(&refused);
+                async move {
+                    let response = next.run(request).await;
+                    if response.status() == StatusCode::SERVICE_UNAVAILABLE {
+                        *refused.lock().expect("lock") += 1;
+                    }
+                    response
+                }
+            },
+        )
+    };
+    let router = workers::router(state.clone(), &config.token).layer(counting);
+    let listener = UnixListener::bind(&config.api_socket).expect("listen");
+    let server = tokio::spawn(server::run_workers(listener, router, state.stopping()));
+    (server, refused)
+}
+
+/// Waits until a content has its thumbnail: its key and camera.
+async fn processed(database: &mut SqliteConnection, content: u8) -> (String, Option<String>) {
+    // Past `codec`'s longest waits between the first tries.
+    for _ in 0..400 {
+        let (thumb, camera): (Option<String>, Option<String>) =
+            sqlx::query_as("SELECT thumb_key, camera FROM contents WHERE hash = ?")
+                .bind([content; 32].as_slice())
+                .fetch_one(&mut *database)
+                .await
+                .expect("the content");
+        if let Some(thumb) = thumb {
+            return (thumb, camera);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("content {content} is not processed");
 }
 
 /// A content with its asset and its job.

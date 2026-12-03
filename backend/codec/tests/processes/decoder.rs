@@ -6,11 +6,14 @@ use crate::support::{Dir, PROGRAM, decoder_of, eventually, fixture};
 use codec::{decoder::Decoder, images, images::Derived};
 use common::metadata::Format;
 
+/// The default `max_image_pixels`.
+const MAX_PIXELS: u64 = 200_000_000;
+
 /// Starts a decoder. A script just written is busy while a process another test
 /// forked meanwhile still holds it open.
 async fn start(program: &str, format: Format, path: &Path) -> Decoder {
     loop {
-        match Decoder::start(Path::new(program), format, path) {
+        match Decoder::start(Path::new(program), format, MAX_PIXELS, path) {
             Err(error) if error.kind() == io::ErrorKind::ExecutableFileBusy => {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -36,7 +39,7 @@ async fn it_answers_with_what_the_image_step_makes() {
         ("lossy.webp", Format::Webp),
     ] {
         let derived = decode(PROGRAM, format, &fixture(name)).await;
-        let expected = images::process(&fixture(name), format).expect("processed");
+        let expected = images::process(&fixture(name), format, MAX_PIXELS).expect("processed");
         assert_eq!(derived, Ok(expected), "{name}");
     }
 }
@@ -87,7 +90,8 @@ async fn a_decoder_that_breaks_fails_only_its_job() {
 async fn it_limits_itself_and_leaves_nothing() {
     let dir = Dir::new();
     let path = dir.hanging_original("library/u/a.jpg");
-    let decoder = Decoder::start(Path::new(PROGRAM), Format::Jpeg, &path).expect("start");
+    let decoder =
+        Decoder::start(Path::new(PROGRAM), Format::Jpeg, MAX_PIXELS, &path).expect("start");
     let pid = eventually("the decoder", || decoder_of(&path)).await;
     let read = |file: &str| fs::read_to_string(format!("/proc/{pid}/{file}")).expect("read");
 

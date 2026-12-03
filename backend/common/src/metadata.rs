@@ -52,6 +52,16 @@ impl Metadata {
         }
     }
 
+    /// The size its decoder decodes, which the pixel cap compares: for a
+    /// video, the largest coded size of its video tracks.
+    #[must_use]
+    pub fn decoded_dimensions(&self) -> Dimensions {
+        match self {
+            Self::Image(image) => image.dimensions,
+            Self::Video(video) => video.dimensions,
+        }
+    }
+
     /// The dates [`resolve_capture_date`] starts from.
     #[must_use]
     pub fn file_dates(&self) -> FileDates {

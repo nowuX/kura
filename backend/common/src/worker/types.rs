@@ -55,6 +55,9 @@ pub struct Job {
     pub format: Format,
     /// Maximum run time of the job.
     pub job_deadline_ms: u64,
+    /// `max_image_pixels`, checked again on the decoder dimensions before
+    /// decoding.
+    pub max_image_pixels: u64,
 }
 
 impl Job {

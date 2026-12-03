@@ -1001,3 +1001,145 @@ async fn the_free_space_reserve_counts_the_uploads_in_progress() {
     assert_eq!(response.status(), StatusCode::CREATED, "{body}");
     instance.assert_no_staging().await;
 }
+
+#[tokio::test]
+async fn the_pixel_cap_counts_the_decoded_dimensions() {
+    // The fixture photos decode to 7 × 5; the larger photo and the test
+    // videos to 64 × 48.
+    let at_the_photos = UploadLimits {
+        max_image_pixels: 7 * 5,
+        ..UploadLimits::default()
+    };
+    let instance = Instance::with(at_the_photos, Limits::default()).await;
+    for (case, bytes) in [
+        ("a larger photo", fixture("xiaomi-poco-x8-pro.jpg")),
+        ("a video", corpus("videos/h264-utc-date.mp4")),
+        ("a turned video", corpus("videos/rotated.mp4")),
+    ] {
+        let (response, body) = instance.upload(QUERY, bytes).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "{case}: {body}"
+        );
+        assert_eq!(code(&body), "asset.too_many_pixels", "{case}");
+        instance.assert_nothing_stored(case).await;
+    }
+    let (response, body) = instance.upload(QUERY, fixture("plain.jpg")).await;
+    assert_eq!(
+        response.status(),
+        StatusCode::CREATED,
+        "exactly at it: {body}"
+    );
+
+    let at_the_videos = UploadLimits {
+        max_image_pixels: 64 * 48,
+        ..UploadLimits::default()
+    };
+    let instance = Instance::with(at_the_videos, Limits::default()).await;
+    let (response, body) = instance
+        .upload(QUERY, corpus("videos/h264-utc-date.mp4"))
+        .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::CREATED,
+        "exactly at it: {body}"
+    );
+    // Shown 64 × 48, from its first track; its second one is coded 128 × 96.
+    let (response, body) = instance
+        .upload(QUERY, corpus("videos/two-video-tracks.mp4"))
+        .await;
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE, "{body}");
+    assert_eq!(code(&body), "asset.too_many_pixels");
+    assert_eq!(instance.count("assets").await, 1, "only the first video");
+}
+
+#[tokio::test]
+async fn a_small_file_that_declares_too_many_pixels_is_refused() {
+    let instance = Instance::new().await;
+    let mut png = fixture("plain.png");
+    // IHDR's width and height: 30,000 × 30,000, in a file of a few KB.
+    png[16..24].copy_from_slice(&[0, 0, 0x75, 0x30, 0, 0, 0x75, 0x30]);
+    let (response, body) = instance.upload(QUERY, png).await;
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE, "{body}");
+    assert_eq!(code(&body), "asset.too_many_pixels");
+    instance.assert_nothing_stored("30,000 × 30,000").await;
+}
+
+/// A body whose chunks each come after a wait, in seconds, then ends.
+fn paced(chunks: &[(u64, usize)]) -> impl futures_util::Stream<Item = io::Result<Bytes>> + use<> {
+    stream::iter(chunks.to_vec()).then(|(wait, length)| async move {
+        tokio::time::sleep(Duration::from_secs(wait)).await;
+        Ok(Bytes::from(vec![0; length]))
+    })
+}
+
+/// Receives a paced body into a store of its own: what it answered, after
+/// how long, and what is left in `staging/`.
+async fn receive_paced(
+    body: Body,
+    declared_length: u64,
+) -> (Result<(), (StatusCode, String)>, Duration, usize) {
+    let data = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("stall-{}", Id::generate()));
+    let store = Store::new(data);
+    let started = tokio::time::Instant::now();
+    let received = ingest::receive(&store, body, declared_length).await;
+    let elapsed = started.elapsed();
+    let staging: Vec<_> = store.list("staging").collect().await;
+    let answer = match received {
+        Ok(_) => Ok(()),
+        Err(error) => {
+            let response = axum::response::IntoResponse::into_response(error);
+            let status = response.status();
+            let bytes = response.into_body().collect().await.expect("body");
+            let body: Value = serde_json::from_slice(&bytes.to_bytes()).expect("JSON");
+            Err((status, code(&body).to_owned()))
+        }
+    };
+    (answer, elapsed, staging.len())
+}
+
+const KIB: usize = 1024;
+
+fn stalled() -> Result<(), (StatusCode, String)> {
+    Err((
+        StatusCode::REQUEST_TIMEOUT,
+        "asset.upload_stalled".to_owned(),
+    ))
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_body_that_stops_is_cut_after_a_window() {
+    let hangs = paced(&[(0, 100 * KIB)]).chain(stream::pending());
+    let (answer, elapsed, staging) = receive_paced(Body::from_stream(hangs), MIB).await;
+    assert_eq!(answer, stalled());
+    assert_eq!(elapsed.as_secs(), 60, "{elapsed:?}");
+    assert_eq!(staging, 0, "its staging file is deleted");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_trickle_is_cut_however_steady() {
+    // 256 KiB at once, then 1 KiB every 5 s.
+    let mut chunks = vec![(0, 256 * KIB)];
+    chunks.extend([(5, KIB); 100]);
+    let (answer, elapsed, staging) = receive_paced(Body::from_stream(paced(&chunks)), MIB).await;
+    assert_eq!(answer, stalled());
+    assert_eq!(elapsed.as_secs(), 60, "{elapsed:?}");
+    assert_eq!(staging, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_body_with_enough_progress_is_received() {
+    // 64 KiB every 10 s: 384 KiB a minute, for 100 s.
+    let chunks = [(10, 64 * KIB); 10];
+    let (answer, elapsed, staging) =
+        receive_paced(Body::from_stream(paced(&chunks)), 640 * 1024).await;
+    assert_eq!(answer, Ok(()));
+    assert_eq!(elapsed.as_secs(), 100, "{elapsed:?}");
+    assert_eq!(staging, 1);
+
+    // Nothing for 59 s, then all of it.
+    let late = [(59, 300 * KIB), (0, 300 * KIB)];
+    let (answer, _, _) = receive_paced(Body::from_stream(paced(&late)), 600 * 1024).await;
+    assert_eq!(answer, Ok(()), "inside the first window");
+}

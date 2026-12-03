@@ -65,22 +65,35 @@ pub enum ImageError {
     /// Videos are refused until `codec` extracts their frame.
     #[error("videos are not processed yet")]
     Video,
+    /// Its decoder dimensions hold more pixels than `max_image_pixels`.
+    #[error("the image has {pixels} pixels, more than max_image_pixels ({max})")]
+    TooManyPixels { pixels: u64, max: u64 },
     /// The message comes from libvips and can echo bytes from the file.
     #[error("{0}")]
     Vips(#[from] vips::Error),
 }
 
 /// Processes the original at `path` with the decoder of `format`, the one
-/// detected at ingest. Blocking, on one thread.
+/// detected at ingest, once its decoder dimensions are checked again against
+/// `max_image_pixels`. Blocking, on one thread.
 ///
 /// # Errors
 ///
-/// [`ImageError`] when the original cannot be read, decoded or encoded.
-pub fn process(path: &Path, format: Format) -> Result<Derived, ImageError> {
+/// [`ImageError`] when the original has too many pixels or cannot be read,
+/// decoded or encoded.
+pub fn process(path: &Path, format: Format, max_image_pixels: u64) -> Result<Derived, ImageError> {
     let load = loader(format)?;
     let mut file = File::open(path).map_err(ImageError::Open)?;
     let metadata = read_image(&mut file)?;
     drop(file);
+    // A second barrier after ingest's, before anything is decoded.
+    let pixels = metadata.dimensions.pixels();
+    if pixels > max_image_pixels {
+        return Err(ImageError::TooManyPixels {
+            pixels,
+            max: max_image_pixels,
+        });
+    }
 
     let original = load(path, metadata.dimensions)?;
     let has_profile = original.has_profile();

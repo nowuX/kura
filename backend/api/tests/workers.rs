@@ -56,6 +56,10 @@ struct Instance {
 
 impl Instance {
     async fn new() -> Self {
+        Self::with(UploadLimits::default()).await
+    }
+
+    async fn with(upload_limits: UploadLimits) -> Self {
         let id = Id::generate().to_string();
         let data = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("workers-{id}"));
         let repository = Repository::open(&data).await.expect("open the database");
@@ -67,7 +71,7 @@ impl Instance {
         let settings = Settings {
             public_url: PublicUrl::parse("https://photos.example.com").expect("public_url"),
             trusted_proxies: vec![],
-            upload_limits: UploadLimits::default(),
+            upload_limits,
             limits: Limits::default(),
             web_dir: "no SPA build".into(),
         };
@@ -467,6 +471,21 @@ async fn a_job_carries_what_the_worker_needs() {
     assert_eq!(jobs[0].format, Format::Png);
     assert_eq!(jobs[0].lease_length(), LEASE);
     assert_eq!(jobs[0].deadline(), Limits::default().job_deadline);
+    assert_eq!(
+        jobs[0].max_image_pixels,
+        UploadLimits::default().max_image_pixels
+    );
+
+    let instance = Instance::with(UploadLimits {
+        max_image_pixels: 1_234_567,
+        ..UploadLimits::default()
+    })
+    .await;
+    assert_eq!(
+        instance.leased(1).await.max_image_pixels,
+        1_234_567,
+        "from api's configuration"
+    );
 }
 
 #[tokio::test]
@@ -708,6 +727,48 @@ async fn a_lost_lease_answers_409_and_stores_nothing() {
         )
         .await;
     assert_lease_lost(&instance, &job).await;
+}
+
+#[tokio::test]
+async fn a_result_below_the_free_space_reserve_answers_503_and_stores_nothing() {
+    // No disk has that much free.
+    let instance = Instance::with(UploadLimits {
+        min_free_space: u64::MAX,
+        ..UploadLimits::default()
+    })
+    .await;
+    let job = instance.leased(1).await;
+    for _ in 0..2 {
+        let error = instance
+            .client
+            .result(&job, &codec_result(None), b"thumb", b"preview")
+            .await
+            .expect_err("below the reserve");
+        assert!(
+            is_status(&error, StatusCode::SERVICE_UNAVAILABLE),
+            "{error}"
+        );
+    }
+    assert_eq!(instance.derived().await, [""; 0], "nothing is stored");
+    assert_eq!(
+        instance.row().await.0,
+        "leased",
+        "still leased: it is retried"
+    );
+    instance
+        .client
+        .extend(&job)
+        .await
+        .expect("the lease is extended as usual");
+    // A lost lease is told apart, so its result is discarded, not retried.
+    let mut stolen = job.clone();
+    stolen.lease = Lease::new(Secret::generate().expose());
+    let error = instance
+        .client
+        .result(&stolen, &codec_result(None), b"thumb", b"preview")
+        .await
+        .expect_err("lost");
+    assert!(matches!(error, ClientError::LeaseLost), "{error}");
 }
 
 async fn assert_lease_lost(instance: &Instance, job: &Job) {
