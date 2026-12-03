@@ -74,7 +74,7 @@ pub struct UploadLimits {
     pub max_image_pixels: u64,
 }
 
-/// Provisional until measured on the reference hardware (design/configuration.md).
+/// Measured on the reference hardware (design/configuration.md).
 impl Default for UploadLimits {
     fn default() -> Self {
         Self {

@@ -45,7 +45,7 @@ services:
       - ./data/library:/data/library:ro
       - workers:/run/kura:ro
     tmpfs:
-      - /tmp:size=16m
+      - /tmp:size=256m
     network_mode: none
     mem_limit: 4g
     memswap_limit: 4g

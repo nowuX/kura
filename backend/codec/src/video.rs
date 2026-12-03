@@ -18,20 +18,26 @@ use serde::Deserialize;
 
 use crate::subprocess::{Cancel, Finished, Limits, Output, OutputError, Subprocess};
 
-/// Provisional until measured (design/architecture.md).
+/// ffprobe's limits (design/architecture.md): it reads headers in 263 MiB at
+/// most, and writes only to its pipe.
 const FFPROBE_LIMITS: Limits = Limits {
-    address_space: 1024 * 1024 * 1024,
+    address_space: 512 * 1024 * 1024,
     file_size: 0,
 };
-/// Provisional until measured: a 200 MP frame decoded and encoded again.
+/// ffmpeg's limits: an 8K HEVC frame takes 0.94 GiB and any 8-bit 200 MP frame
+/// 2.4 GiB at most, decoded and encoded again; it writes only to its pipe.
 const FFMPEG_LIMITS: Limits = Limits {
-    address_space: 4 * 1024 * 1024 * 1024,
+    address_space: 3 * 1024 * 1024 * 1024,
     file_size: 0,
 };
 /// Largest ffprobe answer read: a stream is a few dozen bytes of JSON.
 const MAX_PROBE: u64 = 4 * 1024 * 1024;
 /// Room for the PNG framing of a frame.
 const PNG_FRAMING: u64 = 1024 * 1024;
+/// Largest frame taken, held in memory and then written to the decoder's
+/// `TMPDIR` (design/deployment.md): any 8-bit 8K frame, even of noise, takes
+/// 100 MB at most, and a real one 56.
+const MAX_FRAME: u64 = 128 * 1024 * 1024;
 /// What ffprobe and ffmpeg read: only a local file, as MOV (which MP4 is to
 /// libavformat), never a reference to another one.
 const INPUT_OPTIONS: [&str; 10] = [
@@ -182,7 +188,8 @@ pub async fn frame(
     let largest = check(coded.max(probe.largest_pixels))?;
     let max_png = largest
         .saturating_mul(3)
-        .saturating_add(largest / 10 + PNG_FRAMING);
+        .saturating_add(largest / 10 + PNG_FRAMING)
+        .min(MAX_FRAME);
     let duration = video
         .duration_ms
         .map(Duration::from_millis)
