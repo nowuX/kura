@@ -4,24 +4,14 @@ import { copyFile, mkdtemp, rm, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
-import { type Stack, test } from "./compose";
-import { expect, logOut, OWNER, photos, signIn } from "./instance";
+import { setUpOwner, test } from "./compose";
+import { expect, logOut, photos, signIn } from "./instance";
 import { thumbnails } from "./library";
 
 const FIXTURES = join(
   import.meta.dirname,
   "../../../backend/common/tests/fixtures",
 );
-
-async function setUp(page: Page, { url, setupCode }: Stack) {
-  await page.goto(url);
-  await expect(page).toHaveURL(`${url}/setup`);
-  await page.getByLabel("Setup code").fill(setupCode);
-  await page.getByLabel("User name").fill(OWNER.name);
-  await page.getByLabel("Password", { exact: true }).fill(OWNER.password);
-  await page.getByRole("button", { name: "Create account" }).click();
-  await expect(photos(page)).toBeAttached();
-}
 
 async function upload(page: Page, path: string) {
   const chooser = page.waitForEvent("filechooser");
@@ -33,7 +23,7 @@ async function upload(page: Page, path: string) {
 }
 
 test("from the setup to a photo in the viewer", async ({ page, stack }) => {
-  await setUp(page, stack);
+  await setUpOwner(page, stack);
   await logOut(page);
   await expect(page).toHaveURL(`${stack.url}/login`);
   await signIn(page);
@@ -70,7 +60,7 @@ test("a photo without EXIF takes its date from its mtime", async ({
   page,
   stack,
 }) => {
-  await setUp(page, stack);
+  await setUpOwner(page, stack);
   const folder = await mkdtemp(join(tmpdir(), "kura-photo-"));
   try {
     const path = join(folder, "old.jpg");

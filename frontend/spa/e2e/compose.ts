@@ -11,8 +11,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { test as base } from "@playwright/test";
-import { freePort, type Instance } from "./instance";
+import { test as base, expect, type Page } from "@playwright/test";
+import { freePort, type Instance, OWNER, photos } from "./instance";
 
 const run = promisify(execFile);
 
@@ -30,6 +30,8 @@ const MAX_OUTPUT = 16 * 1024 * 1024;
 interface Fixtures {
   /** Of one test, removed after it. */
   folder: string;
+  /** `max_upload_size` of `api`, as kura.toml writes it; the example's if unset. */
+  maxUploadSize: string | undefined;
   stack: Stack;
 }
 
@@ -39,6 +41,7 @@ export interface Stack extends Instance {
 }
 
 export const test = base.extend<Fixtures>({
+  maxUploadSize: [undefined, { option: true }],
   // biome-ignore lint/correctness/noEmptyPattern: Playwright reads the fixtures from the pattern
   folder: async ({}, use) => {
     const folder = await mkdtemp(join(tmpdir(), "kura-compose-"));
@@ -47,12 +50,12 @@ export const test = base.extend<Fixtures>({
     await rm(folder, { recursive: true, force: true });
   },
   stack: [
-    async ({ folder }, use, testInfo) => {
+    async ({ folder, maxUploadSize }, use, testInfo) => {
       const port = await freePort();
       const url = `http://localhost:${port}`;
       const compose = composeIn(folder, port);
       let isFine = false;
-      await setUp(folder, url);
+      await setUp(folder, url, maxUploadSize);
       try {
         await compose("up", "--detach", "--no-build", "--wait");
         const log = await compose("logs", "--no-color", "api");
@@ -117,7 +120,22 @@ function composeIn(folder: string, port: number): Stack["compose"] {
   };
 }
 
-async function setUp(folder: string, url: string) {
+/** Creates the owner through the setup screen, and signs in. */
+export async function setUpOwner(page: Page, { url, setupCode }: Stack) {
+  await page.goto(url);
+  await expect(page).toHaveURL(`${url}/setup`);
+  await page.getByLabel("Setup code").fill(setupCode);
+  await page.getByLabel("User name").fill(OWNER.name);
+  await page.getByLabel("Password", { exact: true }).fill(OWNER.password);
+  await page.getByRole("button", { name: "Create account" }).click();
+  await expect(photos(page)).toBeAttached();
+}
+
+async function setUp(
+  folder: string,
+  url: string,
+  maxUploadSize: string | undefined,
+) {
   for (const path of ["api", "codec", "secrets", "data/library"]) {
     await mkdir(join(folder, path), { recursive: true });
   }
@@ -126,9 +144,20 @@ async function setUp(folder: string, url: string) {
       join(DEPLOY, service, "kura.example.toml"),
       "utf8",
     );
-    const config = join(folder, service, "kura.toml");
-    await writeFile(config, example.replace("https://photos.example.com", url));
-    await chmod(config, 0o644);
+    let config = example.replace("https://photos.example.com", url);
+    if (service === "api" && maxUploadSize !== undefined) {
+      const line = /^max_upload_size = ".*"$/m;
+      if (!line.test(config)) {
+        throw new Error("no max_upload_size in the example of api");
+      }
+      config = config.replace(
+        line,
+        () => `max_upload_size = ${JSON.stringify(maxUploadSize)}`,
+      );
+    }
+    const path = join(folder, service, "kura.toml");
+    await writeFile(path, config);
+    await chmod(path, 0o644);
   }
   const token = randomBytes(32).toString("hex");
   await writeFile(join(folder, "secrets/codec_token"), token, { mode: 0o600 });
