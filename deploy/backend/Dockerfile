@@ -54,8 +54,13 @@ ENTRYPOINT ["api"]
 # Debian's slim images keep the copyright file of every package they install,
 # which is why ffmpeg is Debian's too, not a static build (design/deployment.md).
 FROM debian:trixie-20261123-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS codec
+# Keep only `vips-heif.so` so `vips_init()` does not `dlopen()` unused
+# decoders (ImageMagick, Poppler, OpenSlide, JXL) on every spawn, reducing
+# startup latency and attack surface.
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends libvips42t64 libheif-plugin-aomenc ffmpeg \
+    && find /usr/lib/*/vips-modules-* -maxdepth 1 \( -type f -o -type l \) ! -name 'vips-heif.so' -delete \
+    && test -n "$(find /usr/lib/*/vips-modules-* -maxdepth 1 -name 'vips-heif.so' -print -quit)" \
     && rm -rf /var/lib/apt/lists/*
 COPY LICENSE /usr/share/doc/kura/
 COPY --from=build /out/COPYRIGHT-library.html /kura/backend/codec/THIRD-PARTY-LICENSES /usr/share/doc/kura/

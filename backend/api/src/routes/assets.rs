@@ -19,7 +19,7 @@ use crate::{
     app::AppState,
     error::{ApiError, REQUEST_ID, request_id},
     extract::{Json, Path},
-    ingest::{self, Refused, Stored, Upload},
+    ingest::{self, Refused, Stored, Upload, UploadBench, UploadStage},
     jobs::Priority,
     repository::{self, TimelineItem, TokenKind},
 };
@@ -322,6 +322,7 @@ pub async fn upload(State(state): State<AppState>, auth: Auth, request: Request)
 }
 
 async fn store_upload(state: &AppState, auth: Auth, request: Request) -> Result<Stored, Refused> {
+    let mut bench = UploadBench::start();
     let declared_length = declared_length(request.headers())?;
     let params = Params::parse(request.uri().query().unwrap_or_default())?;
     // Nothing is written to `staging/` before every gate passes.
@@ -338,14 +339,19 @@ async fn store_upload(state: &AppState, auth: Auth, request: Request) -> Result<
         },
     };
     // The 256 KiB body limit is for the extractors; an upload streams the body.
-    let received = ingest::receive(state.store(), request.into_body(), declared_length).await?;
+    let received = bench
+        .measure_async(
+            UploadStage::Receive,
+            ingest::receive(state.store(), request.into_body(), declared_length),
+        )
+        .await?;
     // Its own task: a client that goes away never stops it halfway. It owns
     // the reservation, given back once the insert commits or fails.
     let finalize = {
         let state = state.clone();
         async move {
             let _reservation = reservation;
-            ingest::finalize(&state, received, upload).await
+            ingest::finalize_with_bench(&state, received, upload, bench).await
         }
     };
     tokio::spawn(REQUEST_ID.scope(request_id(), finalize))

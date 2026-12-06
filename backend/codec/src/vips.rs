@@ -192,6 +192,31 @@ pub(crate) enum Profile {
     Ignored,
 }
 
+/// Initializes `libvips` ahead of timing image decode work when `bench-timing`
+/// is enabled (no-op otherwise).
+#[cfg_attr(
+    not(feature = "bench-timing"),
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "returns Result<(), Error> when bench-timing is enabled"
+    )
+)]
+#[expect(
+    clippy::inline_always,
+    reason = "zero-cost no-op when bench-timing is disabled"
+)]
+#[inline(always)]
+pub(crate) fn ensure_started() -> Result<(), Error> {
+    #[cfg(feature = "bench-timing")]
+    {
+        start()
+    }
+    #[cfg(not(feature = "bench-timing"))]
+    {
+        Ok(())
+    }
+}
+
 /// Starts libvips once: one thread per operation, no cache between images, and
 /// none of the operations libvips considers unsafe on untrusted files.
 fn start() -> Result<(), Error> {
@@ -309,22 +334,41 @@ impl Image {
     /// The image turned upright, in 8-bit sRGB and made to fit in `width` by
     /// `height`; never enlarged.
     pub(crate) fn upright_srgb(&self, width: u32, height: u32) -> Result<Self, Error> {
-        // SAFETY: a live image, and options of the types libvips declares.
-        let fitted = Self::from(|out| unsafe {
-            ffi::vips_thumbnail_image(
-                self.ptr(),
-                out,
-                c_size(width),
-                c"height".as_ptr(),
-                c_size(height),
-                c"size".as_ptr(),
-                ffi::SIZE_DOWN,
-                c"export-profile".as_ptr(),
-                c"srgb".as_ptr(),
-                END,
-            )
-        })?;
-        // Without a profile to convert from, 16-bit and grey images are still so.
+        let fitted = if self.has_profile() {
+            // SAFETY: a live image, and options of the types libvips declares.
+            Self::from(|out| unsafe {
+                ffi::vips_thumbnail_image(
+                    self.ptr(),
+                    out,
+                    c_size(width),
+                    c"height".as_ptr(),
+                    c_size(height),
+                    c"size".as_ptr(),
+                    ffi::SIZE_DOWN,
+                    c"export-profile".as_ptr(),
+                    c"srgb".as_ptr(),
+                    END,
+                )
+            })?
+        } else {
+            // Skipping `export-profile` without an embedded ICC profile avoids
+            // a redundant `sRGB -> XYZ -> Lab -> sRGB` round-trip in `lcms2`.
+            // SAFETY: a live image, and options of the types libvips declares.
+            Self::from(|out| unsafe {
+                ffi::vips_thumbnail_image(
+                    self.ptr(),
+                    out,
+                    c_size(width),
+                    c"height".as_ptr(),
+                    c_size(height),
+                    c"size".as_ptr(),
+                    ffi::SIZE_DOWN,
+                    END,
+                )
+            })?
+        };
+        // Without a profile to convert from, 16-bit, grey and untagged CMYK
+        // images are still converted to 8-bit sRGB here.
         // SAFETY: a live image and no options.
         Self::from(|out| unsafe {
             ffi::vips_colourspace(fitted.ptr(), out, ffi::INTERPRETATION_SRGB, END)

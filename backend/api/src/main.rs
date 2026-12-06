@@ -27,7 +27,7 @@ use common::{config::ApiConfig, logging, shutdown::stop_signal, storage::Store};
 const FINISH_UPLOADS: Duration = Duration::from_secs(2);
 
 fn main() -> ExitCode {
-    logging::init();
+    let _logging = logging::init();
     let args = match Args::parse(std::env::args().skip(1)) {
         Ok(args) => args,
         Err(error) => {

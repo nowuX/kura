@@ -15,16 +15,20 @@ use std::{
     time::Duration,
 };
 
-use common::id::Id;
+use common::{
+    bench::{Bench, NoopStage, Stage},
+    id::Id,
+};
 use rustix::{
     fs::{Mode, OFlags},
+    io::Errno,
     process::{
-        Pid, Resource, Rlimit, Signal, WaitId, WaitIdOptions, getrlimit, kill_process_group,
-        setrlimit, waitid,
+        Pid, PidfdFlags, Resource, Rlimit, Signal, WaitId, WaitIdOptions, getrlimit,
+        kill_process_group, pidfd_open, setrlimit, waitid,
     },
 };
 use tokio::{
-    io::{AsyncRead, AsyncReadExt},
+    io::{AsyncRead, AsyncReadExt, Interest, unix::AsyncFd},
     process::{Child, Command},
     sync::watch,
     time,
@@ -132,10 +136,43 @@ impl Subprocess {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
+        Self::start_with_input_bench(
+            program,
+            arguments,
+            limits,
+            name,
+            input,
+            &mut Bench::<NoopStage>::start(),
+            NoopStage,
+        )
+        .await
+    }
+
+    /// [`Subprocess::start_with_input`] recording how long writing `input` to
+    /// `TMPDIR` took into `bench` under `write_stage`.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Subprocess::start_with_input`].
+    pub(crate) async fn start_with_input_bench<I, S, B: Stage>(
+        program: &Path,
+        arguments: I,
+        limits: Limits,
+        name: &str,
+        input: Vec<u8>,
+        bench: &mut Bench<B>,
+        write_stage: B,
+    ) -> io::Result<Self>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
         let tmp = Tmp::create()?;
         let path = tmp.0.join(name);
         // Off the async workers: it can be a whole decoded frame.
-        tokio::fs::write(&path, input).await?;
+        bench
+            .measure_async(write_stage, tokio::fs::write(&path, input))
+            .await?;
         let arguments = arguments
             .into_iter()
             .map(|argument| argument.as_ref().to_owned())
@@ -207,14 +244,44 @@ impl Subprocess {
     /// Waits until the child itself has ended, without reaping it.
     async fn exited(&self) -> io::Result<()> {
         let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
-        while let Some(pid) = self.pid() {
-            if waitid(WaitId::Pid(pid), options)?.is_some() {
-                break;
-            }
-            // It already closed its outputs, so it is about to.
-            time::sleep(EXIT_POLL).await;
+        let Some(pid) = self.pid() else {
+            return Ok(());
+        };
+        if waitid(WaitId::Pid(pid), options)?.is_some() {
+            return Ok(());
         }
-        Ok(())
+        match pidfd_open(pid, PidfdFlags::empty()) {
+            Ok(pidfd) => {
+                // SAFETY: `pidfd` is an open `OwnedFd` from `pidfd_open` and
+                // remains owned and unmodified by `AsyncFd` until it drops.
+                let async_fd =
+                    unsafe { AsyncFd::register_with_interest(pidfd, Interest::READABLE) }
+                        .map_err(|error| error.into_parts().1)?;
+                loop {
+                    let mut ready = async_fd.readable().await?;
+                    if waitid(WaitId::Pid(pid), options)?.is_some() {
+                        return Ok(());
+                    }
+                    ready.clear_ready();
+                }
+            }
+            // Fallback for kernels, seccomp/LSM policies or FD pressure where
+            // `pidfd_open` is unavailable.
+            Err(
+                Errno::NOSYS
+                | Errno::PERM
+                | Errno::INVAL
+                | Errno::ACCESS
+                | Errno::MFILE
+                | Errno::NFILE,
+            ) => {
+                while waitid(WaitId::Pid(pid), options)?.is_none() {
+                    time::sleep(EXIT_POLL).await;
+                }
+                Ok(())
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// Kills the child's whole process group, if it still runs, and removes

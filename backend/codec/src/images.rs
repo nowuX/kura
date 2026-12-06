@@ -4,6 +4,7 @@
 use std::{fs::File, io, path::Path};
 
 use common::{
+    bench::{Bench, Stage},
     metadata::{Dimensions, Format, Orientation, ReadError, read_image},
     worker::{CodecResult, DerivedFormat},
 };
@@ -73,6 +74,32 @@ pub enum ImageError {
     Vips(#[from] vips::Error),
 }
 
+/// Pipeline stages timed inside `codec decode` when `bench-timing` is enabled.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum DecodeStage {
+    Metadata,
+    PreviewDecode,
+    PreviewEncode,
+    ThumbEncode,
+    Thumbhash,
+}
+
+impl Stage for DecodeStage {
+    type Slots = [u64; 5];
+
+    fn index(self) -> usize {
+        match self {
+            Self::Metadata => 0,
+            Self::PreviewDecode => 1,
+            Self::PreviewEncode => 2,
+            Self::ThumbEncode => 3,
+            Self::Thumbhash => 4,
+        }
+    }
+}
+
+pub(crate) type DecodeBench = Bench<DecodeStage>;
+
 /// Processes the original at `path` with the decoder of `format`, the one
 /// detected at ingest, once its decoder dimensions are checked again against
 /// `max_image_pixels`. Blocking, on one thread.
@@ -82,10 +109,26 @@ pub enum ImageError {
 /// [`ImageError`] when the original has too many pixels or cannot be read,
 /// decoded or encoded.
 pub fn process(path: &Path, format: Format, max_image_pixels: u64) -> Result<Derived, ImageError> {
+    process_with_bench(path, format, max_image_pixels, &mut DecodeBench::start())
+}
+
+/// [`process`] recording internal stage timings into `bench` when
+/// `bench-timing` is enabled.
+///
+/// # Errors
+///
+/// Same as [`process`].
+pub(crate) fn process_with_bench(
+    path: &Path,
+    format: Format,
+    max_image_pixels: u64,
+    bench: &mut DecodeBench,
+) -> Result<Derived, ImageError> {
     let load = loader(format)?;
-    let mut file = File::open(path).map_err(ImageError::Open)?;
-    let metadata = read_image(&mut file)?;
-    drop(file);
+    let metadata = bench.measure(DecodeStage::Metadata, || -> Result<_, ImageError> {
+        let mut file = File::open(path).map_err(ImageError::Open)?;
+        Ok(read_image(&mut file)?)
+    })?;
     // A second barrier after ingest's, before anything is decoded.
     let pixels = metadata.dimensions.pixels();
     if pixels > max_image_pixels {
@@ -95,19 +138,30 @@ pub fn process(path: &Path, format: Format, max_image_pixels: u64) -> Result<Der
         });
     }
 
-    let original = load(path, metadata.dimensions)?;
-    let has_profile = original.has_profile();
-    let preview = match preview(&original, metadata.orientation, Profile::Embedded) {
-        // The profile may be what cannot be used.
-        Err(_) if has_profile => preview(
-            &load(path, metadata.dimensions)?,
-            metadata.orientation,
-            Profile::Ignored,
-        ),
-        preview => preview,
-    }?;
-    let thumb = thumb(&preview)?;
-    let hash = thumbhash(&thumb)?;
+    vips::ensure_started()?;
+
+    let preview = bench.measure(DecodeStage::PreviewDecode, || -> Result<_, ImageError> {
+        let original = load(path, metadata.dimensions)?;
+        let has_profile = original.has_profile();
+        let preview = match preview(&original, metadata.orientation, Profile::Embedded) {
+            // The profile may be what cannot be used.
+            Err(_) if has_profile => preview(
+                &load(path, metadata.dimensions)?,
+                metadata.orientation,
+                Profile::Ignored,
+            ),
+            preview => preview,
+        }?;
+        Ok(preview)
+    })?;
+
+    let thumb = bench.measure(DecodeStage::ThumbEncode, || thumb(&preview))?;
+    let hash = bench.measure(DecodeStage::Thumbhash, || thumbhash(&thumb))?;
+    let encoded_thumb = bench.measure(DecodeStage::ThumbEncode, || THUMB_ENCODER.encode(&thumb))?;
+    let encoded_preview = bench.measure(DecodeStage::PreviewEncode, || {
+        PREVIEW_ENCODER.encode(&preview)
+    })?;
+
     Ok(Derived {
         result: CodecResult {
             thumbhash: hash,
@@ -115,8 +169,8 @@ pub fn process(path: &Path, format: Format, max_image_pixels: u64) -> Result<Der
             thumb: THUMB_ENCODER.format(),
             preview: PREVIEW_ENCODER.format(),
         },
-        thumb: THUMB_ENCODER.encode(&thumb)?,
-        preview: PREVIEW_ENCODER.encode(&preview)?,
+        thumb: encoded_thumb,
+        preview: encoded_preview,
     })
 }
 

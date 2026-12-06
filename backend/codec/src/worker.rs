@@ -7,6 +7,7 @@ mod backoff;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use common::{
+    bench::{Bench, Stage},
     config::CodecConfig,
     id::Id,
     metadata::Format,
@@ -22,7 +23,12 @@ use tokio::{
 };
 
 use self::backoff::Backoff;
-use crate::{decoder::Decoder, images::Derived, subprocess::Cancel, video};
+use crate::{
+    decoder::Decoder,
+    images::{DecodeBench, DecodeStage, Derived},
+    subprocess::Cancel,
+    video::{self, VideoBench, VideoStage},
+};
 
 /// How long a release may take while stopping, inside Docker's grace period
 /// and the time `api` accepts releases for.
@@ -53,6 +59,102 @@ enum Outcome {
     LeaseLost,
     /// The worker is stopping: the job goes back to the queue.
     Stopped,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct FrameWriteStage;
+
+impl Stage for FrameWriteStage {
+    type Slots = [u64; 1];
+
+    fn index(self) -> usize {
+        0
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum JobStage {
+    Ffprobe,
+    Ffmpeg,
+    FrameWrite,
+    DecodeWall,
+    DecodeInternal,
+    Metadata,
+    PreviewDecode,
+    PreviewEncode,
+    ThumbEncode,
+    Thumbhash,
+    Deliver,
+}
+
+impl Stage for JobStage {
+    type Slots = [u64; 11];
+
+    fn index(self) -> usize {
+        match self {
+            Self::Ffprobe => 0,
+            Self::Ffmpeg => 1,
+            Self::FrameWrite => 2,
+            Self::DecodeWall => 3,
+            Self::DecodeInternal => 4,
+            Self::Metadata => 5,
+            Self::PreviewDecode => 6,
+            Self::PreviewEncode => 7,
+            Self::ThumbEncode => 8,
+            Self::Thumbhash => 9,
+            Self::Deliver => 10,
+        }
+    }
+}
+
+fn merge_decode_bench(bench: &mut Bench<JobStage>, decode_bench: &DecodeBench) {
+    decode_bench.with_slots(|slots| {
+        let internal_sum = slots.iter().copied().fold(0_u64, u64::saturating_add);
+        bench.add(JobStage::DecodeInternal, internal_sum);
+        bench.add(JobStage::Metadata, slots[DecodeStage::Metadata.index()]);
+        bench.add(
+            JobStage::PreviewDecode,
+            slots[DecodeStage::PreviewDecode.index()],
+        );
+        bench.add(
+            JobStage::PreviewEncode,
+            slots[DecodeStage::PreviewEncode.index()],
+        );
+        bench.add(
+            JobStage::ThumbEncode,
+            slots[DecodeStage::ThumbEncode.index()],
+        );
+        bench.add(JobStage::Thumbhash, slots[DecodeStage::Thumbhash.index()]);
+    });
+}
+
+fn emit_bench_job(job: &Job, derived: &Derived, bench: &Bench<JobStage>) {
+    bench.emit_with(|slots, total_us| {
+        let is_video = matches!(job.format, Format::Mp4 | Format::Mov);
+        let frame_write = slots[JobStage::FrameWrite.index()];
+        let spawn_overhead_us = slots[JobStage::DecodeWall.index()]
+            .saturating_sub(frame_write)
+            .saturating_sub(slots[JobStage::DecodeInternal.index()]);
+        tracing::info!(
+            target: "bench",
+            job_id = %job.id,
+            format = job.format.as_str(),
+            thumb_bytes = derived.thumb.len(),
+            preview_bytes = derived.preview.len(),
+            ffprobe_us = is_video.then_some(slots[JobStage::Ffprobe.index()]),
+            ffmpeg_us = is_video.then_some(slots[JobStage::Ffmpeg.index()]),
+            frame_write_us = is_video.then_some(frame_write),
+            spawn_overhead_us,
+            metadata_us = slots[JobStage::Metadata.index()],
+            preview_decode_us = slots[JobStage::PreviewDecode.index()],
+            preview_encode_us = slots[JobStage::PreviewEncode.index()],
+            thumb_encode_us = slots[JobStage::ThumbEncode.index()],
+            thumbhash_us = slots[JobStage::Thumbhash.index()],
+            deliver_us = slots[JobStage::Deliver.index()],
+            total_us,
+            "bench.job"
+        );
+    });
 }
 
 impl Worker {
@@ -144,16 +246,24 @@ impl Worker {
         if *stop.borrow() {
             return Outcome::Stopped;
         }
+        let mut bench = Bench::<JobStage>::start();
         let mut lease_lost = std::pin::pin!(self.keep_lease(job));
-        let derived = match self.decode(job, stop, lease_lost.as_mut()).await {
+        let derived = match self
+            .decode(job, stop, lease_lost.as_mut(), &mut bench)
+            .await
+        {
             Ok(derived) => derived,
             Err(outcome) => return outcome,
         };
-        tokio::select! {
-            outcome = self.deliver(job, &derived) => outcome,
+        let outcome = tokio::select! {
+            outcome = bench.measure_async(JobStage::Deliver, self.deliver(job, &derived)) => outcome,
             () = lease_lost => Outcome::LeaseLost,
             () = stopped(stop) => Outcome::Stopped,
+        };
+        if matches!(outcome, Outcome::Delivered) {
+            emit_bench_job(job, &derived, &bench);
         }
+        outcome
     }
 
     /// Runs the job's children until the decoder answers, or until they must
@@ -164,9 +274,10 @@ impl Worker {
         job: &Job,
         stop: &mut watch::Receiver<bool>,
         lease_lost: impl Future<Output = ()>,
+        bench: &mut Bench<JobStage>,
     ) -> Result<Derived, Outcome> {
         let (cancel, cancelled) = Cancel::new();
-        let mut derive = std::pin::pin!(self.derive(job, cancelled));
+        let mut derive = std::pin::pin!(self.derive(job, cancelled, bench));
         let outcome = tokio::select! {
             derived = &mut derive => return derived.map_err(Outcome::Failed),
             () = time::sleep(job.deadline()) => Outcome::Failed(format!(
@@ -184,31 +295,58 @@ impl Worker {
 
     /// What the job's original gives: a photo straight from its decoder, a
     /// video from its frame, with the camera from its own metadata.
-    async fn derive(&self, job: &Job, cancel: Cancel) -> Result<Derived, String> {
+    async fn derive(
+        &self,
+        job: &Job,
+        cancel: Cancel,
+        bench: &mut Bench<JobStage>,
+    ) -> Result<Derived, String> {
         let path = self.store.local_file(&job.key);
         let max_image_pixels = job.max_image_pixels;
-        let (decoder, camera) = match job.format {
-            Format::Jpeg | Format::Png | Format::Webp => {
-                let decoder = Decoder::start(&self.program, job.format, max_image_pixels, &path);
-                (decoder, None)
-            }
+        let (frame, camera) = match job.format {
+            Format::Jpeg | Format::Png | Format::Webp => (None, None),
             Format::Mp4 | Format::Mov => {
-                let frame = video::frame(&path, max_image_pixels, &cancel)
-                    .await
-                    .map_err(|error| error.to_string())?;
+                let mut video_bench = VideoBench::start();
+                let frame =
+                    video::frame_with_bench(&path, max_image_pixels, &cancel, &mut video_bench)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                video_bench.with_slots(|slots| {
+                    bench.add(JobStage::Metadata, slots[VideoStage::Metadata.index()]);
+                    bench.add(JobStage::Ffprobe, slots[VideoStage::Ffprobe.index()]);
+                    bench.add(JobStage::Ffmpeg, slots[VideoStage::Ffmpeg.index()]);
+                });
                 if cancel.is_cancelled() {
                     return Err(CANCELLED.to_owned());
                 }
-                let decoder =
-                    Decoder::start_frame(&self.program, max_image_pixels, frame.png).await;
-                (decoder, Some(frame.camera))
+                (Some(frame.png), Some(frame.camera))
             }
         };
-        let decoder = decoder.map_err(|error| format!("cannot start the decoder: {error}"))?;
-        let mut derived = decoder
-            .finish(cancel)
-            .await
-            .ok_or_else(|| CANCELLED.to_owned())??;
+        let mut write_bench = Bench::<FrameWriteStage>::start();
+        let (mut derived, decode_bench) = bench
+            .measure_async(JobStage::DecodeWall, async {
+                let decoder = match frame {
+                    Some(png) => {
+                        Decoder::start_frame_bench(
+                            &self.program,
+                            max_image_pixels,
+                            png,
+                            &mut write_bench,
+                            FrameWriteStage,
+                        )
+                        .await
+                    }
+                    None => Decoder::start(&self.program, job.format, max_image_pixels, &path),
+                }
+                .map_err(|error| format!("cannot start the decoder: {error}"))?;
+                decoder
+                    .finish_with_bench(cancel)
+                    .await
+                    .ok_or_else(|| CANCELLED.to_owned())?
+            })
+            .await?;
+        write_bench.with_slots(|slots| bench.add(JobStage::FrameWrite, slots[0]));
+        merge_decode_bench(bench, &decode_bench);
         if let Some(camera) = camera {
             derived.result.camera = camera;
         }

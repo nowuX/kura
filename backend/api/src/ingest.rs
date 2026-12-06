@@ -4,7 +4,7 @@
 
 mod progress;
 
-use std::{fs, future::Future, io, task::Poll};
+use std::{fs, future::Future, task::Poll};
 
 use axum::body::Body;
 use futures_util::{StreamExt, stream};
@@ -13,6 +13,7 @@ use jiff::Timestamp;
 use tokio::time::Instant;
 
 use common::{
+    bench::{Bench, Stage, short_hash},
     id::Id,
     metadata::{self, CaptureDate, Dimensions, Format, Metadata, ReadError},
     storage::{Key, PortableName, Store, StoreError},
@@ -234,6 +235,29 @@ pub async fn receive(
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum UploadStage {
+    Receive,
+    Metadata,
+    Commit,
+    DbInsert,
+}
+
+impl Stage for UploadStage {
+    type Slots = [u64; 4];
+
+    fn index(self) -> usize {
+        match self {
+            Self::Receive => 0,
+            Self::Metadata => 1,
+            Self::Commit => 2,
+            Self::DbInsert => 3,
+        }
+    }
+}
+
+pub(crate) type UploadBench = Bench<UploadStage>;
+
 /// Everything after the bytes: checks the file, commits it to `library/` and
 /// records it. A refused upload leaves nothing behind. Run it in its own task:
 /// dropped halfway, it could leave a file in `library/` with no row.
@@ -252,8 +276,27 @@ pub async fn finalize(
     received: Received,
     upload: Upload,
 ) -> Result<Stored, Refused> {
+    finalize_with_bench(state, received, upload, UploadBench::start()).await
+}
+
+/// [`finalize`] recording stage timings into `bench` when `bench-timing` is
+/// enabled.
+///
+/// # Errors
+///
+/// Same as [`finalize`].
+///
+/// # Panics
+///
+/// Never in practice: a UUIDv7 carries a valid time.
+pub(crate) async fn finalize_with_bench(
+    state: &AppState,
+    received: Received,
+    upload: Upload,
+    mut bench: UploadBench,
+) -> Result<Stored, Refused> {
     let _finalizing = state.finalizing().await;
-    let metadata = match check(state, &received, &upload).await {
+    let metadata = match check(state, &received, &upload, &mut bench).await {
         Ok(metadata) => metadata,
         Err(error) => {
             discard(state.store(), &received.staging).await;
@@ -270,37 +313,62 @@ pub async fn finalize(
         uploaded_at,
     );
     let name = PortableName::new(&upload.file_name, id);
-    let key = commit(state.store(), &received.staging, |suffix| {
-        name.library_key(upload.user_id, capture_date.local.date(), suffix)
-    })
-    .await
-    .map_err(ApiError::internal)?;
+    let user_id = upload.user_id;
+    let date = capture_date.local.date();
+    let key = bench
+        .measure_async(
+            UploadStage::Commit,
+            state
+                .store()
+                .commit_unique(&received.staging, move |suffix| {
+                    name.library_key(user_id, date, suffix)
+                }),
+        )
+        .await
+        .map_err(ApiError::internal)?;
 
     let dimensions = metadata.display_dimensions();
     let format = metadata.format();
     let duration_ms = metadata.duration_ms();
-    let inserted = state
-        .repository()
-        .insert_asset(NewAsset {
-            id,
-            user_id: upload.user_id,
-            token_id: upload.token_id,
-            content_hash: &received.hash,
-            format,
-            key: &key,
-            file_name: &upload.file_name,
-            search_text: &search_text::normalize(&upload.file_name),
-            size: received.length,
-            dimensions,
-            duration_ms,
-            capture_date,
-            priority: upload.priority,
-            now: now_ms(),
-        })
+    let inserted = bench
+        .measure_async(
+            UploadStage::DbInsert,
+            state.repository().insert_asset(NewAsset {
+                id,
+                user_id: upload.user_id,
+                token_id: upload.token_id,
+                content_hash: &received.hash,
+                format,
+                key: &key,
+                file_name: &upload.file_name,
+                search_text: &search_text::normalize(&upload.file_name),
+                size: received.length,
+                dimensions,
+                duration_ms,
+                capture_date,
+                priority: upload.priority,
+                now: now_ms(),
+            }),
+        )
         .await;
     match inserted {
         Ok(InsertedAsset::Inserted(asset_state)) => {
             state.events().publish(upload.user_id, Change::Created(id));
+            bench.emit_with(|slots, total_us| {
+                tracing::info!(
+                    target: "bench",
+                    asset_id = %id,
+                    content_hash = %short_hash(&received.hash),
+                    format = format.as_str(),
+                    bytes = received.length,
+                    receive_us = slots[UploadStage::Receive.index()],
+                    metadata_us = slots[UploadStage::Metadata.index()],
+                    commit_us = slots[UploadStage::Commit.index()],
+                    db_insert_us = slots[UploadStage::DbInsert.index()],
+                    total_us,
+                    "bench.upload"
+                );
+            });
             Ok(Stored {
                 id,
                 capture_date,
@@ -345,10 +413,15 @@ async fn check(
     state: &AppState,
     received: &Received,
     upload: &Upload,
+    bench: &mut UploadBench,
 ) -> Result<Metadata, ApiError> {
     let path = state.store().local_file(&received.staging);
     // Blocking and over an untrusted file: off the async workers.
-    let read = tokio::task::spawn_blocking(move || metadata::read(fs::File::open(path)?))
+    let read = bench
+        .measure_async(
+            UploadStage::Metadata,
+            tokio::task::spawn_blocking(move || metadata::read(fs::File::open(path)?)),
+        )
         .await
         .map_err(ApiError::internal)?;
     let metadata = match read {
@@ -379,24 +452,6 @@ async fn check(
         Some(existing) => Err(ApiError::duplicate(existing)),
         None => Ok(metadata),
     }
-}
-
-/// Commits the staging file under the first free name.
-async fn commit(
-    store: &Store,
-    staging: &Key,
-    key_with_suffix: impl Fn(u32) -> Key,
-) -> Result<Key, StoreError> {
-    for suffix in 0..u32::MAX {
-        let key = key_with_suffix(suffix);
-        match store.commit(staging, &key).await {
-            Ok(()) => return Ok(key),
-            Err(StoreError::KeyExists(_)) => {}
-            Err(error) => return Err(error),
-        }
-    }
-    discard(store, staging).await;
-    Err(io::Error::other("no free name for the file").into())
 }
 
 /// Deletes the committed file of an insert that failed, unless its row is

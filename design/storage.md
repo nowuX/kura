@@ -18,6 +18,8 @@ impl Store {
     async fn write_staging(&self, id: Uuid, body: impl Stream<Item = Bytes>) -> Result<Key>;
     /// staging -> final key, failing if the key exists. Never overwrites.
     async fn commit(&self, staging: &Key, key: &Key) -> Result<()>;
+    /// staging -> first free library key from `key_with_suffix`, ignoring case. Never overwrites.
+    async fn commit_unique(&self, staging: &Key, key_with_suffix: impl FnMut(u32) -> Key) -> Result<Key>;
     /// Writes a derived file under the BLAKE3 of its bytes and returns its key.
     /// Called only by `api`, with the bytes a worker sent in its result.
     /// An existing key counts as success (same bytes, same key).
@@ -40,7 +42,7 @@ impl Store {
 - Read-only rules: `ro` mounts (per-service credentials once S3 exists).
 
 **`Store`** is about a hundred lines over `tokio::fs`, with no storage crate:
-- `commit`: `hard_link(staging, key)` then `remove_file(staging)`. The link fails with `EEXIST` if the key is taken, so a commit can never overwrite. Measured at **~0.3 ms, same inode, zero copy** (512 MiB file, NVMe). Parent folders are created first. On `EEXIST` the staging file stays, so the caller retries with the next name; on any other error it is deleted. After the link, `api` fsyncs the key's folder, and the parent of every folder it created, before inserting the row, so a power cut can never keep the row and lose the file's name.
+- `commit`: `hard_link(staging, key)` then `remove_file(staging)`. The link fails with `EEXIST` if the key is taken, so a commit can never overwrite. Measured at **~0.3 ms, same inode, zero copy** (512 MiB file, NVMe). Parent folders are created first. On `EEXIST` the staging file stays, so the caller retries with the next name; on any other error it is deleted. After the link, `api` fsyncs the key's folder, and the parent of every folder it created, before inserting the row, so a power cut can never keep the row and lose the file's name. `commit_unique` resolves case-insensitive clashes and links in one pass under `Store`'s commit lock (using `O(1)` memory when the first candidate is free, and scanning the folder once only on a clash).
 - `staging/` lives **inside the store root** and must be on the same filesystem as `library/` (hard links do not cross filesystems).
 - `put_derived`: writes the bytes to `staging/<uuid>`, fsyncs it, computes its BLAKE3, hard-links it to `derived/<kind>/<h[0..2]>/<h>.<ext>` (`EEXIST` = success), fsyncs that folder when the link is new, and removes the temp file. The link and the commit that references it happen while `api` holds the writer connection, like a purge's deletes ([deletion](deletion.md#trash-and-purge)). Only `api` writes `derived/`, so the files it serves are always regular files it wrote itself, never something a worker placed there.
 - **Mounts.** `link()` fails with `EXDEV` across two mount points even when both are the same filesystem, so every link stays inside one mount:
@@ -59,7 +61,7 @@ impl Store {
 - Choosing the backend once, when the instance is initialized (`local` or `s3`, never combined, no migration between them): `api` records it in the DB on first start and refuses to start if the configuration later says otherwise.
 - Instance setup and credentials: endpoint, bucket, region, access key, secret, path-style addressing, plain HTTP for LAN servers, and separate credentials per service (`api` read-write, `codec` read `library/` only).
 - Where `staging/` and `derived/` live in S3 mode.
-- How `commit` behaves: on S3, `rename_if_not_exists` is a server-side conditional copy plus delete, which needs conditional-copy support from the S3 server.
+- How `commit` and `commit_unique` behave: on S3, `rename_if_not_exists` is a server-side conditional copy plus delete, which needs conditional-copy support from the S3 server, and `commit_unique` falls back to retrying conditional copy per suffix without a local folder scan.
 - How `api` reads the capture date from a staging object (range read of the first bytes vs. temp download).
 - Where resumable uploads put their chunks: a local staging file committed at the end, or an S3 multipart upload.
 

@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     io,
     path::{Path, PathBuf},
 };
@@ -9,7 +10,12 @@ use futures_util::{
     stream::{self, BoxStream},
 };
 use http::{Request, Response};
-use tokio::{fs, io::AsyncWriteExt, sync::Mutex};
+use tokio::{
+    fs,
+    io::{AsyncWriteExt, BufWriter},
+    sync::Mutex,
+    task,
+};
 use tower_http::services::{ServeFile, fs::ServeFileSystemResponseBody};
 
 use super::{DerivedKind, InvalidKey, Key};
@@ -20,6 +26,8 @@ pub type ServeBody = ServeFileSystemResponseBody;
 
 /// Extensions of the encoders derived files come from.
 const DERIVED_EXTENSIONS: [&str; 2] = ["webp", "avif"];
+/// Buffer size for coalescing streamed upload writes into fewer syscalls.
+const STAGING_WRITE_BUFFER: usize = 256 * 1024;
 
 /// The local disk under one root, over plain `tokio::fs`. Every write to
 /// `library/` and `derived/` is write-once: nothing is ever overwritten,
@@ -72,19 +80,25 @@ impl Store {
     {
         let key = Key::staging(id);
         let path = self.path(&key);
-        fs::create_dir_all(path.parent().unwrap_or(&self.root)).await?;
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .await?;
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        let file = match options.open(&path).await {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                fs::create_dir_all(path.parent().unwrap_or(&self.root)).await?;
+                options.open(&path).await?
+            }
+            Err(error) => return Err(error.into()),
+        };
         let guard = RemoveOnDrop::new(path);
+        let mut writer = BufWriter::with_capacity(STAGING_WRITE_BUFFER, file);
         let mut body = std::pin::pin!(body);
         while let Some(chunk) = body.next().await {
             let chunk = chunk.map_err(io::Error::other)?;
-            file.write_all(&chunk).await?;
+            writer.write_all(&chunk).await?;
         }
-        file.sync_all().await?;
+        writer.flush().await?;
+        writer.into_inner().sync_all().await?;
         guard.keep();
         Ok(key)
     }
@@ -118,43 +132,82 @@ impl Store {
             "commit writes library keys, got {key}"
         );
         let staging_path = self.path(staging);
-        let result = self.link_new(&staging_path, key).await;
-        match &result {
-            Err(StoreError::KeyExists(_)) => {}
-            Ok(()) | Err(_) => remove_if_present(&staging_path).await,
+        let target = self.path(key);
+        let folder = target.parent().unwrap_or(&self.root).to_owned();
+        let result = {
+            let _lock = self.commit_lock.lock().await;
+            let root = self.root.clone();
+            let staging_path = staging_path.clone();
+            let target = target.clone();
+            let folder = folder.clone();
+            let key = key.clone();
+            task::spawn_blocking(move || {
+                link_new_sync(&root, &staging_path, &target, &folder, &key)
+            })
+            .await
+            .map_err(|error| StoreError::Io(io::Error::other(error)))?
+        };
+        if matches!(result, Err(StoreError::KeyExists(_))) {
+            return result;
         }
+        finish_commit_blocking(result.is_ok().then_some((folder, target)), staging_path).await?;
         result
     }
 
-    async fn link_new(&self, staging_path: &Path, key: &Key) -> Result<(), StoreError> {
-        let target = self.path(key);
-        let folder = target.parent().unwrap_or(&self.root).to_owned();
-        {
+    /// Moves a staging file to the first free `library/` key produced by
+    /// `key_with_suffix(suffix)` (ignoring case), creating and syncing parent
+    /// folders if absent. The folder scan and hard link run together under the
+    /// commit lock so collision retries avoid repeated locks and directory
+    /// reads. On any error the staging file is deleted.
+    ///
+    /// # Errors
+    ///
+    /// Any I/O error, or when every candidate key is taken or invalid.
+    ///
+    /// # Panics
+    ///
+    /// If `staging` is not a `staging/` key or the first candidate key is not
+    /// a `library/` key.
+    pub async fn commit_unique(
+        &self,
+        staging: &Key,
+        mut key_with_suffix: impl FnMut(u32) -> Key + Send + 'static,
+    ) -> Result<Key, StoreError> {
+        assert_eq!(
+            staging.root(),
+            "staging",
+            "commit_unique takes a staging key, got {staging}"
+        );
+        let first = key_with_suffix(0);
+        assert_eq!(
+            first.root(),
+            "library",
+            "commit_unique writes library keys, got {first}"
+        );
+        let staging_path = self.path(staging);
+        let folder = self.path(&first).parent().unwrap_or(&self.root).to_owned();
+        let linked = {
             let _lock = self.commit_lock.lock().await;
-            // Folders are created and made durable under the lock, so a commit
-            // into a folder another commit just created waits for its fsync.
-            let created = self.create_folders(&folder).await?;
-            sync_parents(&created).await?;
-            let name = target
-                .file_name()
-                .map_or_else(String::new, |name| name.to_string_lossy().to_lowercase());
-            if name_taken_ignoring_case(&folder, &name).await? {
-                return Err(StoreError::KeyExists(key.clone()));
+            let root = self.root.clone();
+            let staging_path = staging_path.clone();
+            let folder = folder.clone();
+            task::spawn_blocking(move || {
+                link_first_free_sync(&root, &staging_path, &folder, first, key_with_suffix)
+            })
+            .await
+            .map_err(|error| StoreError::Io(io::Error::other(error)))?
+        };
+        match linked {
+            Ok(chosen) => {
+                let target = self.path(&chosen);
+                finish_commit_blocking(Some((folder, target)), staging_path).await?;
+                Ok(chosen)
             }
-            match fs::hard_link(staging_path, &target).await {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                    return Err(StoreError::KeyExists(key.clone()));
-                }
-                Err(error) => return Err(error.into()),
+            Err(error) => {
+                let _ = finish_commit_blocking(None, staging_path).await;
+                Err(error)
             }
         }
-        if let Err(error) = sync_folder(&folder).await {
-            // Never leave a library file whose name may not survive a power cut.
-            remove_if_present(&target).await;
-            return Err(error.into());
-        }
-        Ok(())
     }
 
     /// Writes a derived file under the BLAKE3 hex of its own bytes,
@@ -360,16 +413,176 @@ impl Store {
     }
 }
 
-/// Whether `folder` already holds an entry named `lowercase_name` ignoring case,
-/// so a copy of the library on a case-insensitive filesystem never merges two files.
-async fn name_taken_ignoring_case(folder: &Path, lowercase_name: &str) -> io::Result<bool> {
-    let mut entries = fs::read_dir(folder).await?;
-    while let Some(entry) = entries.next_entry().await? {
-        if entry.file_name().to_string_lossy().to_lowercase() == lowercase_name {
-            return Ok(true);
+/// Runs the folder sync (cleaning up `target` on failure) and removes `staging_path`
+/// in one blocking task after releasing the commit lock.
+async fn finish_commit_blocking(
+    linked_target: Option<(PathBuf, PathBuf)>,
+    staging_path: PathBuf,
+) -> Result<(), StoreError> {
+    task::spawn_blocking(move || {
+        let sync_result = if let Some((folder, target)) = linked_target {
+            let synced = sync_folder_sync(&folder);
+            if synced.is_err() {
+                // Never leave a library file whose name may not survive a power cut.
+                remove_if_present_sync(&target);
+            }
+            synced
+        } else {
+            Ok(())
+        };
+        remove_if_present_sync(&staging_path);
+        sync_result.map_err(StoreError::from)
+    })
+    .await
+    .map_err(|error| StoreError::Io(io::Error::other(error)))?
+}
+
+/// Ensures `folder` exists (creating and syncing parent folders only if absent),
+/// checks case-insensitive collision and links `staging_path` to `target`.
+fn link_new_sync(
+    root: &Path,
+    staging_path: &Path,
+    target: &Path,
+    folder: &Path,
+    key: &Key,
+) -> Result<(), StoreError> {
+    match std::fs::read_dir(folder) {
+        Ok(entries) => {
+            let lowercase = lowercase_file_name(target);
+            for entry in entries {
+                if entry?.file_name().to_string_lossy().to_lowercase() == lowercase {
+                    return Err(StoreError::KeyExists(key.clone()));
+                }
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let created = create_folders_sync(root, folder)?;
+            sync_parents_sync(&created)?;
+        }
+        Err(error) => return Err(error.into()),
+    }
+    match std::fs::hard_link(staging_path, target) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            Err(StoreError::KeyExists(key.clone()))
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Links `staging_path` to `first` with O(1) memory when no name in `folder`
+/// matches ignoring case; only on a clash does it scan `folder` into a set to
+/// find the first free suffixed key.
+fn link_first_free_sync(
+    root: &Path,
+    staging_path: &Path,
+    folder: &Path,
+    first: Key,
+    mut key_with_suffix: impl FnMut(u32) -> Key,
+) -> Result<Key, StoreError> {
+    let first_target = root.join(first.as_str());
+    let first_lower = lowercase_file_name(&first_target);
+    let first_taken = match std::fs::read_dir(folder) {
+        Ok(entries) => {
+            let mut found = false;
+            for entry in entries {
+                if entry?.file_name().to_string_lossy().to_lowercase() == first_lower {
+                    found = true;
+                    break;
+                }
+            }
+            found
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let created = create_folders_sync(root, folder)?;
+            sync_parents_sync(&created)?;
+            false
+        }
+        Err(error) => return Err(error.into()),
+    };
+    if !first_taken {
+        match std::fs::hard_link(staging_path, &first_target) {
+            Ok(()) => return Ok(first),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
         }
     }
-    Ok(false)
+    let mut taken = HashSet::new();
+    taken.insert(first_lower);
+    for entry in std::fs::read_dir(folder)? {
+        taken.insert(entry?.file_name().to_string_lossy().to_lowercase());
+    }
+    for suffix in 1..u32::MAX {
+        let key = key_with_suffix(suffix);
+        if key.root() != "library" {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("commit_unique writes library keys, got {key}"),
+            )
+            .into());
+        }
+        let target = root.join(key.as_str());
+        if target.parent().unwrap_or(root) != folder {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "commit_unique keys must share a parent folder",
+            )
+            .into());
+        }
+        let lowercase = lowercase_file_name(&target);
+        if taken.contains(&lowercase) {
+            continue;
+        }
+        match std::fs::hard_link(staging_path, &target) {
+            Ok(()) => return Ok(key),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                taken.insert(lowercase);
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err(io::Error::other("no free name for the file").into())
+}
+
+fn lowercase_file_name(path: &Path) -> String {
+    path.file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().to_lowercase())
+}
+
+fn create_folders_sync(root: &Path, folder: &Path) -> io::Result<Vec<PathBuf>> {
+    let relative = folder.strip_prefix(root).unwrap_or(folder);
+    let mut current = root.to_owned();
+    let mut created = Vec::new();
+    for component in relative.components() {
+        current.push(component);
+        match std::fs::create_dir(&current) {
+            Ok(()) => created.push(current.clone()),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(created)
+}
+
+fn sync_parents_sync(created: &[PathBuf]) -> io::Result<()> {
+    for path in created {
+        if let Some(parent) = path.parent() {
+            sync_folder_sync(parent)?;
+        }
+    }
+    Ok(())
+}
+
+fn sync_folder_sync(path: &Path) -> io::Result<()> {
+    std::fs::File::open(path)?.sync_all()
+}
+
+fn remove_if_present_sync(path: &Path) {
+    if let Err(error) = std::fs::remove_file(path)
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        tracing::warn!(path = %path.display(), %error, "could not remove a temporary file");
+    }
 }
 
 /// Fsyncs the parent of every folder just created, so their names are durable.

@@ -18,6 +18,7 @@ use axum::{
     routing::post,
 };
 use common::{
+    bench::{Bench, Stage as BenchStage, short_hash},
     config::WorkerToken,
     id::Id,
     storage::DerivedKind,
@@ -262,12 +263,30 @@ async fn fail(
 /// writer connection is held, and only if the lease is still active and the
 /// disk above the free-space reserve, so a rejected result leaves nothing
 /// behind.
+#[derive(Clone, Copy, Debug)]
+enum ResultStage {
+    StoreDerived,
+    DbComplete,
+}
+
+impl BenchStage for ResultStage {
+    type Slots = [u64; 2];
+
+    fn index(self) -> usize {
+        match self {
+            Self::StoreDerived => 0,
+            Self::DbComplete => 1,
+        }
+    }
+}
+
 async fn result(
     State(workers): State<Workers>,
     Path(id): Path<Id>,
     headers: HeaderMap,
     body: Result<Multipart, MultipartRejection>,
 ) -> Result<StatusCode, StatusCode> {
+    let mut bench = Bench::<ResultStage>::start();
     let lease = lease(&headers)?;
     let body = body.map_err(|rejection| rejection.status())?;
     let Delivery {
@@ -278,32 +297,56 @@ async fn result(
     let camera = result.camera.as_deref().and_then(clean_camera);
 
     let store = workers.state.store();
-    let job = workers
-        .state
-        .repository()
-        .begin_result(id, &lease.hash(), now_ms())
+    let job = bench
+        .measure_async(
+            ResultStage::DbComplete,
+            workers
+                .state
+                .repository()
+                .begin_result(id, &lease.hash(), now_ms()),
+        )
         .await
         .map_err(refused)?;
     // After the lease, so a result for a lost lease gets `409` and is discarded.
     above_reserve(&workers.state).await?;
-    let thumb_key = store
-        .put_derived(DerivedKind::Thumb, result.thumb.extension(), thumb)
+    let thumb_key = bench
+        .measure_async(
+            ResultStage::StoreDerived,
+            store.put_derived(DerivedKind::Thumb, result.thumb.extension(), thumb),
+        )
         .await
         .map_err(internal)?;
-    let preview_key = store
-        .put_derived(DerivedKind::Preview, result.preview.extension(), preview)
+    let preview_key = bench
+        .measure_async(
+            ResultStage::StoreDerived,
+            store.put_derived(DerivedKind::Preview, result.preview.extension(), preview),
+        )
         .await
         .map_err(internal)?;
-    let content_hash = job
-        .complete(CodecOutcome {
-            thumb_key: &thumb_key,
-            preview_key: &preview_key,
-            thumbhash: &result.thumbhash,
-            camera: camera.as_deref(),
-        })
+    let content_hash = bench
+        .measure_async(
+            ResultStage::DbComplete,
+            job.complete(CodecOutcome {
+                thumb_key: &thumb_key,
+                preview_key: &preview_key,
+                thumbhash: &result.thumbhash,
+                camera: camera.as_deref(),
+            }),
+        )
         .await
         .map_err(internal)?;
     events::content_changed(&workers.state, &content_hash).await;
+    bench.emit_with(|slots, total_us| {
+        tracing::info!(
+            target: "bench",
+            job_id = %id,
+            content_hash = %short_hash(&content_hash),
+            store_derived_us = slots[ResultStage::StoreDerived.index()],
+            db_complete_us = slots[ResultStage::DbComplete.index()],
+            total_us,
+            "bench.result"
+        );
+    });
     Ok(StatusCode::NO_CONTENT)
 }
 

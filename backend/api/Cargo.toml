@@ -6,6 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+async-logging = ["common/async-logging"]
+bench-timing = ["async-logging", "common/bench-timing"]
+
 [lints]
 workspace = true
 

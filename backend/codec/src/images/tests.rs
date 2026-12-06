@@ -367,6 +367,33 @@ fn colors_are_converted_to_srgb() {
 }
 
 #[test]
+fn untagged_cmyk_becomes_8_bit_rgb() {
+    let cmyk = plain(600, 400).converted(c"cmyk");
+    assert!(
+        cmyk.has(c"icc-profile-data"),
+        "CMYK converted image starts with an ICC profile"
+    );
+    let untagged = cmyk
+        .prepared(Orientation::Normal, Profile::Ignored)
+        .expect("strip ICC profile");
+    assert!(
+        !untagged.has(c"icc-profile-data"),
+        "untagged CMYK has no ICC profile"
+    );
+    let processed = Original::jpeg(&untagged).process(Format::Jpeg);
+    assert_eq!(
+        processed.preview.bands(),
+        3,
+        "preview converted from CMYK to RGB"
+    );
+    assert_eq!(
+        processed.thumb.bands(),
+        3,
+        "thumb converted from CMYK to RGB"
+    );
+}
+
+#[test]
 fn a_missing_or_unusable_profile_is_srgb() {
     let image = plain(600, 400);
     let cmyk = image.converted(c"cmyk");
@@ -541,4 +568,35 @@ fn the_thumbhash_is_the_images() {
     assert!(red > 0.7 && blue_in_red < 0.2 && alpha > 0.99, "red");
     let (red_in_blue, _, blue, _) = average(&hash(&blue));
     assert!(blue > 0.7 && red_in_blue < 0.2, "blue");
+}
+
+#[cfg(feature = "bench-timing")]
+#[test]
+fn process_with_bench_matches_process_output_and_records_timings() {
+    use common::bench::Stage as _;
+
+    let jpeg = Original::jpeg(&Image::new(64, 48, |_, _| RED));
+    let plain = process(&jpeg.0, Format::Jpeg).expect("plain process");
+    let mut bench = super::DecodeBench::start();
+    let timed = super::process_with_bench(
+        &jpeg.0,
+        Format::Jpeg,
+        UploadLimits::default().max_image_pixels,
+        &mut bench,
+    )
+    .expect("timed process");
+    assert_eq!(
+        timed, plain,
+        "process_with_bench must produce the exact same Derived output as process"
+    );
+    let mut recorded = None;
+    bench.with_slots(|slots| recorded = Some(*slots));
+    let slots = recorded.expect("with_slots must run when bench-timing is enabled");
+    let total = slots.iter().copied().fold(0_u64, u64::saturating_add);
+    assert!(
+        total > 0
+            && slots[super::DecodeStage::PreviewEncode.index()] > 0
+            && slots[super::DecodeStage::ThumbEncode.index()] > 0,
+        "process_with_bench should record positive encode and total timings: {slots:?}"
+    );
 }

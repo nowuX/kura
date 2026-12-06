@@ -109,12 +109,15 @@ async fn a_dropped_upload_leaves_no_staging_file() {
         let store = std::sync::Arc::clone(&store);
         async move { store.write_staging(id, body).await }
     });
+    // Send more than the 256 KiB staging write buffer so bytes flush to disk
+    // while the upload stream stays open.
+    let first_chunk = vec![b'x'; 256 * 1024 + 1];
     sender
-        .send(Ok(Bytes::from_static(b"first chunk")))
+        .send(Ok(Bytes::from(first_chunk)))
         .await
         .expect("send");
     let path = root.0.join(format!("staging/{id}"));
-    while std::fs::metadata(&path).map_or(true, |m| m.len() < 11) {
+    while std::fs::metadata(&path).map_or(true, |m| m.len() < 256 * 1024) {
         tokio::task::yield_now().await;
     }
     task.abort();
@@ -374,6 +377,102 @@ async fn concurrent_commits_to_one_name_let_exactly_one_win() {
         }
     }
     assert_eq!(won, 1, "one name, ignoring case, one file");
+}
+
+#[tokio::test]
+async fn commit_unique_takes_base_name_without_clash() {
+    let root = Root::new();
+    let store = root.store();
+
+    let first = staged(&store, b"first").await;
+    let first_chosen = store
+        .commit_unique(&first, |suffix| photo_key_with_suffix("IMG.jpg", suffix))
+        .await
+        .expect("commit first into new folder");
+    assert_eq!(
+        first_chosen,
+        photo_key("IMG.jpg"),
+        "uses base name in new folder"
+    );
+    assert_eq!(
+        std::fs::read(root.file(&first_chosen)).expect("read"),
+        b"first",
+        "first file holds first payload"
+    );
+    assert!(!root.file(&first).exists(), "first staging file removed");
+
+    let other = staged(&store, b"other").await;
+    let other_chosen = store
+        .commit_unique(&other, |suffix| photo_key_with_suffix("OTHER.jpg", suffix))
+        .await
+        .expect("commit unrelated name into populated folder");
+    assert_eq!(
+        other_chosen,
+        photo_key("OTHER.jpg"),
+        "uses base name when folder has no clash"
+    );
+    assert_eq!(
+        std::fs::read(root.file(&other_chosen)).expect("read"),
+        b"other",
+        "other file holds second payload"
+    );
+    assert!(!root.file(&other).exists(), "other staging file removed");
+}
+
+#[tokio::test]
+async fn commit_unique_picks_the_first_free_suffix_ignoring_case() {
+    let root = Root::new();
+    let store = std::sync::Arc::new(root.store());
+
+    let first = staged(&store, b"first").await;
+    store
+        .commit(&first, &photo_key("IMG.jpg"))
+        .await
+        .expect("commit base");
+    let second = staged(&store, b"second").await;
+    store
+        .commit(&second, &photo_key_with_suffix("img.JPG", 1))
+        .await
+        .expect("commit suffix 1");
+
+    let third = staged(&store, b"third").await;
+    let chosen = store
+        .commit_unique(&third, |suffix| photo_key_with_suffix("IMG.jpg", suffix))
+        .await
+        .expect("commit unique");
+    assert_eq!(
+        chosen,
+        photo_key_with_suffix("IMG.jpg", 2),
+        "skips taken case variants in a single scan"
+    );
+    assert_eq!(
+        std::fs::read(root.file(&chosen)).expect("read"),
+        b"third",
+        "chosen file holds third payload"
+    );
+    assert!(!root.file(&third).exists(), "staging file removed");
+
+    let mut tasks = Vec::new();
+    for payload in [&b"c0"[..], b"c1", b"c2", b"c3"] {
+        let store = std::sync::Arc::clone(&store);
+        tasks.push(tokio::spawn(async move {
+            let staging = staged(&store, payload).await;
+            store
+                .commit_unique(&staging, |suffix| photo_key_with_suffix("IMG.jpg", suffix))
+                .await
+        }));
+    }
+    let mut keys = Vec::new();
+    for task in tasks {
+        keys.push(task.await.expect("task").expect("unique key"));
+    }
+    keys.sort();
+    keys.dedup();
+    assert_eq!(
+        keys.len(),
+        4,
+        "all concurrent unique commits succeed distinctly"
+    );
 }
 
 #[tokio::test]

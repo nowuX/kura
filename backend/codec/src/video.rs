@@ -13,7 +13,10 @@ use std::{
     time::Duration,
 };
 
-use common::metadata::{self, Metadata, ReadError, VideoMetadata};
+use common::{
+    bench::{Bench, Stage},
+    metadata::{self, Metadata, ReadError, VideoMetadata},
+};
 use serde::Deserialize;
 
 use crate::subprocess::{Cancel, Finished, Limits, Output, OutputError, Subprocess};
@@ -38,6 +41,11 @@ const PNG_FRAMING: u64 = 1024 * 1024;
 /// `TMPDIR` (design/deployment.md): any 8-bit 8K frame, even of noise, takes
 /// 100 MB at most, and a real one 56.
 const MAX_FRAME: u64 = 128 * 1024 * 1024;
+/// Pixel count at or below which temporary frame PNGs skip zlib compression
+/// (~27 MiB max uncompressed, keeping 4 concurrent frames well within the
+/// 256 MiB `/tmp` tmpfs). Larger frames use fast zlib level 1 to prevent
+/// low-entropy decompression amplification and keep four 8K frames under 256 MiB.
+const UNCOMPRESSED_PNG_MAX_PIXELS: u64 = 9_000_000;
 /// What ffprobe and ffmpeg read: only a local file, as MOV (which MP4 is to
 /// libavformat), never a reference to another one.
 const INPUT_OPTIONS: [&str; 10] = [
@@ -157,6 +165,28 @@ impl Probe {
     }
 }
 
+/// Pipeline stages timed while extracting a video's frame.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum VideoStage {
+    Metadata,
+    Ffprobe,
+    Ffmpeg,
+}
+
+impl Stage for VideoStage {
+    type Slots = [u64; 3];
+
+    fn index(self) -> usize {
+        match self {
+            Self::Metadata => 0,
+            Self::Ffprobe => 1,
+            Self::Ffmpeg => 2,
+        }
+    }
+}
+
+pub(crate) type VideoBench = Bench<VideoStage>;
+
 /// The frame of the video at `path`, once its dimensions pass
 /// `max_image_pixels`; `cancel` kills the child that runs and starts no other.
 ///
@@ -169,7 +199,24 @@ pub async fn frame(
     max_image_pixels: u64,
     cancel: &Cancel,
 ) -> Result<Frame, VideoError> {
-    let video = read(path).await?;
+    frame_with_bench(path, max_image_pixels, cancel, &mut VideoBench::start()).await
+}
+
+/// [`frame`] recording metadata, `ffprobe` and `ffmpeg` stage timings into
+/// `bench` when `bench-timing` is enabled.
+///
+/// # Errors
+///
+/// Same as [`frame`].
+pub(crate) async fn frame_with_bench(
+    path: &Path,
+    max_image_pixels: u64,
+    cancel: &Cancel,
+    bench: &mut VideoBench,
+) -> Result<Frame, VideoError> {
+    let video = bench
+        .measure_async(VideoStage::Metadata, read(path))
+        .await?;
     let check = |pixels: u64| {
         if pixels > max_image_pixels {
             Err(VideoError::TooManyPixels {
@@ -183,7 +230,9 @@ pub async fn frame(
     // Before ffprobe and ffmpeg run at all.
     let coded = check(video.dimensions.pixels())?;
     let input = input(path).map_err(VideoError::Open)?;
-    let probe = probe(&input, cancel).await?;
+    let probe = bench
+        .measure_async(VideoStage::Ffprobe, probe(&input, cancel))
+        .await?;
     // ffmpeg may decode a stream the reader does not count.
     let largest = check(coded.max(probe.largest_pixels))?;
     let max_png = largest
@@ -197,10 +246,27 @@ pub async fn frame(
     // A seek ffmpeg cannot take is past every keyframe anyway.
     let mut png = None;
     if let Some(at) = duration.and_then(|duration| seek(duration / 10)) {
-        png = extract(&input, video.shown_track_id, Some(&at), max_png, cancel).await?;
+        png = bench
+            .measure_async(
+                VideoStage::Ffmpeg,
+                extract(
+                    &input,
+                    video.shown_track_id,
+                    Some(&at),
+                    largest,
+                    max_png,
+                    cancel,
+                ),
+            )
+            .await?;
     }
     if png.is_none() {
-        png = extract(&input, video.shown_track_id, None, max_png, cancel).await?;
+        png = bench
+            .measure_async(
+                VideoStage::Ffmpeg,
+                extract(&input, video.shown_track_id, None, largest, max_png, cancel),
+            )
+            .await?;
     }
     Ok(Frame {
         png: png.ok_or(VideoError::NoFrame)?,
@@ -256,6 +322,19 @@ async fn probe(input: &OsString, cancel: &Cancel) -> Result<Probe, VideoError> {
     Probe::parse(&output.stdout).map_err(VideoError::Probe)
 }
 
+/// Encoder options for the temporary RGB PNG frame.
+const fn png_encoding_args(pixels: u64) -> &'static [&'static str] {
+    if pixels <= UNCOMPRESSED_PNG_MAX_PIXELS {
+        // Throwaway frame decoded right away: skip zlib compression and
+        // row predictors while keeping identical 8-bit RGB pixels.
+        &["-compression_level", "0", "-pred", "none"]
+    } else {
+        // Fast zlib compression bounds `/tmp` use for 8K+ and low-entropy
+        // frames while keeping extraction quick.
+        &["-compression_level", "1"]
+    }
+}
+
 /// One frame of the track `track_id` (the first video stream without one):
 /// the first keyframe at or after `at` (a [`seek`]), or the first frame. `None` when
 /// there is no such frame.
@@ -263,6 +342,7 @@ async fn extract(
     input: &OsString,
     track_id: Option<u32>,
     at: Option<&str>,
+    largest_pixels: u64,
     max_png: u64,
     cancel: &Cancel,
 ) -> Result<Option<Vec<u8>>, VideoError> {
@@ -289,12 +369,16 @@ async fn extract(
             "image2pipe",
             "-c:v",
             "png",
-            "-pix_fmt",
-            "rgb24",
-            "pipe:1",
         ]
         .map(OsString::from),
     );
+    arguments.extend(
+        png_encoding_args(largest_pixels)
+            .iter()
+            .copied()
+            .map(OsString::from),
+    );
+    arguments.extend(["-pix_fmt", "rgb24", "pipe:1"].map(OsString::from));
     let output = run("ffmpeg", arguments, FFMPEG_LIMITS, max_png, cancel).await?;
     Ok((!output.stdout.is_empty()).then_some(output.stdout))
 }
@@ -405,5 +489,23 @@ mod tests {
             );
         }
         assert!(Probe::parse(b"not json").is_err());
+    }
+
+    #[test]
+    fn png_compression_is_enabled_above_4k_threshold() {
+        for pixels in [0, 1920 * 1080, 3840 * 2160, UNCOMPRESSED_PNG_MAX_PIXELS] {
+            assert_eq!(
+                png_encoding_args(pixels),
+                ["-compression_level", "0", "-pred", "none"],
+                "frames up to 4K threshold ({pixels} pixels) skip PNG compression"
+            );
+        }
+        for pixels in [UNCOMPRESSED_PNG_MAX_PIXELS + 1, 7680 * 4320, 200_000_000] {
+            assert_eq!(
+                png_encoding_args(pixels),
+                ["-compression_level", "1"],
+                "frames above 4K threshold ({pixels} pixels) enable fast PNG compression"
+            );
+        }
     }
 }

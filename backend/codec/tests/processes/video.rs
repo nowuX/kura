@@ -41,7 +41,17 @@ fn reference(path: &Path, seconds: Option<&str>) -> Vec<u8> {
         .arg("-i")
         .arg(path)
         .args(["-map", "0:v:0", "-frames:v", "1", "-f", "image2pipe"])
-        .args(["-c:v", "png", "-pix_fmt", "rgb24", "pipe:1"])
+        .args([
+            "-c:v",
+            "png",
+            "-compression_level",
+            "0",
+            "-pred",
+            "none",
+            "-pix_fmt",
+            "rgb24",
+            "pipe:1",
+        ])
         .output()
         .expect("run ffmpeg");
     assert!(output.status.success(), "{output:?}");

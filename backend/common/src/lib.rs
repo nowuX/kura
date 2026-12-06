@@ -3,6 +3,7 @@
 //! configuration and logging setup.
 //! It has no database dependency.
 
+pub mod bench;
 pub mod config;
 pub mod id;
 pub mod logging;

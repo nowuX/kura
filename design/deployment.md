@@ -97,7 +97,7 @@ Every image is glibc-based on Debian 13 (trixie). No Alpine: musl's allocator is
 | Image | Build stage | Runtime base | Why |
 |---|---|---|---|
 | `api` | `rust:*-trixie` | `gcr.io/distroless/cc-debian13`, nonroot | Only glibc and CA certificates: no shell or package manager. sqlx bundles SQLite into the binary. Also carries the SPA build |
-| `codec` | `rust:*-trixie` | `debian:trixie-slim` + libvips (with libheif, aom and, from 1.0, libde265) + ffmpeg | Needs the C libraries and the ffmpeg/ffprobe binaries. Trixie ships libvips ≥ 8.16 and ffmpeg 7.1 |
+| `codec` | `rust:*-trixie` | `debian:trixie-slim` + libvips (with libheif, aom and, from 1.0, libde265; keeping only `vips-heif.so` under `vips-modules-*`) + ffmpeg | Needs the C libraries and the ffmpeg/ffprobe binaries. Trixie ships libvips ≥ 8.16 and ffmpeg 7.1 |
 | `ai` (planned) | `rust:*-trixie` | `debian:trixie-slim` | ONNX Runtime and OpenVINO need glibc |
 | `edge` (planned) | `rust:*-trixie` | `gcr.io/distroless/cc-debian13`, nonroot | Same as `api` |
 | SPA build | `node:*-alpine` | — | Build-only stage; its static output is copied into the `api` image, so musl does not matter here |

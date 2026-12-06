@@ -86,6 +86,15 @@ too and publishes the images (`.github/workflows/release.yml`).
 - If the code exposes a gap or a contradiction in the spec, stop and ask.
 - Agents never commit, push or tag; the owner does.
 
+## Benchmarks
+- Benchmark instrumentation (`bench-timing`, `common::bench::Bench`, `bench.*` log events)
+  is extended only on explicit user request.
+- When changing a function that already uses benchmark instrumentation, do not invent or
+  add new benchmark stages, categories or events on your own; keep existing hooks minimal
+  and unchanged unless asked.
+- Never design, split or shape production code anticipating that it might be benchmarked
+  (no speculative `*_with_bench` wrappers, stage enums or timing hooks).
+
 ## Working on the spec
 - The spec holds decisions only: no research notes, benchmarks, alternatives
   considered or drafts. Those go in `./tmp/` (gitignored).

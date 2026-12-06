@@ -23,7 +23,7 @@ fn main() -> ExitCode {
         // Its standard output is the result: nothing may be logged there.
         return decoder::run(*format, *max_image_pixels, path);
     }
-    logging::init();
+    let _logging = logging::init();
     let worked = match &command {
         Ok(Command::Work { config }) => work(config),
         Ok(Command::Decode { .. }) => Ok(()),

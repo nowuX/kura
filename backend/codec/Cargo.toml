@@ -15,7 +15,7 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 thumbhash.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "time"] }
 tracing.workspace = true
 
 [dev-dependencies]
@@ -24,6 +24,10 @@ axum.workspace = true
 bytes.workspace = true
 sqlx.workspace = true
 tokio = { workspace = true, features = ["net", "rt-multi-thread"] }
+
+[features]
+async-logging = ["common/async-logging"]
+bench-timing = ["async-logging", "common/bench-timing"]
 
 [lints]
 workspace = true

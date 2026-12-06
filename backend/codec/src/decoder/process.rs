@@ -2,11 +2,14 @@
 
 use std::{io, path::Path, process::ExitStatus};
 
-use common::metadata::Format;
+use common::{
+    bench::{Bench, Stage},
+    metadata::Format,
+};
 
 use super::answer;
 use crate::{
-    images::Derived,
+    images::{DecodeBench, Derived},
     subprocess::{self, Cancel, Finished, Limits, OutputError, Subprocess},
 };
 
@@ -70,6 +73,34 @@ impl Decoder {
             .map(Self)
     }
 
+    /// [`Decoder::start_frame`] recording how long writing `frame.png` took into
+    /// `bench` under `write_stage`.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Decoder::start_frame`].
+    pub(crate) async fn start_frame_bench<S: Stage>(
+        program: &Path,
+        max_image_pixels: u64,
+        png: Vec<u8>,
+        bench: &mut Bench<S>,
+        write_stage: S,
+    ) -> io::Result<Self> {
+        let max_image_pixels = max_image_pixels.to_string();
+        let arguments = ["decode", Format::Png.as_str(), &max_image_pixels];
+        Subprocess::start_with_input_bench(
+            program,
+            arguments,
+            LIMITS,
+            "frame.png",
+            png,
+            bench,
+            write_stage,
+        )
+        .await
+        .map(Self)
+    }
+
     /// Reads what the decoder writes until it ends.
     ///
     /// # Errors
@@ -89,6 +120,23 @@ impl Decoder {
     /// it either way: the result or why there is none, the message able to
     /// echo bytes from the original; `None` when it was cancelled.
     pub async fn finish(self, cancel: Cancel) -> Option<Result<Derived, String>> {
+        self.finish_with_bench(cancel)
+            .await
+            .map(|result| result.map(|(derived, _)| derived))
+    }
+
+    /// [`Decoder::finish`] also returning internal stage timings collected by
+    /// the child process.
+    pub(crate) async fn finish_with_bench(
+        self,
+        cancel: Cancel,
+    ) -> Option<Result<(Derived, DecodeBench), String>> {
+        self.finish_raw(cancel).await.map(|result| {
+            result.and_then(|(status, output)| output.into_derived_with_bench(status))
+        })
+    }
+
+    async fn finish_raw(self, cancel: Cancel) -> Option<Result<(ExitStatus, Output), String>> {
         let Finished { output, status } = self.0.finish(MAX_ANSWER, cancel).await?;
         let output = match output {
             Ok(output) => Output(output),
@@ -100,7 +148,7 @@ impl Decoder {
         Some(
             status
                 .map_err(|error| error.to_string())
-                .and_then(|status| output.into_derived(status)),
+                .map(|status| (status, output)),
         )
     }
 
@@ -123,6 +171,19 @@ impl Output {
     ///
     /// The decoder's own error, or how it ended.
     pub fn into_derived(self, status: ExitStatus) -> Result<Derived, String> {
+        self.into_derived_with_bench(status)
+            .map(|(derived, _)| derived)
+    }
+
+    /// [`Output::into_derived`] also decoding child stage timings.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Output::into_derived`].
+    pub(crate) fn into_derived_with_bench(
+        self,
+        status: ExitStatus,
+    ) -> Result<(Derived, DecodeBench), String> {
         let subprocess::Output { stdout, stderr } = self.0;
         if status.success() {
             return answer::decode(&stdout)
