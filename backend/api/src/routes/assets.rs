@@ -1,5 +1,7 @@
 //! Assets (design/api.md): the upload request and the existence check
-//! (design/ingest.md), and the detail.
+//! (design/ingest.md), the detail and the bulk actions.
+
+use std::collections::BTreeSet;
 
 use axum::{
     extract::{Request, State},
@@ -15,9 +17,10 @@ use utoipa::ToSchema;
 
 use crate::{
     access,
-    accounts::auth::{Auth, unauthorized},
+    accounts::auth::{Auth, now_ms, unauthorized},
     app::AppState,
     error::{ApiError, REQUEST_ID, request_id},
+    events::Change,
     extract::{Json, Path},
     ingest::{self, Refused, Stored, Upload, UploadBench, UploadStage},
     jobs::Priority,
@@ -28,6 +31,8 @@ use crate::{
 const MAX_FILE_NAME_BYTES: usize = 1024;
 /// Most hashes one existence check takes.
 const MAX_HASHES: usize = 1000;
+/// Most ids one bulk action takes.
+const MAX_BULK_IDS: usize = 1000;
 
 /// An asset as a timeline shows it.
 #[derive(Debug, Serialize, ToSchema)]
@@ -174,6 +179,102 @@ pub async fn detail(
         uploaded_at: format!("{uploaded_at:.3}"),
         preview_v: detail.preview_hash,
     }))
+}
+
+/// One action on several of the caller's assets.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct BulkRequest {
+    /// Up to 1000, counted as sent; a repeated id counts once.
+    #[schema(value_type = Vec<String>, max_items = 1000)]
+    pub ids: Vec<Id>,
+    pub action: BulkAction,
+}
+
+/// What a bulk request does to each asset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BulkAction {
+    Favorite,
+    Unfavorite,
+    Archive,
+    Unarchive,
+    Trash,
+    Restore,
+}
+
+impl From<BulkAction> for repository::BulkAction {
+    fn from(action: BulkAction) -> Self {
+        match action {
+            BulkAction::Favorite => Self::Favorite,
+            BulkAction::Unfavorite => Self::Unfavorite,
+            BulkAction::Archive => Self::Archive,
+            BulkAction::Unarchive => Self::Unarchive,
+            BulkAction::Trash => Self::Trash,
+            BulkAction::Restore => Self::Restore,
+        }
+    }
+}
+
+/// Applies one action to every asset of `ids`, all or nothing: a trashed
+/// asset allows only `restore`, and only a trashed one allows it. Setting a
+/// state an asset already has changes nothing.
+///
+/// # Errors
+///
+/// `400 request.invalid` for more than 1000 ids or a malformed request, `404`
+/// when any asset does not exist, is not the caller's or does not allow the
+/// action, or `500 server.internal` when the database fails.
+#[utoipa::path(
+    post,
+    path = "/api/v1/assets/bulk",
+    request_body = BulkRequest,
+    responses(
+        (status = 204, description = "Done, or nothing to do"),
+        (status = 400, body = crate::error::ErrorBody, description = "request.invalid"),
+        (status = 401, description = "No valid token"),
+        (status = 403, body = crate::error::ErrorBody, description = "request.origin_invalid"),
+        (status = 404, description = "An asset that does not exist, is not the caller's, or does not allow the action"),
+        (status = 413, body = crate::error::ErrorBody, description = "request.body_too_large"),
+    ),
+)]
+pub async fn bulk(
+    State(state): State<AppState>,
+    auth: Auth,
+    Json(BulkRequest { ids, action }): Json<BulkRequest>,
+) -> Result<StatusCode, access::Refused> {
+    if ids.len() > MAX_BULK_IDS {
+        return Err(ApiError::invalid(
+            format!("At most {MAX_BULK_IDS} ids"),
+            Some("ids".to_owned()),
+        )
+        .into());
+    }
+    let ids: BTreeSet<Id> = ids.into_iter().collect();
+    if ids.is_empty() {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    let now = now_ms();
+    let changed = access::bulk_change(state.repository(), auth, &ids, action.into(), now).await?;
+    for target in changed {
+        let id = target.id;
+        let change = match action {
+            BulkAction::Trash => Change::Trashed {
+                id,
+                trashed_at: now,
+            },
+            BulkAction::Restore => Change::Restored {
+                id,
+                // Only a trashed asset is restored.
+                trashed_at: target.trashed_at.unwrap_or(now),
+            },
+            BulkAction::Favorite
+            | BulkAction::Unfavorite
+            | BulkAction::Archive
+            | BulkAction::Unarchive => Change::Updated(id),
+        };
+        state.events().publish(target.user_id, change);
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// A BLAKE3 hash in lowercase hex.

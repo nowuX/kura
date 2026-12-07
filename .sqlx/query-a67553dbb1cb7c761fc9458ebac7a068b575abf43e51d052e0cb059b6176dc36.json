@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE assets SET favorite = 1\n                   WHERE id IN (SELECT unhex(value, '-') FROM json_each(?)) AND favorite = 0\n                   RETURNING id AS \"id: Vec<u8>\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "id: Vec<u8>",
+        "ordinal": 0,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "a67553dbb1cb7c761fc9458ebac7a068b575abf43e51d052e0cb059b6176dc36"
+}

@@ -194,6 +194,7 @@ pub fn router(state: AppState) -> Router {
     let json = Router::new()
         .route("/api/v1/assets", post(assets::upload))
         .route("/api/v1/assets/exists", post(assets::exists))
+        .route("/api/v1/assets/bulk", post(assets::bulk))
         .route("/api/v1/assets/{id}", get(assets::detail))
         .route("/api/v1/me", get(account::me))
         .route("/api/v1/server", get(account::server))

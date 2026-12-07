@@ -1,5 +1,6 @@
 //! Access control (design/sharing.md): the only place that decides who may see
-//! an asset. An asset is seen by its owner; to anyone else it does not exist.
+//! or change an asset. An asset is seen and changed by its owner; to anyone
+//! else it does not exist.
 
 use std::collections::BTreeSet;
 
@@ -10,7 +11,7 @@ use common::id::Id;
 use crate::{
     accounts::auth::Auth,
     error::{ApiError, not_found},
-    repository::Repository,
+    repository::{BulkAction, BulkOutcome, BulkTarget, Repository},
 };
 
 /// An asset the caller may see. Only [`readable_asset`] makes one, and reading
@@ -89,6 +90,40 @@ pub async fn readable_assets(
         .filter(|asset| may_read(auth, asset.user_id))
         .map(|asset| ReadableAsset(asset.id))
         .collect())
+}
+
+/// Applies a bulk action to `asset_ids`, all or nothing, once the caller may
+/// change every one of them. Returns the assets it changed, as they were
+/// before.
+///
+/// # Errors
+///
+/// [`Refused::NotFound`] when an asset does not exist, is someone else's or
+/// does not allow the action, or `500 server.internal` when the database
+/// fails.
+pub async fn bulk_change(
+    repository: &Repository,
+    auth: Auth,
+    asset_ids: &BTreeSet<Id>,
+    action: BulkAction,
+    now: i64,
+) -> Result<Vec<BulkTarget>, Refused> {
+    let outcome = repository
+        .bulk_change(asset_ids, action, now, |target| {
+            may_change(auth, target.user_id)
+        })
+        .await
+        .map_err(ApiError::internal)?;
+    match outcome {
+        BulkOutcome::Changed(changed) => Ok(changed),
+        BulkOutcome::Refused => Err(Refused::NotFound),
+    }
+}
+
+/// Whether the caller may change an asset of `owner`: favorite, archive,
+/// trash or restore it.
+fn may_change(auth: Auth, owner: Id) -> bool {
+    owner == auth.user_id
 }
 
 /// The access rule, for an asset of `owner`.

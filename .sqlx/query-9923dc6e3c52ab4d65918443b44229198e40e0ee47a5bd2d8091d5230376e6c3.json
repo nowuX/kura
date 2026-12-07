@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE assets SET trashed_at = ?\n                   WHERE id IN (SELECT unhex(value, '-') FROM json_each(?))\n                     AND trashed_at IS NULL\n                   RETURNING id AS \"id: Vec<u8>\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "id: Vec<u8>",
+        "ordinal": 0,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "9923dc6e3c52ab4d65918443b44229198e40e0ee47a5bd2d8091d5230376e6c3"
+}

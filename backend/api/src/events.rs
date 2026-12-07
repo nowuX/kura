@@ -3,7 +3,7 @@
 //! for streams that are not open.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     convert::Infallible,
     sync::{Mutex, MutexGuard},
     time::Duration,
@@ -11,6 +11,7 @@ use std::{
 
 use axum::response::sse::Event;
 use futures_util::{Stream, StreamExt, stream};
+use jiff::Timestamp;
 use serde::Serialize;
 use tokio::{
     sync::{mpsc, oneshot, watch},
@@ -34,8 +35,19 @@ const MAX_PENDING: usize = 10_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Change {
     Created(Id),
-    /// Ready, failed or with new derived images.
+    /// Ready, failed, with new derived images, or with a flag changed.
     Updated(Id),
+    /// Moved to the trash at `trashed_at` (Unix milliseconds).
+    Trashed {
+        id: Id,
+        trashed_at: i64,
+    },
+    /// Restored from the trash it entered at `trashed_at` (Unix milliseconds),
+    /// so that month of the trash is refetched too.
+    Restored {
+        id: Id,
+        trashed_at: i64,
+    },
 }
 
 /// The open streams, oldest first.
@@ -247,30 +259,67 @@ impl Feed {
     /// One message per kind of change, with the assets the user may see now.
     async fn messages(&self, changes: &[Change]) -> Result<Vec<Event>, ApiError> {
         let mut created = BTreeSet::new();
-        let mut updated = BTreeSet::new();
+        // With when a restored asset was trashed, for the trash month it left.
+        let mut updated: BTreeMap<Id, Option<i64>> = BTreeMap::new();
+        // With when it was trashed, as the change says: the asset may be back
+        // by the time this batch reads it.
+        let mut removed: BTreeMap<Id, i64> = BTreeMap::new();
         for change in changes {
             match *change {
-                Change::Created(id) => created.insert(id),
-                Change::Updated(id) => updated.insert(id),
-            };
+                Change::Created(id) => {
+                    created.insert(id);
+                }
+                Change::Updated(id) => {
+                    updated.entry(id).or_insert(None);
+                }
+                Change::Restored { id, trashed_at } => {
+                    // Back in the views: no longer removed. The first restore
+                    // keeps its month.
+                    removed.remove(&id);
+                    updated.entry(id).or_insert(None).get_or_insert(trashed_at);
+                }
+                Change::Trashed { id, trashed_at } => {
+                    removed.insert(id, trashed_at);
+                }
+            }
         }
+        let mut named: BTreeSet<Id> = created.clone();
+        named.extend(updated.keys());
+        named.extend(removed.keys());
         let repository = self.state.repository();
-        let readable =
-            access::readable_assets(repository, self.auth, &(&created | &updated)).await?;
+        let readable = access::readable_assets(repository, self.auth, &named).await?;
         let months = repository
             .asset_months(&readable)
             .await
             .map_err(ApiError::internal)?;
         let mut messages = Vec::new();
-        for (name, ids) in [("asset.created", created), ("asset.updated", updated)] {
-            let assets: Vec<ChangedAsset<'_>> = ids
-                .iter()
-                .filter_map(|id| {
+        for (name, assets) in [
+            (
+                "asset.created",
+                created.iter().map(|id| (id, None)).collect::<Vec<_>>(),
+            ),
+            (
+                "asset.updated",
+                updated.iter().map(|(id, at)| (id, *at)).collect(),
+            ),
+            (
+                "asset.removed",
+                removed.iter().map(|(id, at)| (id, Some(*at))).collect(),
+            ),
+        ] {
+            let assets: Vec<ChangedAsset<'_>> = assets
+                .into_iter()
+                .filter_map(|(id, trashed_at)| {
                     let months = months.get(id)?;
+                    // The month the change names, or the one it is in now.
+                    let trashed_month = trashed_at
+                        .and_then(utc_month)
+                        .or_else(|| months.trashed_month.clone());
                     Some(ChangedAsset {
                         id: id.to_string(),
                         capture_month: &months.capture_month,
                         upload_month: &months.upload_month,
+                        trashed_month,
                     })
                 })
                 .collect();
@@ -284,6 +333,12 @@ impl Feed {
     }
 }
 
+/// The UTC month, `YYYY-MM`, of a time in Unix milliseconds.
+fn utc_month(millis: i64) -> Option<String> {
+    let time = Timestamp::from_millisecond(millis).ok()?;
+    Some(time.strftime("%Y-%m").to_string())
+}
+
 /// The data of an asset event.
 #[derive(Debug, Serialize)]
 struct AssetsChanged<'a> {
@@ -295,6 +350,9 @@ struct ChangedAsset<'a> {
     id: String,
     capture_month: &'a str,
     upload_month: &'a str,
+    /// While it is in the trash, or when it was just restored from it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trashed_month: Option<String>,
 }
 
 #[cfg(test)]

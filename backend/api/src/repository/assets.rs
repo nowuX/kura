@@ -151,6 +151,8 @@ pub struct AssetMonths {
     pub capture_month: String,
     /// In UTC.
     pub upload_month: String,
+    /// In UTC, while it is in the trash.
+    pub trashed_month: Option<String>,
 }
 
 /// An asset and its owner.
@@ -382,7 +384,9 @@ impl Repository {
         let rows = sqlx::query!(
             r#"SELECT a.id, substr(a.captured_at, 1, 7) AS "capture_month!: String",
                       strftime('%Y-%m', a.uploaded_at / 1000, 'unixepoch')
-                          AS "upload_month!: String"
+                          AS "upload_month!: String",
+                      strftime('%Y-%m', a.trashed_at / 1000, 'unixepoch')
+                          AS "trashed_month?: String"
                FROM json_each(?) ids JOIN assets a ON a.id = unhex(ids.value, '-')
                WHERE a.purging = 0"#,
             ids,
@@ -394,6 +398,7 @@ impl Repository {
                 let months = AssetMonths {
                     capture_month: row.capture_month,
                     upload_month: row.upload_month,
+                    trashed_month: row.trashed_month,
                 };
                 Ok((id_from(&row.id)?, months))
             })
@@ -503,7 +508,7 @@ impl Repository {
 }
 
 /// The ids as a JSON array, one bound parameter for any number of them.
-fn json_ids(ids: impl Iterator<Item = Id>) -> Result<String, sqlx::Error> {
+pub(super) fn json_ids(ids: impl Iterator<Item = Id>) -> Result<String, sqlx::Error> {
     serde_json::to_string(&ids.collect::<Vec<_>>())
         .map_err(|error| sqlx::Error::Encode(error.into()))
 }

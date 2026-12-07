@@ -40,6 +40,11 @@ use tower::ServiceExt;
 const ORIGIN: &str = "https://photos.example.com";
 const SOON: Duration = Duration::from_secs(5);
 const MOMENT: Duration = Duration::from_millis(150);
+/// Batches shorter than [`MOMENT`], so a silent stream has nothing pending.
+const SHORT_BATCH: Timing = Timing {
+    batch: Duration::from_millis(20),
+    keepalive: Duration::from_secs(30),
+};
 
 struct Instance {
     state: AppState,
@@ -638,4 +643,164 @@ async fn stopping_ends_the_streams_so_the_server_drains() {
         .expect("in time")
         .expect("closed");
     assert!(rest.ends_with(b"0\r\n\r\n"), "the stream ended: {rest:?}");
+}
+
+/// Sends a bulk action on one asset.
+async fn bulk(instance: &Instance, action: &str, id: Id) {
+    let request = Request::post("/api/v1/assets/bulk")
+        .header(header::ORIGIN, ORIGIN)
+        .header(header::COOKIE, &instance.session.cookie)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({ "ids": [id.to_string()], "action": action }).to_string(),
+        ))
+        .expect("request");
+    let response = instance.send(request).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT, "{action}");
+}
+
+/// The asset's detail in an event, with the UTC month it entered the trash.
+async fn in_trash(instance: &Instance, id: Id) -> Value {
+    let trashed_at: i64 = sqlx::query_scalar("SELECT trashed_at FROM assets WHERE id = ?")
+        .bind(id.as_bytes().as_slice())
+        .fetch_one(&mut instance.database().await)
+        .await
+        .expect("in the trash");
+    let time = jiff::Timestamp::from_millisecond(trashed_at).expect("a time");
+    let mut asset = asset(id, "2024-06");
+    asset["trashed_month"] = json!(time.to_string()[..7]);
+    json!({ "assets": [asset] })
+}
+
+#[tokio::test]
+async fn bulk_actions_update_flags_and_remove_on_trash() {
+    let instance = Instance::new().await;
+    let id = instance.upload(&instance.session, "plain.jpg").await;
+    let mut events = instance.open_with(SHORT_BATCH).await;
+    let plain = json!({ "assets": [asset(id, "2024-06")] });
+    for action in ["favorite", "archive"] {
+        bulk(&instance, action, id).await;
+        assert_eq!(
+            events.message().await,
+            ("asset.updated".to_owned(), plain.clone()),
+            "{action}"
+        );
+    }
+    bulk(&instance, "trash", id).await;
+    let trashed = in_trash(&instance, id).await;
+    assert_eq!(
+        events.message().await,
+        ("asset.removed".to_owned(), trashed.clone())
+    );
+    bulk(&instance, "restore", id).await;
+    assert_eq!(
+        events.message().await,
+        ("asset.updated".to_owned(), trashed),
+        "with the month it left"
+    );
+    bulk(&instance, "favorite", id).await;
+    events.assert_silent().await;
+}
+
+#[tokio::test]
+async fn a_result_for_a_trashed_asset_names_its_trash_month() {
+    let instance = Instance::new().await;
+    let id = instance.upload(&instance.session, "plain.jpg").await;
+    bulk(&instance, "trash", id).await;
+    let mut events = instance.open(&instance.session).await;
+    let lease = Secret::generate();
+    let job = instance.claim(&lease, now_ms()).await;
+    complete(&instance, job, &lease).await;
+    assert_eq!(
+        events.message().await,
+        ("asset.updated".to_owned(), in_trash(&instance, id).await)
+    );
+}
+
+#[tokio::test]
+async fn a_restore_names_the_month_it_left() {
+    let instance = Instance::new().await;
+    let id = instance.upload(&instance.session, "plain.jpg").await;
+    // Trashed in 2024-01.
+    sqlx::query("UPDATE assets SET trashed_at = 1704067200000 WHERE id = ?")
+        .bind(id.as_bytes().as_slice())
+        .execute(&mut instance.database().await)
+        .await
+        .expect("trash it");
+    let mut events = instance.open(&instance.session).await;
+    bulk(&instance, "restore", id).await;
+    let mut expected = asset(id, "2024-06");
+    expected["trashed_month"] = json!("2024-01");
+    assert_eq!(
+        events.message().await,
+        ("asset.updated".to_owned(), json!({ "assets": [expected] }))
+    );
+}
+
+#[tokio::test]
+async fn a_batch_names_each_trash_month_and_the_last_state() {
+    let instance = Instance::new().await;
+    let id = instance.upload(&instance.session, "plain.jpg").await;
+    let mut events = instance.open_with(Timing::default()).await;
+    let hub = instance.state.events();
+    let january = 1_704_067_200_000;
+    let march = 1_709_251_200_000;
+    // Sent at once, so the next ones wait for a batch.
+    hub.publish(instance.owner, Change::Updated(id));
+    events.message().await;
+
+    // Trashed and restored: it is back, so it is not removed.
+    hub.publish(
+        instance.owner,
+        Change::Trashed {
+            id,
+            trashed_at: january,
+        },
+    );
+    hub.publish(
+        instance.owner,
+        Change::Restored {
+            id,
+            trashed_at: january,
+        },
+    );
+    let mut in_january = asset(id, "2024-06");
+    in_january["trashed_month"] = json!("2024-01");
+    assert_eq!(
+        events.message().await,
+        (
+            "asset.updated".to_owned(),
+            json!({ "assets": [in_january.clone()] })
+        )
+    );
+
+    // Restored, then trashed again in another month: both months refetched,
+    // though the asset is in the second one now.
+    hub.publish(
+        instance.owner,
+        Change::Restored {
+            id,
+            trashed_at: january,
+        },
+    );
+    hub.publish(
+        instance.owner,
+        Change::Trashed {
+            id,
+            trashed_at: march,
+        },
+    );
+    let mut in_march = asset(id, "2024-06");
+    in_march["trashed_month"] = json!("2024-03");
+    assert_eq!(
+        events.message().await,
+        (
+            "asset.updated".to_owned(),
+            json!({ "assets": [in_january] })
+        )
+    );
+    assert_eq!(
+        events.message().await,
+        ("asset.removed".to_owned(), json!({ "assets": [in_march] }))
+    );
 }

@@ -25,6 +25,7 @@ use common::id::Id;
 use crate::local_disk::{self, LocalDiskError};
 
 mod assets;
+mod bulk;
 mod queue;
 mod timeline;
 
@@ -32,6 +33,7 @@ pub use assets::{
     AssetDetail, AssetMonths, AssetState, DerivedFile, InsertedAsset, JobSource, NewAsset,
     OriginalFile, OwnedAsset, Thumb,
 };
+pub use bulk::{BulkAction, BulkOutcome, BulkTarget, Trashed};
 pub use queue::{Claim, ClaimedJob, CodecOutcome, Enqueued, FailedJob, LeasedJob, NewJob, Swept};
 pub use timeline::{Month, MonthCount, Position, TimelineItem};
 

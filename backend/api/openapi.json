@@ -164,6 +164,67 @@
         }
       }
     },
+    "/api/v1/assets/bulk": {
+      "post": {
+        "tags": [
+          "assets"
+        ],
+        "summary": "Applies one action to every asset of `ids`, all or nothing: a trashed\nasset allows only `restore`, and only a trashed one allows it. Setting a\nstate an asset already has changes nothing.",
+        "description": "# Errors\n\n`400 request.invalid` for more than 1000 ids or a malformed request, `404`\nwhen any asset does not exist, is not the caller's or does not allow the\naction, or `500 server.internal` when the database fails.",
+        "operationId": "bulk",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Done, or nothing to do"
+          },
+          "400": {
+            "description": "request.invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid token"
+          },
+          "403": {
+            "description": "request.origin_invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "An asset that does not exist, is not the caller's, or does not allow the action"
+          },
+          "413": {
+            "description": "request.body_too_large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/assets/exists": {
       "post": {
         "tags": [
@@ -941,6 +1002,39 @@
             "items": {
               "$ref": "#/components/schemas/Bucket"
             }
+          }
+        }
+      },
+      "BulkAction": {
+        "type": "string",
+        "description": "What a bulk request does to each asset.",
+        "enum": [
+          "favorite",
+          "unfavorite",
+          "archive",
+          "unarchive",
+          "trash",
+          "restore"
+        ]
+      },
+      "BulkRequest": {
+        "type": "object",
+        "description": "One action on several of the caller's assets.",
+        "required": [
+          "ids",
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/BulkAction"
+          },
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Up to 1000, counted as sent; a repeated id counts once.",
+            "maxItems": 1000
           }
         }
       },
