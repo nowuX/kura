@@ -11,7 +11,12 @@ use tokio::{
 
 use common::id::Id;
 
-use crate::{accounts::auth::now_ms, app::AppState, events};
+use crate::{
+    accounts::auth::now_ms,
+    app::AppState,
+    events::{self, Change},
+    repository::ExpiredAsset,
+};
 
 /// How often expired leases are swept, a fraction of the lease length so a
 /// crashed worker's jobs come back soon after their lease ends.
@@ -23,6 +28,11 @@ pub const PURGE_BATCH: u32 = 100;
 /// How often marked assets are looked for without a new mark, so a batch that
 /// failed is tried again.
 const PURGE_RETRY_EVERY: Duration = Duration::from_secs(60);
+/// How often the daily pass runs (design/maintenance.md), the first on start,
+/// with nothing stored.
+const DAILY_EVERY: Duration = Duration::from_hours(24);
+/// A day of trash retention, in milliseconds.
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// Runs the background passes until the instance is stopping. A pass in progress
 /// then finishes; no new one starts.
@@ -33,7 +43,40 @@ pub async fn run(state: AppState) {
             sweep_leases(state.clone())
         })
     };
-    tokio::join!(sweeps, purges(state));
+    let daily_passes = {
+        let state = state.clone();
+        every(DAILY_EVERY, state.stopping(), "daily pass", move || {
+            daily(state.clone())
+        })
+    };
+    tokio::join!(sweeps, daily_passes, purges(state));
+}
+
+/// The daily pass: marks for purge every trashed asset past the trash
+/// retention, of every user, for the batches of [`purge`] to delete; an asset
+/// can stay up to a day past it. A failure waits for the next pass.
+pub async fn daily(state: AppState) {
+    let retention = i64::from(state.trash_retention_days()) * DAY_MS;
+    let marked = state
+        .repository()
+        .mark_expired_trash_for_purge(now_ms() - retention)
+        .await;
+    match marked {
+        Ok(expired) => {
+            if !expired.is_empty() {
+                tracing::info!(
+                    marked = expired.len(),
+                    "daily purge: marked the trash past its retention"
+                );
+            }
+            for ExpiredAsset { user_id, asset } in expired {
+                state.events().publish(user_id, &Change::Purged(asset));
+            }
+        }
+        Err(error) => {
+            tracing::error!(%error, "daily purge failed; tried again on the next pass");
+        }
+    }
 }
 
 /// Purges what is marked: on start, so a restart resumes, then whenever

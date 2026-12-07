@@ -35,7 +35,7 @@ pub use assets::{
     NewAsset, OriginalFile, OwnedAsset, Thumb,
 };
 pub use bulk::{BulkAction, BulkOutcome, BulkTarget, Trashed};
-pub use purge::{FreedFiles, MarkedAsset, PurgedAsset};
+pub use purge::{ExpiredAsset, FreedFiles, MarkedAsset, PurgedAsset};
 pub use queue::{Claim, ClaimedJob, CodecOutcome, Enqueued, FailedJob, LeasedJob, NewJob, Swept};
 pub use timeline::{Month, MonthCount, Position, SortValue, TimelineItem, View, ViewItem};
 

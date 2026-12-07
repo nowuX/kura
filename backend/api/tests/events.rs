@@ -23,7 +23,7 @@ use api::{
 use axum::body::{Body, BodyDataStream};
 use bytes::Bytes;
 use common::{
-    config::{Limits, PublicUrl, UploadLimits},
+    config::{DEFAULT_TRASH_RETENTION_DAYS, Limits, PublicUrl, UploadLimits},
     id::Id,
     storage::{DerivedKind, Store},
 };
@@ -87,6 +87,7 @@ impl Instance {
             trusted_proxies: vec![],
             upload_limits: UploadLimits::default(),
             limits,
+            trash_retention_days: DEFAULT_TRASH_RETENTION_DAYS,
             web_dir: "no SPA build".into(),
         };
         let state = AppState::new(repository, Store::new(data.clone()), settings, None);
@@ -836,6 +837,34 @@ async fn a_purge_removes_with_the_months_the_asset_had() {
     // The batches that delete them send nothing more.
     background::purge(instance.state.clone()).await;
     events.assert_silent().await;
+}
+
+#[tokio::test]
+async fn the_daily_purge_removes_from_each_owner_with_the_months() {
+    let instance = Instance::new().await;
+    let other = instance.other_user().await;
+    let id = instance.upload(&instance.session, "plain.jpg").await;
+    let theirs = instance.upload(&other, "plain.jpg").await;
+    // 2024-01-01, long past the retention.
+    sqlx::query("UPDATE assets SET trashed_at = 1704067200000")
+        .execute(&mut instance.database().await)
+        .await
+        .expect("trash them");
+    let mut events = instance.open_with(SHORT_BATCH).await;
+    let mut others = instance.open(&other).await;
+
+    background::daily(instance.state.clone()).await;
+    let removed = |id: Id| {
+        let mut asset = asset(id, "2024-06");
+        asset["trashed_month"] = json!("2024-01");
+        ("asset.removed".to_owned(), json!({ "assets": [asset] }))
+    };
+    assert_eq!(events.message().await, removed(id));
+    assert_eq!(others.message().await, removed(theirs));
+    // Already marked, they are not marked or announced again.
+    background::daily(instance.state.clone()).await;
+    events.assert_silent().await;
+    others.assert_silent().await;
 }
 
 #[tokio::test]

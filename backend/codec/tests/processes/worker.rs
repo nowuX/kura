@@ -25,7 +25,9 @@ use axum::{
 use bytes::Bytes;
 use codec::worker::Worker;
 use common::{
-    config::{CodecConfig, Limits, PublicUrl, UploadLimits, WorkerToken},
+    config::{
+        CodecConfig, DEFAULT_TRASH_RETENTION_DAYS, Limits, PublicUrl, UploadLimits, WorkerToken,
+    },
     id::Id,
     metadata::Format,
     storage::{Key, Store},
@@ -743,6 +745,7 @@ fn serve_real_api(
         trusted_proxies: vec![],
         upload_limits,
         limits: Limits::default(),
+        trash_retention_days: DEFAULT_TRASH_RETENTION_DAYS,
         web_dir: "no SPA build".into(),
     };
     let data = config.data_dir.clone();

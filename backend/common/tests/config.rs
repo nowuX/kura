@@ -8,7 +8,9 @@ use std::{
 };
 
 use common::{
-    config::{ApiConfig, CodecConfig, ConfigError, Limits, UploadLimits},
+    config::{
+        ApiConfig, CodecConfig, ConfigError, DEFAULT_TRASH_RETENTION_DAYS, Limits, UploadLimits,
+    },
     id::Id,
 };
 
@@ -78,6 +80,7 @@ fn api_minimal_file_takes_the_defaults() {
     assert_eq!(config.web_dir, Path::new("/usr/share/kura/web"));
     assert_eq!(config.upload_limits, UploadLimits::default());
     assert_eq!(config.limits, Limits::default());
+    assert_eq!(config.trash_retention_days, DEFAULT_TRASH_RETENTION_DAYS);
     assert_eq!(config.workers.socket, Path::new("/run/kura/workers.sock"));
     assert_eq!(config.workers.codec_token.as_str(), TOKEN);
 }
@@ -102,6 +105,22 @@ fn api_example_file_is_valid() {
         UploadLimits::default(),
         "the example shows the defaults"
     );
+    assert_eq!(
+        config.trash_retention_days, DEFAULT_TRASH_RETENTION_DAYS,
+        "the example shows the default"
+    );
+}
+
+#[test]
+fn trash_retention_overrides_the_default() {
+    let scratch = Scratch::new();
+    for days in [1, 3650] {
+        let toml = scratch.minimal_api(&format!("trash_retention_days = {days}"));
+        assert_eq!(
+            scratch.api(&toml).expect("valid file").trash_retention_days,
+            days
+        );
+    }
 }
 
 #[test]
@@ -225,12 +244,27 @@ fn invalid_values_name_their_key() {
         ("min_free_space = \"-1MiB\"", "min_free_space: "),
         ("max_image_pixels = 999999", "max_image_pixels: "),
         ("max_image_pixels = 1000000001", "max_image_pixels: "),
+        ("trash_retention_days = 0", "trash_retention_days: "),
+        ("trash_retention_days = 3651", "trash_retention_days: "),
         ("[limits]\njob_deadline = \"7h\"", "limits.job_deadline: "),
         ("[limits]\njob_deadline = \"10\"", "limits.job_deadline: "),
     ];
     for (extra, prefix) in cases {
         let text = error_text(scratch.api(&scratch.minimal_api(extra)));
         assert!(text.starts_with(prefix), "{extra:?}: {text}");
+    }
+}
+
+#[test]
+fn values_of_the_wrong_type_name_their_key() {
+    let scratch = Scratch::new();
+    for extra in [
+        "trash_retention_days = -1",
+        "trash_retention_days = 30.5",
+        "trash_retention_days = \"30d\"",
+    ] {
+        let text = error_text(scratch.api(&scratch.minimal_api(extra)));
+        assert!(text.contains("trash_retention_days"), "{extra:?}: {text}");
     }
 }
 

@@ -20,7 +20,7 @@ use api::{
 use axum::response::{IntoResponse, sse::Sse};
 use bytes::Bytes;
 use common::{
-    config::{Limits, PublicUrl, UploadLimits, WorkerToken},
+    config::{DEFAULT_TRASH_RETENTION_DAYS, Limits, PublicUrl, UploadLimits, WorkerToken},
     id::Id,
     metadata::Format,
     storage::Store,
@@ -73,6 +73,7 @@ impl Instance {
             trusted_proxies: vec![],
             upload_limits,
             limits: Limits::default(),
+            trash_retention_days: DEFAULT_TRASH_RETENTION_DAYS,
             web_dir: "no SPA build".into(),
         };
         let state = AppState::new(repository, Store::new(data.clone()), settings, None);

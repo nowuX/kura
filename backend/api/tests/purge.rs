@@ -29,6 +29,8 @@ use tokio::time::{sleep, timeout};
 use tower::ServiceExt;
 
 const ORIGIN: &str = "https://photos.example.com";
+/// Not the default, so the configured value is the one used.
+const RETENTION_DAYS: u32 = 7;
 
 struct Instance {
     state: AppState,
@@ -57,6 +59,7 @@ impl Instance {
             trusted_proxies: vec![],
             upload_limits: UploadLimits::default(),
             limits: Limits::default(),
+            trash_retention_days: RETENTION_DAYS,
             web_dir: "no SPA build".into(),
         };
         let state = AppState::new(repository, Store::new(data.clone()), settings, None);
@@ -458,6 +461,77 @@ async fn marked_assets_are_purged_when_api_starts() {
         .execute(&mut instance.database().await)
         .await
         .expect("mark it");
+    let passes = tokio::spawn(background::run(instance.state.clone()));
+    timeout(Duration::from_secs(5), async {
+        while instance.exists(id).await {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("purged on start");
+    instance.state.stop();
+    passes.await.expect("the background loop");
+}
+
+/// Unix milliseconds `days` days ago, `plus` milliseconds after.
+fn days_ago(days: u32, plus: i64) -> i64 {
+    now_ms() - i64::from(days) * 86_400_000 + plus
+}
+
+#[tokio::test]
+async fn the_daily_pass_purges_the_trash_past_its_retention() {
+    let instance = Instance::new().await;
+    let other = instance.other_user().await;
+    let expired = instance.upload(&instance.session, "plain.jpg").await;
+    let recent = instance.upload(&instance.session, "plain.png").await;
+    let kept = instance.upload(&instance.session, "progressive.jpg").await;
+    let theirs = instance.upload(&other, "plain.jpg").await;
+    let retention = RETENTION_DAYS;
+    for (id, trashed_at) in [
+        (expired, Some(days_ago(retention, -1000))),
+        (recent, Some(days_ago(retention, 60_000))),
+        (kept, None),
+        (theirs, Some(days_ago(retention + 400, 0))),
+    ] {
+        sqlx::query("UPDATE assets SET trashed_at = ? WHERE id = ?")
+            .bind(trashed_at)
+            .bind(id.as_bytes().as_slice())
+            .execute(&mut instance.database().await)
+            .await
+            .expect("trash it");
+    }
+
+    background::daily(instance.state.clone()).await;
+    let detail = format!("/api/v1/assets/{expired}");
+    let (status, _) = instance.send(&instance.session, "GET", &detail, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "marked at once");
+    assert_eq!(
+        instance
+            .count("SELECT COUNT(*) FROM assets WHERE purging = 1")
+            .await,
+        2,
+        "past the retention, of every user"
+    );
+    background::purge(instance.state.clone()).await;
+    assert!(!instance.exists(expired).await);
+    assert!(!instance.exists(theirs).await);
+    assert!(instance.exists(recent).await, "not past it yet");
+    assert!(instance.exists(kept).await, "not in the trash");
+    let detail = format!("/api/v1/assets/{recent}");
+    let (status, body) = instance.send(&instance.session, "GET", &detail, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["trashed"], true, "still in the trash: {body}");
+}
+
+#[tokio::test]
+async fn the_daily_pass_runs_when_api_starts() {
+    let instance = Instance::new().await;
+    let id = instance.upload(&instance.session, "plain.jpg").await;
+    sqlx::query("UPDATE assets SET trashed_at = 1 WHERE id = ?")
+        .bind(id.as_bytes().as_slice())
+        .execute(&mut instance.database().await)
+        .await
+        .expect("trash it long ago");
     let passes = tokio::spawn(background::run(instance.state.clone()));
     timeout(Duration::from_secs(5), async {
         while instance.exists(id).await {

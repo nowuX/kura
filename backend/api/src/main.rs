@@ -107,6 +107,7 @@ fn serve(config: &ApiConfig) -> anyhow::Result<()> {
             trusted_proxies: config.trusted_proxies.clone(),
             upload_limits: config.upload_limits,
             limits: config.limits.clone(),
+            trash_retention_days: config.trash_retention_days,
             web_dir: config.web_dir.clone(),
         };
         let state = AppState::new(repository.clone(), store, settings, setup_code);

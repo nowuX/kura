@@ -23,6 +23,8 @@ use tower::ServiceExt;
 use utoipa::OpenApi;
 
 const ORIGIN: &str = "https://photos.example.com";
+/// Not the default, so the configured value is the one used.
+const RETENTION_DAYS: u32 = 7;
 const PASSWORD: &str = "correct horse battery staple";
 const FIREFOX: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0";
 
@@ -42,6 +44,7 @@ impl Instance {
             trusted_proxies: vec![],
             upload_limits: UploadLimits::default(),
             limits: Limits::default(),
+            trash_retention_days: RETENTION_DAYS,
             web_dir: "no SPA build".into(),
         };
         let code = SetupCode::generate();
@@ -406,7 +409,7 @@ async fn signing_out_revokes_the_session_and_clears_the_browser() {
 }
 
 #[tokio::test]
-async fn the_server_reports_its_version_and_upload_limits_to_signed_in_users() {
+async fn the_server_reports_its_version_limits_and_retention_to_signed_in_users() {
     let instance = Instance::with_owner().await;
     let (response, _) = instance.sign_in("owner", PASSWORD).await;
     let cookie = session_cookie(&response);
@@ -420,6 +423,7 @@ async fn the_server_reports_its_version_and_upload_limits_to_signed_in_users() {
             "version": env!("CARGO_PKG_VERSION"),
             "max_upload_size": UploadLimits::default().max_upload_size,
             "uploads_per_user": Limits::default().uploads_per_user,
+            "trash_retention_days": RETENTION_DAYS,
         })
     );
 }

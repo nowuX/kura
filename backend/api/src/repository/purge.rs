@@ -22,6 +22,14 @@ pub struct PurgedAsset {
     pub months: AssetMonths,
 }
 
+/// An asset of `user_id` the daily purge just marked, past the trash
+/// retention.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpiredAsset {
+    pub user_id: Id,
+    pub asset: PurgedAsset,
+}
+
 /// An asset marked for purge, still to be deleted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MarkedAsset {
@@ -75,6 +83,52 @@ impl Repository {
                         capture_month: row.capture_month,
                         upload_month: row.upload_month,
                         trashed_month: row.trashed_month,
+                    },
+                })
+            })
+            .collect()
+    }
+
+    /// Marks for purge every trashed asset moved to the trash at or before
+    /// `trashed_until` (Unix milliseconds), of every user.
+    ///
+    /// # Errors
+    ///
+    /// Any SQLite error.
+    pub async fn mark_expired_trash_for_purge(
+        &self,
+        trashed_until: i64,
+    ) -> Result<Vec<ExpiredAsset>, sqlx::Error> {
+        let mut transaction = self.begin_write().await?;
+        let rows = sqlx::query!(
+            r#"UPDATE assets SET purging = 1
+               WHERE trashed_at IS NOT NULL AND trashed_at <= ? AND purging = 0
+               RETURNING user_id AS "user_id: Vec<u8>",
+                         id AS "id: Vec<u8>",
+                         substr(captured_at, 1, 7) AS "capture_month!: String",
+                         strftime('%Y-%m', uploaded_at / 1000 - (uploaded_at % 1000 < 0), 'unixepoch')
+                             AS "upload_month!: String",
+                         strftime('%Y-%m', trashed_at / 1000 - (trashed_at % 1000 < 0), 'unixepoch')
+                             AS "trashed_month?: String""#,
+            trashed_until,
+        )
+        .fetch_all(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        if !rows.is_empty() {
+            self.purge_marked.notify_one();
+        }
+        rows.into_iter()
+            .map(|row| {
+                Ok(ExpiredAsset {
+                    user_id: id_from(&row.user_id)?,
+                    asset: PurgedAsset {
+                        id: id_from(&row.id)?,
+                        months: AssetMonths {
+                            capture_month: row.capture_month,
+                            upload_month: row.upload_month,
+                            trashed_month: row.trashed_month,
+                        },
                     },
                 })
             })

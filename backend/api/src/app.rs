@@ -60,6 +60,8 @@ pub struct Settings {
     pub trusted_proxies: Vec<IpAddr>,
     pub upload_limits: UploadLimits,
     pub limits: Limits,
+    /// Days an asset stays in the trash before the daily purge.
+    pub trash_retention_days: u32,
     /// The SPA build.
     pub web_dir: PathBuf,
 }
@@ -103,6 +105,12 @@ impl AppState {
     #[must_use]
     pub fn upload_limits(&self) -> &UploadLimits {
         &self.0.settings.upload_limits
+    }
+
+    /// Days an asset stays in the trash before the daily purge.
+    #[must_use]
+    pub fn trash_retention_days(&self) -> u32 {
+        self.0.settings.trash_retention_days
     }
 
     /// The uploads past their gates and not yet recorded.

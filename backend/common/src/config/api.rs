@@ -27,6 +27,8 @@ pub struct ApiConfig {
     pub upload_limits: UploadLimits,
     /// The `[limits]` table.
     pub limits: Limits,
+    /// Days an asset stays in the trash before the daily purge deletes it.
+    pub trash_retention_days: u32,
     /// The `[workers]` table.
     pub workers: ApiWorkers,
 }
@@ -89,6 +91,10 @@ const MAX_UPLOAD_SIZE: RangeInclusive<u64> = (1 << 20)..=(1 << 40);
 const MIN_FREE_SPACE: RangeInclusive<u64> = 0..=(1 << 40);
 const MAX_IMAGE_PIXELS: RangeInclusive<u32> = 1_000_000..=1_000_000_000;
 
+/// `trash_retention_days` when `kura.toml` leaves it out (design/configuration.md).
+pub const DEFAULT_TRASH_RETENTION_DAYS: u32 = 30;
+const TRASH_RETENTION_DAYS: RangeInclusive<u32> = 1..=3650;
+
 /// The worker API side of `api`'s configuration.
 #[derive(Debug, Clone)]
 pub struct ApiWorkers {
@@ -114,6 +120,7 @@ struct ApiFile {
     max_upload_size: Option<String>,
     min_free_space: Option<String>,
     max_image_pixels: Option<u32>,
+    trash_retention_days: Option<u32>,
     #[serde(default)]
     limits: LimitsFile,
     workers: WorkersFile,
@@ -193,6 +200,11 @@ impl ApiConfig {
             web_dir,
             upload_limits,
             limits: file.limits.validate()?,
+            trash_retention_days: file
+                .trash_retention_days
+                .map_or(Ok(DEFAULT_TRASH_RETENTION_DAYS), |days| {
+                    value::in_range("trash_retention_days", days, &TRASH_RETENTION_DAYS)
+                })?,
             workers: ApiWorkers {
                 socket,
                 codec_token: WorkerToken::read(

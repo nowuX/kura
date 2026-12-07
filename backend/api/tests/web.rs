@@ -14,7 +14,7 @@ use api::{
 use axum::body::Body;
 use bytes::Bytes;
 use common::{
-    config::{Limits, PublicUrl, UploadLimits},
+    config::{DEFAULT_TRASH_RETENTION_DAYS, Limits, PublicUrl, UploadLimits},
     id::Id,
     storage::Store,
 };
@@ -75,6 +75,7 @@ impl Web {
             trusted_proxies: vec![],
             upload_limits: UploadLimits::default(),
             limits: Limits::default(),
+            trash_retention_days: DEFAULT_TRASH_RETENTION_DAYS,
             web_dir: dir.clone(),
         };
         let state = AppState::new(repository, Store::new(data), settings, None);

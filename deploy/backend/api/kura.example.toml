@@ -31,6 +31,11 @@ min_free_space = "2GiB"
 # Default 200000000.
 max_image_pixels = 200000000
 
+# Days an asset stays in the trash before it is deleted for good, 1 to 3650.
+# A change applies at the next daily purge to everything already in the trash.
+# Default 30.
+trash_retention_days = 30
+
 # Every key is optional; these are the release defaults.
 [limits]
 sessions_per_user = 10      # 1 to 100
