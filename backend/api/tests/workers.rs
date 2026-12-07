@@ -489,7 +489,7 @@ async fn a_job_carries_what_the_worker_needs() {
 }
 
 #[tokio::test]
-async fn a_job_without_an_original_fails() {
+async fn a_job_without_an_asset_is_never_claimed() {
     let instance = Instance::new().await;
     instance.content(1).await;
     instance
@@ -497,25 +497,41 @@ async fn a_job_without_an_original_fails() {
         .await;
     instance.enqueue(1).await;
     instance.waiting("w").await.abort();
-    let (state, attempts, error) = instance.row().await;
-    assert_eq!((state.as_str(), attempts), ("queued", 1), "to be retried");
-    assert_eq!(error.as_deref(), Some("the content has no original"));
+    assert_eq!(instance.row().await, ("queued".to_owned(), 0, None));
 }
 
 #[tokio::test]
-async fn a_job_never_reads_an_original_marked_for_purge() {
+async fn a_job_whose_content_is_being_purged_waits() {
     let instance = Instance::new().await;
     instance.content(1).await;
     instance
         .execute("UPDATE assets SET purging = 1 WHERE content_hash = ?", 1)
         .await;
     instance.enqueue(1).await;
-    instance.waiting("w").await.abort();
-    let (_, _, error) = instance.row().await;
+    // Its only copy is being purged.
+    let waiting = instance.waiting("w").await;
     assert_eq!(
-        error.as_deref(),
-        Some("the content has no original"),
-        "its only copy is being purged"
+        instance.row().await,
+        ("queued".to_owned(), 0, None),
+        "no attempt counted"
+    );
+    // Uploaded again before the purge deleted it.
+    let mut database = instance.database().await;
+    sqlx::query(
+        "INSERT INTO assets (id, user_id, content_hash, key, file_name, search_text, size,
+             width, height, uploaded_at, captured_at, captured_at_file)
+         VALUES (?, zeroblob(16), ?, 'library/u/again.png', 'a.png', 'a.png', 1, 2, 3, 0,
+             '2024-06-15T10:30:05.250', '2024-06-15T10:30:05.250')",
+    )
+    .bind(Id::generate().as_bytes().as_slice())
+    .bind([1_u8; 32].as_slice())
+    .execute(&mut database)
+    .await
+    .expect("insert the new copy");
+    waiting.abort();
+    assert_eq!(
+        instance.claim("w").await.key.as_str(),
+        "library/u/again.png"
     );
 }
 
@@ -832,12 +848,22 @@ async fn assert_lease_lost(instance: &Instance, job: &Job) {
 async fn a_purged_content_stores_nothing() {
     let instance = Instance::new().await;
     let job = instance.leased(1).await;
+    // Purged while the worker processes it: the job goes with the content.
     instance
-        .execute("DELETE FROM assets WHERE content_hash = ?", 1)
+        .execute(
+            "UPDATE assets SET trashed_at = 1, purging = 1 WHERE content_hash = ?",
+            1,
+        )
         .await;
-    instance
-        .execute("DELETE FROM contents WHERE hash = ?", 1)
-        .await;
+    let repository = instance.state.repository();
+    let marked: Vec<Id> = repository
+        .marked_assets(None, 10)
+        .await
+        .expect("marked")
+        .into_iter()
+        .map(|asset| asset.id)
+        .collect();
+    drop(repository.delete_marked(&marked).await.expect("purge"));
     let error = instance
         .client
         .result(&job, &codec_result(None), b"t", b"p")

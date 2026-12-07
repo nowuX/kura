@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE assets SET purging = 1\n                   WHERE id IN (SELECT unhex(value, '-') FROM json_each(?)) AND purging = 0\n                   RETURNING id AS \"id: Vec<u8>\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "id: Vec<u8>",
+        "ordinal": 0,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "71321de1f24e9fa58e909c186cb46b1936fef468a99d596cd458260e59b03d39"
+}

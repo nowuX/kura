@@ -24,7 +24,7 @@ use crate::{
     extract::{Json, Path},
     ingest::{self, Refused, Stored, Upload, UploadBench, UploadStage},
     jobs::Priority,
-    repository::{self, TimelineItem, TokenKind},
+    repository::{self, PurgedAsset, TimelineItem, TokenKind},
 };
 
 /// Longest decoded file name, in bytes of UTF-8 (design/api.md, conventions).
@@ -220,6 +220,7 @@ pub enum BulkAction {
     Unarchive,
     Trash,
     Restore,
+    Purge,
 }
 
 impl From<BulkAction> for repository::BulkAction {
@@ -231,13 +232,15 @@ impl From<BulkAction> for repository::BulkAction {
             BulkAction::Unarchive => Self::Unarchive,
             BulkAction::Trash => Self::Trash,
             BulkAction::Restore => Self::Restore,
+            BulkAction::Purge => Self::Purge,
         }
     }
 }
 
 /// Applies one action to every asset of `ids`, all or nothing: a trashed
-/// asset allows only `restore`, and only a trashed one allows it. Setting a
-/// state an asset already has changes nothing.
+/// asset allows only `restore` and `purge`, and only a trashed one allows
+/// them. Setting a state an asset already has changes nothing. A purged asset
+/// disappears at once and is deleted in the background.
 ///
 /// # Errors
 ///
@@ -277,6 +280,7 @@ pub async fn bulk(
     let changed = access::bulk_change(state.repository(), auth, &ids, action.into(), now).await?;
     for target in changed {
         let id = target.id;
+        let user_id = target.user_id;
         let change = match action {
             BulkAction::Trash => Change::Trashed {
                 id,
@@ -287,14 +291,44 @@ pub async fn bulk(
                 // Only a trashed asset is restored.
                 trashed_at: target.trashed_at.unwrap_or(now),
             },
+            BulkAction::Purge => Change::Purged(PurgedAsset {
+                id,
+                months: target.months,
+            }),
             BulkAction::Favorite
             | BulkAction::Unfavorite
             | BulkAction::Archive
             | BulkAction::Unarchive => Change::Updated(id),
         };
-        state.events().publish(target.user_id, change);
+        state.events().publish(user_id, &change);
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Marks every asset of the caller's trash for purge, however many: they
+/// disappear at once and are deleted in the background, in batches.
+///
+/// # Errors
+///
+/// `500 server.internal` when the database fails.
+#[utoipa::path(
+    post,
+    path = "/api/v1/trash/empty",
+    responses(
+        (status = 202, description = "Marked; deleted in the background"),
+        (status = 401, description = "No valid token"),
+        (status = 403, body = crate::error::ErrorBody, description = "request.origin_invalid"),
+    ),
+)]
+pub async fn empty_trash(
+    State(state): State<AppState>,
+    auth: Auth,
+) -> Result<StatusCode, ApiError> {
+    let purged = access::empty_trash(state.repository(), auth).await?;
+    for asset in purged {
+        state.events().publish(auth.user_id, &Change::Purged(asset));
+    }
+    Ok(StatusCode::ACCEPTED)
 }
 
 /// A BLAKE3 hash in lowercase hex.

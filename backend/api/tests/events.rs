@@ -15,7 +15,9 @@ use api::{
     background,
     events::{self, Change, Timing},
     jobs::{MAX_ATTEMPTS, Stage},
-    repository::{Claim, CodecOutcome, NewSession, NewUser, Repository, TokenKind},
+    repository::{
+        AssetMonths, Claim, CodecOutcome, NewSession, NewUser, PurgedAsset, Repository, TokenKind,
+    },
     server,
 };
 use axum::body::{Body, BodyDataStream};
@@ -400,8 +402,8 @@ async fn an_asset_marked_for_purge_gets_no_events() {
         "the other copy still changes"
     );
     let hub = instance.state.events();
-    hub.publish(instance.owner, Change::Updated(mine));
-    hub.publish(instance.owner, Change::Created(mine));
+    hub.publish(instance.owner, &Change::Updated(mine));
+    hub.publish(instance.owner, &Change::Created(mine));
     events.assert_silent().await;
 }
 
@@ -447,7 +449,7 @@ async fn changes_are_sent_in_batches() {
     let second = instance.upload(&instance.session, "progressive.jpg").await;
     let mut events = instance.open_with(Timing::default()).await;
     let hub = instance.state.events();
-    hub.publish(instance.owner, Change::Created(first));
+    hub.publish(instance.owner, &Change::Created(first));
     assert_eq!(
         events.message().await.1,
         json!({ "assets": [asset(first, "2024-06")] }),
@@ -458,8 +460,8 @@ async fn changes_are_sent_in_batches() {
         Change::Updated(first),
         Change::Updated(second),
     ] {
-        hub.publish(instance.owner, change);
-        hub.publish(instance.owner, change);
+        hub.publish(instance.owner, &change);
+        hub.publish(instance.owner, &change);
     }
     events.assert_silent().await;
     assert_eq!(
@@ -486,8 +488,8 @@ async fn access_is_checked_when_an_event_is_sent() {
     let theirs = instance.upload(&other, "plain.jpg").await;
     let mut events = instance.open(&instance.session).await;
     let hub = instance.state.events();
-    hub.publish(instance.owner, Change::Updated(theirs));
-    hub.publish(instance.owner, Change::Created(Id::generate()));
+    hub.publish(instance.owner, &Change::Updated(theirs));
+    hub.publish(instance.owner, &Change::Created(Id::generate()));
     events.assert_silent().await;
     // What it may not see does not hold back what it may.
     let mine = instance.upload(&instance.session, "progressive.jpg").await;
@@ -746,20 +748,20 @@ async fn a_batch_names_each_trash_month_and_the_last_state() {
     let january = 1_704_067_200_000;
     let march = 1_709_251_200_000;
     // Sent at once, so the next ones wait for a batch.
-    hub.publish(instance.owner, Change::Updated(id));
+    hub.publish(instance.owner, &Change::Updated(id));
     events.message().await;
 
     // Trashed and restored: it is back, so it is not removed.
     hub.publish(
         instance.owner,
-        Change::Trashed {
+        &Change::Trashed {
             id,
             trashed_at: january,
         },
     );
     hub.publish(
         instance.owner,
-        Change::Restored {
+        &Change::Restored {
             id,
             trashed_at: january,
         },
@@ -778,14 +780,14 @@ async fn a_batch_names_each_trash_month_and_the_last_state() {
     // though the asset is in the second one now.
     hub.publish(
         instance.owner,
-        Change::Restored {
+        &Change::Restored {
             id,
             trashed_at: january,
         },
     );
     hub.publish(
         instance.owner,
-        Change::Trashed {
+        &Change::Trashed {
             id,
             trashed_at: march,
         },
@@ -802,5 +804,119 @@ async fn a_batch_names_each_trash_month_and_the_last_state() {
     assert_eq!(
         events.message().await,
         ("asset.removed".to_owned(), json!({ "assets": [in_march] }))
+    );
+}
+
+#[tokio::test]
+async fn a_purge_removes_with_the_months_the_asset_had() {
+    let instance = Instance::new().await;
+    let id = instance.upload(&instance.session, "plain.jpg").await;
+    let other = instance.upload(&instance.session, "progressive.jpg").await;
+    bulk(&instance, "trash", id).await;
+    bulk(&instance, "trash", other).await;
+    let expected = in_trash(&instance, id).await;
+    let other_expected = in_trash(&instance, other).await;
+    let mut events = instance.open_with(SHORT_BATCH).await;
+
+    bulk(&instance, "purge", id).await;
+    assert_eq!(
+        events.message().await,
+        ("asset.removed".to_owned(), expected)
+    );
+    let request = Request::post("/api/v1/trash/empty")
+        .header(header::ORIGIN, ORIGIN)
+        .header(header::COOKIE, &instance.session.cookie)
+        .body(Body::empty())
+        .expect("request");
+    assert_eq!(instance.send(request).await.status(), StatusCode::ACCEPTED);
+    assert_eq!(
+        events.message().await,
+        ("asset.removed".to_owned(), other_expected)
+    );
+    // The batches that delete them send nothing more.
+    background::purge(instance.state.clone()).await;
+    events.assert_silent().await;
+}
+
+#[tokio::test]
+async fn a_purge_reaches_only_its_owner() {
+    let instance = Instance::new().await;
+    let other = instance.other_user().await;
+    let id = instance.upload(&instance.session, "plain.jpg").await;
+    bulk(&instance, "trash", id).await;
+    let mut others = instance.open(&other).await;
+    bulk(&instance, "purge", id).await;
+    others.assert_silent().await;
+}
+
+#[tokio::test]
+async fn a_batch_names_a_purged_asset_once_with_every_trash_month() {
+    let instance = Instance::new().await;
+    let id = instance.upload(&instance.session, "plain.jpg").await;
+    let other = instance.upload(&instance.session, "progressive.jpg").await;
+    let mut events = instance.open_with(Timing::default()).await;
+    let hub = instance.state.events();
+    let january = 1_704_067_200_000;
+    // Sent at once, so the next ones wait for a batch.
+    hub.publish(instance.owner, &Change::Updated(id));
+    events.message().await;
+
+    let mut march = asset(id, "2024-06");
+    march["trashed_month"] = json!("2024-03");
+    let mut other_march = asset(other, "2024-06");
+    other_march["trashed_month"] = json!("2024-03");
+    let purged = |id: Id| {
+        Change::Purged(PurgedAsset {
+            id,
+            months: AssetMonths {
+                capture_month: "2024-06".to_owned(),
+                upload_month: asset(id, "2024-06")["upload_month"]
+                    .as_str()
+                    .expect("upload month")
+                    .to_owned(),
+                trashed_month: Some("2024-03".to_owned()),
+            },
+        })
+    };
+    // Trashed then purged: removed once. Restored from January, trashed again
+    // and purged: January is refetched too.
+    hub.publish(
+        instance.owner,
+        &Change::Trashed {
+            id: other,
+            trashed_at: 1_709_251_200_000,
+        },
+    );
+    hub.publish(instance.owner, &purged(other));
+    hub.publish(
+        instance.owner,
+        &Change::Restored {
+            id,
+            trashed_at: january,
+        },
+    );
+    hub.publish(
+        instance.owner,
+        &Change::Trashed {
+            id,
+            trashed_at: 1_709_251_200_000,
+        },
+    );
+    hub.publish(instance.owner, &purged(id));
+    let mut in_january = asset(id, "2024-06");
+    in_january["trashed_month"] = json!("2024-01");
+    assert_eq!(
+        events.message().await,
+        (
+            "asset.updated".to_owned(),
+            json!({ "assets": [in_january] })
+        )
+    );
+    let mut removed = vec![(id, march), (other, other_march)];
+    removed.sort_by_key(|(id, _)| *id);
+    let removed: Vec<Value> = removed.into_iter().map(|(_, asset)| asset).collect();
+    assert_eq!(
+        events.message().await,
+        ("asset.removed".to_owned(), json!({ "assets": removed }))
     );
 }

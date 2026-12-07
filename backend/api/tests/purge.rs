@@ -1,0 +1,633 @@
+//! Purges in batches through the real router and background pass: marking,
+//! then deleting originals, rows, contents and the derived files nothing else
+//! uses.
+
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use api::{
+    accounts::{auth::now_ms, token::Secret},
+    app::{AppState, Settings, router},
+    background,
+    jobs::Stage,
+    repository::{Claim, CodecOutcome, NewSession, NewUser, Repository},
+};
+use axum::body::Body;
+use bytes::Bytes;
+use common::{
+    config::{Limits, PublicUrl, UploadLimits},
+    id::Id,
+    storage::{DerivedKind, Key, Store},
+};
+use http::{Request, StatusCode, header};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+use tokio::time::{sleep, timeout};
+use tower::ServiceExt;
+
+const ORIGIN: &str = "https://photos.example.com";
+
+struct Instance {
+    state: AppState,
+    data: PathBuf,
+    owner: Id,
+    session: Secret,
+}
+
+impl Instance {
+    async fn new() -> Self {
+        let data = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("purge-{}", Id::generate()));
+        let repository = Repository::open(&data).await.expect("open the database");
+        let owner = Id::generate();
+        repository
+            .create_owner(NewUser {
+                id: owner,
+                name: "owner",
+                name_key: "owner",
+                password_hash: "not checked by these tests",
+                now: now_ms(),
+            })
+            .await
+            .expect("create the owner");
+        let settings = Settings {
+            public_url: PublicUrl::parse(ORIGIN).expect("public_url"),
+            trusted_proxies: vec![],
+            upload_limits: UploadLimits::default(),
+            limits: Limits::default(),
+            web_dir: "no SPA build".into(),
+        };
+        let state = AppState::new(repository, Store::new(data.clone()), settings, None);
+        let session = session(&state, owner).await;
+        Self {
+            state,
+            data,
+            owner,
+            session,
+        }
+    }
+
+    /// Another user, with a session.
+    async fn other_user(&self) -> Secret {
+        let id = Id::generate();
+        sqlx::query(
+            "INSERT INTO users (id, name, name_key, password_hash, created_at)
+             VALUES (?, 'other', 'other', 'x', 0)",
+        )
+        .bind(id.as_bytes().as_slice())
+        .execute(&mut self.database().await)
+        .await
+        .expect("insert a user");
+        session(&self.state, id).await
+    }
+
+    async fn database(&self) -> SqliteConnection {
+        let options = SqliteConnectOptions::new().filename(self.data.join("db/kura.sqlite"));
+        SqliteConnection::connect_with(&options)
+            .await
+            .expect("connect")
+    }
+
+    async fn send(
+        &self,
+        session: &Secret,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::ORIGIN, ORIGIN)
+            .header(
+                header::COOKIE,
+                format!("__Host-kura_session={}", session.expose()),
+            );
+        if body.is_some() {
+            request = request.header(header::CONTENT_TYPE, "application/json");
+        }
+        let request = request
+            .body(body.map_or_else(Body::empty, |body| Body::from(body.to_string())))
+            .expect("request");
+        let response = router(self.state.clone())
+            .oneshot(request)
+            .await
+            .expect("the router never fails");
+        let status = response.status();
+        let body = response
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes();
+        let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
+        (status, body)
+    }
+
+    /// Uploads a fixture as `session`'s user, returning the new asset.
+    async fn upload(&self, session: &Secret, file: &str) -> Id {
+        let (status, body) = self.try_upload(session, file).await;
+        assert_eq!(status, StatusCode::CREATED, "upload {file}: {body}");
+        body["id"].as_str().expect("id").parse().expect("an id")
+    }
+
+    async fn try_upload(&self, session: &Secret, file: &str) -> (StatusCode, Value) {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../common/tests/fixtures")
+            .join(file);
+        let bytes = std::fs::read(path).expect("read the fixture");
+        let request = Request::post("/api/v1/assets?filename=a.jpg&mtime=1718447405250&tz=UTC")
+            .header(header::ORIGIN, ORIGIN)
+            .header(
+                header::COOKIE,
+                format!("__Host-kura_session={}", session.expose()),
+            )
+            .header(header::CONTENT_LENGTH, bytes.len())
+            .body(Body::from(bytes))
+            .expect("request");
+        let response = router(self.state.clone())
+            .oneshot(request)
+            .await
+            .expect("the router never fails");
+        let status = response.status();
+        let body = response
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes();
+        (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+    }
+
+    async fn bulk(&self, action: &str, ids: &[Id]) -> StatusCode {
+        let ids: Vec<String> = ids.iter().map(Id::to_string).collect();
+        let body = json!({ "ids": ids, "action": action });
+        self.send(&self.session, "POST", "/api/v1/assets/bulk", Some(body))
+            .await
+            .0
+    }
+
+    /// Completes the next `codec` job with those derived bytes, returning
+    /// their keys.
+    async fn complete(&self, thumb: &'static [u8], preview: &'static [u8]) -> [Key; 2] {
+        let repository = self.state.repository();
+        let lease = Secret::generate();
+        let jobs = repository
+            .claim_jobs(Claim {
+                stage: Stage::Codec,
+                worker_id: "w",
+                slots: 1,
+                lease_hash: &lease.hash(),
+                now: now_ms(),
+            })
+            .await
+            .expect("claim");
+        let store = self.state.store();
+        let thumb = store
+            .put_derived(DerivedKind::Thumb, "webp", Bytes::from_static(thumb))
+            .await
+            .expect("store");
+        let preview = store
+            .put_derived(DerivedKind::Preview, "webp", Bytes::from_static(preview))
+            .await
+            .expect("store");
+        repository
+            .begin_result(jobs[0].id, &lease.hash(), now_ms())
+            .await
+            .expect("begin")
+            .complete(CodecOutcome {
+                thumb_key: &thumb,
+                preview_key: &preview,
+                thumbhash: &[1],
+                camera: None,
+            })
+            .await
+            .expect("complete");
+        [thumb, preview]
+    }
+
+    /// The asset's original.
+    async fn original(&self, id: Id) -> PathBuf {
+        let key: String = sqlx::query_scalar("SELECT key FROM assets WHERE id = ?")
+            .bind(id.as_bytes().as_slice())
+            .fetch_one(&mut self.database().await)
+            .await
+            .expect("the asset");
+        self.data.join(key)
+    }
+
+    fn file(&self, key: &Key) -> PathBuf {
+        self.data.join(key.as_str())
+    }
+
+    async fn count(&self, sql: &'static str) -> i64 {
+        sqlx::query_scalar(sql)
+            .fetch_one(&mut self.database().await)
+            .await
+            .expect("count")
+    }
+
+    async fn exists(&self, id: Id) -> bool {
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM assets WHERE id = ?)")
+            .bind(id.as_bytes().as_slice())
+            .fetch_one(&mut self.database().await)
+            .await
+            .expect("query")
+    }
+
+    async fn trash(&self, ids: &[Id]) {
+        assert_eq!(
+            self.bulk("trash", ids).await,
+            StatusCode::NO_CONTENT,
+            "trash"
+        );
+    }
+}
+
+async fn session(state: &AppState, user_id: Id) -> Secret {
+    let secret = Secret::generate();
+    let now = now_ms();
+    state
+        .repository()
+        .create_session(NewSession {
+            id: Id::generate(),
+            user_id,
+            secret_hash: &secret.hash(),
+            name: "Firefox on Linux",
+            now,
+            expires_at: now + 1_000_000,
+            keep: 10,
+        })
+        .await
+        .expect("create a session");
+    secret
+}
+
+#[tokio::test]
+async fn a_purged_asset_is_gone_at_once_and_its_files_after() {
+    let instance = Instance::new().await;
+    let id = instance.upload(&instance.session, "plain.jpg").await;
+    let [thumb, preview] = instance.complete(b"thumb", b"preview").await;
+    let original = instance.original(id).await;
+    instance.trash(&[id]).await;
+
+    assert_eq!(instance.bulk("purge", &[id]).await, StatusCode::NO_CONTENT);
+    let detail = format!("/api/v1/assets/{id}");
+    let (status, _) = instance.send(&instance.session, "GET", &detail, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "gone at once");
+    assert_eq!(
+        instance.bulk("restore", &[id]).await,
+        StatusCode::NOT_FOUND,
+        "nothing can restore it"
+    );
+    let (_, months) = instance
+        .send(
+            &instance.session,
+            "GET",
+            "/api/v1/timeline/buckets?view=trash",
+            None,
+        )
+        .await;
+    assert_eq!(months, json!({ "items": [] }));
+    assert!(original.exists(), "deleted in the background");
+
+    background::purge(instance.state.clone()).await;
+    assert!(!original.exists());
+    assert!(!instance.exists(id).await);
+    assert_eq!(instance.count("SELECT COUNT(*) FROM contents").await, 0);
+    assert_eq!(instance.count("SELECT COUNT(*) FROM jobs").await, 0);
+    assert!(!instance.file(&thumb).exists());
+    assert!(!instance.file(&preview).exists());
+}
+
+#[tokio::test]
+async fn only_a_trashed_asset_is_purged() {
+    let instance = Instance::new().await;
+    let kept = instance.upload(&instance.session, "plain.jpg").await;
+    let trashed = instance.upload(&instance.session, "progressive.jpg").await;
+    instance.trash(&[trashed]).await;
+    assert_eq!(
+        instance.bulk("purge", &[trashed, kept]).await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        instance
+            .count("SELECT COUNT(*) FROM assets WHERE purging = 1")
+            .await,
+        0,
+        "nothing is marked"
+    );
+}
+
+#[tokio::test]
+async fn emptying_the_trash_takes_only_the_callers_trash() {
+    let instance = Instance::new().await;
+    let other = instance.other_user().await;
+    let kept = instance.upload(&instance.session, "plain.jpg").await;
+    let first = instance.upload(&instance.session, "progressive.jpg").await;
+    let second = instance.upload(&instance.session, "no-date.jpg").await;
+    instance.trash(&[first, second]).await;
+    let theirs = instance.upload(&other, "plain.jpg").await;
+    let (status, _) = instance
+        .send(
+            &other,
+            "POST",
+            "/api/v1/assets/bulk",
+            Some(json!({ "ids": [theirs.to_string()], "action": "trash" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, body) = instance
+        .send(&instance.session, "POST", "/api/v1/trash/empty", None)
+        .await;
+    assert_eq!((status, body), (StatusCode::ACCEPTED, Value::Null));
+    background::purge(instance.state.clone()).await;
+    assert!(!instance.exists(first).await);
+    assert!(!instance.exists(second).await);
+    assert!(instance.exists(kept).await);
+    assert!(instance.exists(theirs).await);
+
+    let (status, _) = instance
+        .send(&instance.session, "POST", "/api/v1/trash/empty", None)
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "an empty trash too");
+}
+
+#[tokio::test]
+async fn a_content_another_asset_has_stays() {
+    let instance = Instance::new().await;
+    let other = instance.other_user().await;
+    let mine = instance.upload(&instance.session, "plain.jpg").await;
+    let theirs = instance.upload(&other, "plain.jpg").await;
+    let [thumb, preview] = instance.complete(b"thumb", b"preview").await;
+    let my_original = instance.original(mine).await;
+    let their_original = instance.original(theirs).await;
+    instance.trash(&[mine]).await;
+    assert_eq!(
+        instance.bulk("purge", &[mine]).await,
+        StatusCode::NO_CONTENT
+    );
+    background::purge(instance.state.clone()).await;
+
+    assert!(!my_original.exists());
+    assert!(their_original.exists());
+    assert_eq!(instance.count("SELECT COUNT(*) FROM contents").await, 1);
+    assert!(instance.file(&thumb).exists());
+    assert!(instance.file(&preview).exists());
+}
+
+#[tokio::test]
+async fn a_derived_file_another_content_uses_stays() {
+    let instance = Instance::new().await;
+    let purged = instance.upload(&instance.session, "plain.jpg").await;
+    let [thumb, purged_preview] = instance.complete(b"same thumb", b"one preview").await;
+    instance.upload(&instance.session, "progressive.jpg").await;
+    let [same_thumb, kept_preview] = instance.complete(b"same thumb", b"another").await;
+    assert_eq!(
+        thumb, same_thumb,
+        "byte-identical derived files share a key"
+    );
+    instance.trash(&[purged]).await;
+    assert_eq!(
+        instance.bulk("purge", &[purged]).await,
+        StatusCode::NO_CONTENT
+    );
+    background::purge(instance.state.clone()).await;
+
+    assert!(instance.file(&thumb).exists());
+    assert!(!instance.file(&purged_preview).exists());
+    assert!(instance.file(&kept_preview).exists());
+}
+
+#[tokio::test]
+async fn a_missing_original_counts_as_deleted() {
+    let instance = Instance::new().await;
+    let id = instance.upload(&instance.session, "plain.jpg").await;
+    std::fs::remove_file(instance.original(id).await).expect("remove the original");
+    instance.trash(&[id]).await;
+    assert_eq!(instance.bulk("purge", &[id]).await, StatusCode::NO_CONTENT);
+    background::purge(instance.state.clone()).await;
+    assert!(!instance.exists(id).await);
+}
+
+#[tokio::test]
+async fn many_marked_assets_go_in_several_batches() {
+    let instance = Instance::new().await;
+    let count = i64::from(background::PURGE_BATCH) * 2 + 1;
+    let mut database = instance.database().await;
+    let mut transaction = database.begin().await.expect("begin");
+    for n in 0..count {
+        let id = Id::generate();
+        let hash = blake3::hash(id.as_bytes());
+        sqlx::query("INSERT INTO contents (hash, format) VALUES (?, 'jpeg')")
+            .bind(hash.as_bytes().as_slice())
+            .execute(&mut *transaction)
+            .await
+            .expect("insert the content");
+        // Their originals were never written: missing counts as deleted.
+        sqlx::query(
+            "INSERT INTO assets (id, user_id, content_hash, key, file_name, search_text, size,
+                 width, height, uploaded_at, captured_at, captured_at_file, trashed_at, purging)
+             VALUES (?1, ?2, ?3, ?4, 'a.jpg', 'a.jpg', 1, 40, 30, 0,
+                 '2024-06-15T10:30:05.250', '2024-06-15T10:30:05.250', 1, 1)",
+        )
+        .bind(id.as_bytes().as_slice())
+        .bind(instance.owner.as_bytes().as_slice())
+        .bind(hash.as_bytes().as_slice())
+        .bind(format!("library/u/{n}.jpg"))
+        .execute(&mut *transaction)
+        .await
+        .expect("insert the asset");
+    }
+    transaction.commit().await.expect("commit");
+    background::purge(instance.state.clone()).await;
+    assert_eq!(instance.count("SELECT COUNT(*) FROM assets").await, 0);
+    assert_eq!(instance.count("SELECT COUNT(*) FROM contents").await, 0);
+}
+
+#[tokio::test]
+async fn marked_assets_are_purged_when_api_starts() {
+    let instance = Instance::new().await;
+    let id = instance.upload(&instance.session, "plain.jpg").await;
+    // Marked before a restart.
+    sqlx::query("UPDATE assets SET trashed_at = 1, purging = 1 WHERE id = ?")
+        .bind(id.as_bytes().as_slice())
+        .execute(&mut instance.database().await)
+        .await
+        .expect("mark it");
+    let passes = tokio::spawn(background::run(instance.state.clone()));
+    timeout(Duration::from_secs(5), async {
+        while instance.exists(id).await {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("purged on start");
+    instance.state.stop();
+    passes.await.expect("the background loop");
+}
+
+#[tokio::test]
+async fn a_mark_wakes_the_background_loop() {
+    let instance = Instance::new().await;
+    let passes = tokio::spawn(background::run(instance.state.clone()));
+    let id = instance.upload(&instance.session, "plain.jpg").await;
+    instance.trash(&[id]).await;
+    let (status, _) = instance
+        .send(&instance.session, "POST", "/api/v1/trash/empty", None)
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    timeout(Duration::from_secs(5), async {
+        while instance.exists(id).await {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("purged soon, not at the next retry");
+    instance.state.stop();
+    passes.await.expect("the background loop");
+}
+
+#[tokio::test]
+async fn uploading_again_during_a_purge_makes_a_new_asset() {
+    let instance = Instance::new().await;
+    let old = instance.upload(&instance.session, "plain.jpg").await;
+    instance.trash(&[old]).await;
+    assert_eq!(instance.bulk("purge", &[old]).await, StatusCode::NO_CONTENT);
+    let new = instance.upload(&instance.session, "plain.jpg").await;
+    assert_ne!(new, old);
+    let original = instance.original(new).await;
+    background::purge(instance.state.clone()).await;
+
+    assert!(!instance.exists(old).await);
+    assert!(instance.exists(new).await);
+    assert!(original.exists());
+    assert_eq!(
+        instance.count("SELECT COUNT(*) FROM contents").await,
+        1,
+        "the new asset keeps the content"
+    );
+    let detail = format!("/api/v1/assets/{new}");
+    let (status, _) = instance.send(&instance.session, "GET", &detail, None).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn an_original_that_cannot_be_deleted_waits_without_holding_back_others() {
+    let instance = Instance::new().await;
+    let stuck = instance.upload(&instance.session, "plain.jpg").await;
+    let other = instance.upload(&instance.session, "progressive.jpg").await;
+    // A directory where the original was: removing it as a file fails.
+    let original = instance.original(stuck).await;
+    std::fs::remove_file(&original).expect("remove the original");
+    std::fs::create_dir(&original).expect("make it a directory");
+    std::fs::write(original.join("inside"), b"x").expect("fill it");
+    instance.trash(&[stuck, other]).await;
+    assert_eq!(
+        instance.bulk("purge", &[stuck, other]).await,
+        StatusCode::NO_CONTENT
+    );
+    timeout(
+        Duration::from_secs(5),
+        background::purge(instance.state.clone()),
+    )
+    .await
+    .expect("the pass ends");
+    assert!(!instance.exists(other).await);
+    assert!(instance.exists(stuck).await, "tried again on the next pass");
+    assert_eq!(
+        instance
+            .count("SELECT COUNT(*) FROM assets WHERE purging = 1")
+            .await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_derived_file_two_purged_contents_used_goes() {
+    let instance = Instance::new().await;
+    let first = instance.upload(&instance.session, "plain.jpg").await;
+    let [thumb, _] = instance.complete(b"same thumb", b"one preview").await;
+    let second = instance.upload(&instance.session, "progressive.jpg").await;
+    instance.complete(b"same thumb", b"another").await;
+    instance.trash(&[first, second]).await;
+    assert_eq!(
+        instance.bulk("purge", &[first, second]).await,
+        StatusCode::NO_CONTENT
+    );
+    background::purge(instance.state.clone()).await;
+    assert!(!instance.file(&thumb).exists());
+    assert_eq!(instance.count("SELECT COUNT(*) FROM contents").await, 0);
+}
+
+#[tokio::test]
+async fn only_the_owner_purges_and_only_once() {
+    let instance = Instance::new().await;
+    let other = instance.other_user().await;
+    let id = instance.upload(&instance.session, "plain.jpg").await;
+    instance.trash(&[id]).await;
+    let body = json!({ "ids": [id.to_string()], "action": "purge" });
+    let (status, _) = instance
+        .send(&other, "POST", "/api/v1/assets/bulk", Some(body))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "not theirs");
+    let (status, _) = instance
+        .send(&other, "POST", "/api/v1/trash/empty", None)
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(
+        instance
+            .count("SELECT COUNT(*) FROM assets WHERE purging = 1")
+            .await,
+        0,
+        "their trash is not mine"
+    );
+    assert_eq!(instance.bulk("purge", &[id]).await, StatusCode::NO_CONTENT);
+    assert_eq!(
+        instance.bulk("purge", &[id]).await,
+        StatusCode::NOT_FOUND,
+        "already marked"
+    );
+}
+
+#[tokio::test]
+async fn emptying_the_trash_needs_a_token_and_the_site_origin() {
+    let instance = Instance::new().await;
+    let id = instance.upload(&instance.session, "plain.jpg").await;
+    instance.trash(&[id]).await;
+    for (origin, cookie, expected) in [
+        (
+            Some("https://evil.example.com"),
+            true,
+            StatusCode::FORBIDDEN,
+        ),
+        (None, true, StatusCode::FORBIDDEN),
+        (Some(ORIGIN), false, StatusCode::UNAUTHORIZED),
+    ] {
+        let mut request = Request::post("/api/v1/trash/empty");
+        if let Some(origin) = origin {
+            request = request.header(header::ORIGIN, origin);
+        }
+        if cookie {
+            request = request.header(
+                header::COOKIE,
+                format!("__Host-kura_session={}", instance.session.expose()),
+            );
+        }
+        let response = router(instance.state.clone())
+            .oneshot(request.body(Body::empty()).expect("request"))
+            .await
+            .expect("the router never fails");
+        assert_eq!(response.status(), expected, "{origin:?} {cookie}");
+    }
+    assert_eq!(
+        instance
+            .count("SELECT COUNT(*) FROM assets WHERE purging = 1")
+            .await,
+        0,
+        "nothing is marked"
+    );
+}

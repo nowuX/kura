@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT MIN(run_after) AS \"due: i64\" FROM jobs j\n               WHERE state = 'queued' AND stage = ?\n                 AND EXISTS (\n                     SELECT 1 FROM assets a\n                     WHERE a.content_hash = j.content_hash AND a.purging = 0\n                 )",
+  "describe": {
+    "columns": [
+      {
+        "name": "due: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "dc09cff1dfddf08763ef94f5e22f74e1298bde6579ac1ef1981e9744933ad593"
+}

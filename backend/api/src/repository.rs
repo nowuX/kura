@@ -26,6 +26,7 @@ use crate::local_disk::{self, LocalDiskError};
 
 mod assets;
 mod bulk;
+mod purge;
 mod queue;
 mod timeline;
 
@@ -34,6 +35,7 @@ pub use assets::{
     OriginalFile, OwnedAsset, Thumb,
 };
 pub use bulk::{BulkAction, BulkOutcome, BulkTarget, Trashed};
+pub use purge::{FreedFiles, MarkedAsset, PurgedAsset};
 pub use queue::{Claim, ClaimedJob, CodecOutcome, Enqueued, FailedJob, LeasedJob, NewJob, Swept};
 pub use timeline::{Month, MonthCount, Position, SortValue, TimelineItem, View, ViewItem};
 
@@ -55,6 +57,8 @@ pub struct Repository {
     reader: SqlitePool,
     /// Wakes the claims waiting for a job.
     job_queued: Arc<Notify>,
+    /// Wakes the background loop's purge.
+    purge_marked: Arc<Notify>,
 }
 
 /// Why the database could not be opened.
@@ -114,6 +118,7 @@ impl Repository {
             writer,
             reader,
             job_queued: Arc::default(),
+            purge_marked: Arc::default(),
         })
     }
 
@@ -134,6 +139,7 @@ impl Repository {
             reader: writer.clone(),
             writer,
             job_queued: Arc::default(),
+            purge_marked: Arc::default(),
         })
     }
 

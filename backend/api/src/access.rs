@@ -11,7 +11,7 @@ use common::id::Id;
 use crate::{
     accounts::auth::Auth,
     error::{ApiError, not_found},
-    repository::{BulkAction, BulkOutcome, BulkTarget, Repository},
+    repository::{BulkAction, BulkOutcome, BulkTarget, PurgedAsset, Repository},
 };
 
 /// An asset the caller may see. Only [`readable_asset`] makes one, and reading
@@ -120,8 +120,24 @@ pub async fn bulk_change(
     }
 }
 
+/// Marks every asset of the caller's trash for purge: a user's trash holds
+/// only their own assets.
+///
+/// # Errors
+///
+/// `500 server.internal` when the database fails.
+pub async fn empty_trash(
+    repository: &Repository,
+    auth: Auth,
+) -> Result<Vec<PurgedAsset>, ApiError> {
+    repository
+        .mark_trash_for_purge(auth.user_id)
+        .await
+        .map_err(ApiError::internal)
+}
+
 /// Whether the caller may change an asset of `owner`: favorite, archive,
-/// trash or restore it.
+/// trash, restore or purge it.
 fn may_change(auth: Auth, owner: Id) -> bool {
     owner == auth.user_id
 }

@@ -1,0 +1,47 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE assets SET purging = 1\n               WHERE user_id = ? AND trashed_at IS NOT NULL AND purging = 0\n               RETURNING id AS \"id: Vec<u8>\",\n                         substr(captured_at, 1, 7) AS \"capture_month!: String\",\n                         strftime('%Y-%m', uploaded_at / 1000 - (uploaded_at % 1000 < 0), 'unixepoch')\n                             AS \"upload_month!: String\",\n                         strftime('%Y-%m', trashed_at / 1000 - (trashed_at % 1000 < 0), 'unixepoch')\n                             AS \"trashed_month?: String\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "id: Vec<u8>",
+        "ordinal": 0,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "capture_month!: String",
+        "ordinal": 1,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "upload_month!: String",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "name": "trashed_month?: String",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      null,
+      true,
+      true
+    ]
+  },
+  "hash": "b983afe95011ee99fb908b2a3f41aea1775da6c871b526df415a271828735418"
+}

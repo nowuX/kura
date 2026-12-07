@@ -336,7 +336,7 @@ pub(crate) async fn finalize(
         .await;
     match inserted {
         Ok(InsertedAsset::Inserted(asset_state)) => {
-            state.events().publish(upload.user_id, Change::Created(id));
+            state.events().publish(upload.user_id, &Change::Created(id));
             bench.emit_with(|slots, total_us| {
                 tracing::info!(
                     target: "bench",

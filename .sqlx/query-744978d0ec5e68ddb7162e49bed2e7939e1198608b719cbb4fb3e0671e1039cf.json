@@ -1,10 +1,10 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT MIN(run_after) AS \"due: i64\" FROM jobs WHERE state = 'queued' AND stage = ?",
+  "query": "SELECT EXISTS (SELECT 1 FROM contents WHERE preview_key = ?) AS \"used!: bool\"",
   "describe": {
     "columns": [
       {
-        "name": "due: i64",
+        "name": "used!: bool",
         "ordinal": 0,
         "type_info": "Integer",
         "origin": "Expression"
@@ -14,8 +14,8 @@
       "Right": 1
     },
     "nullable": [
-      true
+      false
     ]
   },
-  "hash": "949d02b680dd2970fee52a6a3f584932a0be60f211b93e7d3cd7357da22f6f09"
+  "hash": "744978d0ec5e68ddb7162e49bed2e7939e1198608b719cbb4fb3e0671e1039cf"
 }

@@ -26,6 +26,7 @@ use crate::{
         assets::exists,
         assets::detail,
         assets::bulk,
+        assets::empty_trash,
         media::original,
         media::thumb,
         media::preview,

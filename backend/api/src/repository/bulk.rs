@@ -6,10 +6,14 @@ use std::collections::BTreeSet;
 use common::id::Id;
 use sqlx::SqliteConnection;
 
-use super::{Repository, assets::json_ids, id_from};
+use super::{
+    Repository,
+    assets::{AssetMonths, json_ids},
+    id_from,
+};
 
-/// What a bulk request does to each of its assets. `purge` and the album
-/// actions arrive with their phases.
+/// What a bulk request does to each of its assets. The album actions arrive
+/// with their phase.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BulkAction {
     Favorite,
@@ -18,17 +22,19 @@ pub enum BulkAction {
     Unarchive,
     Trash,
     Restore,
+    /// Marks the asset for purge (design/deletion.md#trash-and-purge).
+    Purge,
 }
 
 impl BulkAction {
     /// Whether the action applies to an asset that is, or is not, in the
-    /// trash: a trashed asset allows only restoring it, and only a trashed one
-    /// can be restored.
+    /// trash: a trashed asset allows only restoring and purging it, and only
+    /// a trashed one allows them.
     #[must_use]
     pub const fn allows(self, trashed: Trashed) -> bool {
         matches!(
             (self, trashed),
-            (Self::Restore, Trashed::Yes)
+            (Self::Restore | Self::Purge, Trashed::Yes)
                 | (
                     Self::Favorite
                         | Self::Unfavorite
@@ -49,13 +55,16 @@ pub enum Trashed {
 }
 
 /// An asset a bulk request names, as it is before the request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BulkTarget {
     pub id: Id,
     pub user_id: Id,
     /// When it was moved to the trash, Unix milliseconds; `None` when it is
     /// not there.
     pub trashed_at: Option<i64>,
+    /// The months it is in, for the event of a purge, after which it can no
+    /// longer be read.
+    pub months: AssetMonths,
 }
 
 impl BulkTarget {
@@ -100,7 +109,12 @@ impl Repository {
         let json = json_ids(ids.iter().copied())?;
         let mut transaction = self.begin_write().await?;
         let rows = sqlx::query!(
-            r#"SELECT a.id, a.user_id, a.trashed_at
+            r#"SELECT a.id, a.user_id, a.trashed_at,
+                      substr(a.captured_at, 1, 7) AS "capture_month!: String",
+                      strftime('%Y-%m', a.uploaded_at / 1000 - (a.uploaded_at % 1000 < 0), 'unixepoch')
+                          AS "upload_month!: String",
+                      strftime('%Y-%m', a.trashed_at / 1000 - (a.trashed_at % 1000 < 0), 'unixepoch')
+                          AS "trashed_month?: String"
                FROM json_each(?) ids JOIN assets a ON a.id = unhex(ids.value, '-')
                WHERE a.purging = 0"#,
             json,
@@ -114,6 +128,11 @@ impl Repository {
                     id: id_from(&row.id)?,
                     user_id: id_from(&row.user_id)?,
                     trashed_at: row.trashed_at,
+                    months: AssetMonths {
+                        capture_month: row.capture_month,
+                        upload_month: row.upload_month,
+                        trashed_month: row.trashed_month,
+                    },
                 })
             })
             .collect::<Result<Vec<_>, sqlx::Error>>()?;
@@ -123,6 +142,9 @@ impl Repository {
         }
         let changed = apply(&mut transaction, action, &json, now).await?;
         transaction.commit().await?;
+        if action == BulkAction::Purge && !changed.is_empty() {
+            self.purge_marked.notify_one();
+        }
         let changed = changed
             .iter()
             .map(|id| id_from(id))
@@ -208,6 +230,16 @@ async fn apply(
             .fetch_all(&mut *connection)
             .await?
         }
+        BulkAction::Purge => {
+            sqlx::query_scalar!(
+                r#"UPDATE assets SET purging = 1
+                   WHERE id IN (SELECT unhex(value, '-') FROM json_each(?)) AND purging = 0
+                   RETURNING id AS "id: Vec<u8>""#,
+                json,
+            )
+            .fetch_all(&mut *connection)
+            .await?
+        }
     };
     Ok(changed)
 }
@@ -217,13 +249,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_trashed_asset_allows_only_restoring_it() {
-        use BulkAction::{Archive, Favorite, Restore, Trash, Unarchive, Unfavorite};
+    fn a_trashed_asset_allows_only_restoring_or_purging_it() {
+        use BulkAction::{Archive, Favorite, Purge, Restore, Trash, Unarchive, Unfavorite};
         for action in [Favorite, Unfavorite, Archive, Unarchive, Trash] {
             assert!(action.allows(Trashed::No), "{action:?}");
             assert!(!action.allows(Trashed::Yes), "{action:?}");
         }
-        assert!(Restore.allows(Trashed::Yes));
-        assert!(!Restore.allows(Trashed::No));
+        for action in [Restore, Purge] {
+            assert!(action.allows(Trashed::Yes), "{action:?}");
+            assert!(!action.allows(Trashed::No), "{action:?}");
+        }
     }
 }

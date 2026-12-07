@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM assets\n             WHERE id IN (SELECT unhex(value, '-') FROM json_each(?)) AND purging = 1\n             RETURNING content_hash",
+  "describe": {
+    "columns": [
+      {
+        "name": "content_hash",
+        "ordinal": 0,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "content_hash"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "4f7a8c8001a98da46bd5aff33a4a16873a1ea1d3cfa86a8ef8cd78378e4bb8f1"
+}

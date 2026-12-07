@@ -169,7 +169,7 @@
         "tags": [
           "assets"
         ],
-        "summary": "Applies one action to every asset of `ids`, all or nothing: a trashed\nasset allows only `restore`, and only a trashed one allows it. Setting a\nstate an asset already has changes nothing.",
+        "summary": "Applies one action to every asset of `ids`, all or nothing: a trashed\nasset allows only `restore` and `purge`, and only a trashed one allows\nthem. Setting a state an asset already has changes nothing. A purged asset\ndisappears at once and is deleted in the background.",
         "description": "# Errors\n\n`400 request.invalid` for more than 1000 ids or a malformed request, `404`\nwhen any asset does not exist, is not the caller's or does not allow the\naction, or `500 server.internal` when the database fails.",
         "operationId": "bulk",
         "requestBody": {
@@ -858,6 +858,34 @@
         }
       }
     },
+    "/api/v1/trash/empty": {
+      "post": {
+        "tags": [
+          "assets"
+        ],
+        "summary": "Marks every asset of the caller's trash for purge, however many: they\ndisappear at once and are deleted in the background, in batches.",
+        "description": "# Errors\n\n`500 server.internal` when the database fails.",
+        "operationId": "empty_trash",
+        "responses": {
+          "202": {
+            "description": "Marked; deleted in the background"
+          },
+          "401": {
+            "description": "No valid token"
+          },
+          "403": {
+            "description": "request.origin_invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/health": {
       "get": {
         "tags": [
@@ -1092,7 +1120,8 @@
           "archive",
           "unarchive",
           "trash",
-          "restore"
+          "restore",
+          "purge"
         ]
       },
       "BulkRequest": {

@@ -46,7 +46,7 @@ struct Inner {
     hasher: Hasher,
     setup_code: Option<SetupCode>,
     events: Events,
-    /// Read-held by each upload being finalized.
+    /// Read-held by each upload being finalized; write-held to stop them.
     finalizing: RwLock<()>,
     /// Uploads past their gates and not yet recorded.
     uploads: InProgress,
@@ -152,6 +152,13 @@ impl AppState {
         self.0.finalizing.write().await
     }
 
+    /// Keeps uploads from being placed and recorded while the guard lives, so
+    /// a purge can delete originals and then their rows without an upload
+    /// taking one of the freed library keys in between.
+    pub(crate) async fn pause_uploads(&self) -> RwLockWriteGuard<'_, ()> {
+        self.0.finalizing.write().await
+    }
+
     /// Whether `/health` answers `200`.
     #[must_use]
     pub fn is_ready(&self) -> bool {
@@ -195,6 +202,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/assets", post(assets::upload))
         .route("/api/v1/assets/exists", post(assets::exists))
         .route("/api/v1/assets/bulk", post(assets::bulk))
+        .route("/api/v1/trash/empty", post(assets::empty_trash))
         .route("/api/v1/assets/{id}", get(assets::detail))
         .route("/api/v1/me", get(account::me))
         .route("/api/v1/server", get(account::server))

@@ -85,8 +85,9 @@ impl Repository {
         Ok(enqueued)
     }
 
-    /// Leases up to `claim.slots` due jobs of the claim's stage in one
-    /// `UPDATE … RETURNING`: interactive before bulk, then taking turns
+    /// Leases up to `claim.slots` due jobs of the claim's stage whose content
+    /// has an asset not marked for purge, in one `UPDATE … RETURNING`:
+    /// interactive before bulk, then taking turns
     /// between users (a user's next job ranks after every job they already
     /// have leased or ahead of it in this claim), then oldest first.
     ///
@@ -115,6 +116,12 @@ impl Repository {
                           ) AS turn
                    FROM jobs j LEFT JOIN busy b ON b.user_id IS j.user_id
                    WHERE j.state = 'queued' AND j.stage = ?1 AND j.run_after <= ?2
+                     -- A content whose only assets are being purged waits for
+                     -- the purge, which deletes its job, or for a new upload.
+                     AND EXISTS (
+                         SELECT 1 FROM assets a
+                         WHERE a.content_hash = j.content_hash AND a.purging = 0
+                     )
                )
                UPDATE jobs
                SET state = 'leased', worker_id = ?3, lease_hash = ?4, leased_at = ?2,
@@ -298,7 +305,12 @@ impl Repository {
     pub async fn next_due(&self, stage: Stage) -> Result<Option<i64>, sqlx::Error> {
         let stage = stage.as_str();
         sqlx::query_scalar!(
-            r#"SELECT MIN(run_after) AS "due: i64" FROM jobs WHERE state = 'queued' AND stage = ?"#,
+            r#"SELECT MIN(run_after) AS "due: i64" FROM jobs j
+               WHERE state = 'queued' AND stage = ?
+                 AND EXISTS (
+                     SELECT 1 FROM assets a
+                     WHERE a.content_hash = j.content_hash AND a.purging = 0
+                 )"#,
             stage,
         )
         .fetch_one(&self.reader)

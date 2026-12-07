@@ -25,6 +25,7 @@ use crate::{
     accounts::auth::{Auth, now_ms},
     app::AppState,
     error::ApiError,
+    repository::{AssetMonths, PurgedAsset},
 };
 
 /// Most changes a stream holds until it can send them. One that falls further
@@ -32,7 +33,7 @@ use crate::{
 const MAX_PENDING: usize = 10_000;
 
 /// What happened to an asset.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Change {
     Created(Id),
     /// Ready, failed, with new derived images, or with a flag changed.
@@ -48,6 +49,9 @@ pub enum Change {
         id: Id,
         trashed_at: i64,
     },
+    /// Marked for purge, with the months it was in: it can no longer be read,
+    /// so it is published only to whoever could see it just before.
+    Purged(PurgedAsset),
 }
 
 /// The open streams, oldest first.
@@ -76,10 +80,11 @@ struct Subscription {
 impl Events {
     /// Tells the streams of a user who may see the asset. Each stream checks
     /// that again when it sends.
-    pub fn publish(&self, user_id: Id, change: Change) {
+    pub fn publish(&self, user_id: Id, change: &Change) {
         // A stream that is gone, or that is too far behind, is dropped.
-        self.streams()
-            .retain(|stream| stream.user_id != user_id || stream.changes.try_send(change).is_ok());
+        self.streams().retain(|stream| {
+            stream.user_id != user_id || stream.changes.try_send(change.clone()).is_ok()
+        });
     }
 
     /// Closes the streams of a session that was revoked.
@@ -129,7 +134,7 @@ pub async fn content_changed(state: &AppState, content_hash: &[u8; 32]) {
             for asset in assets {
                 state
                     .events()
-                    .publish(asset.user_id, Change::Updated(asset.id));
+                    .publish(asset.user_id, &Change::Updated(asset.id));
             }
         }
         // Only a hint is lost; the change itself is stored.
@@ -258,71 +263,79 @@ impl Feed {
 
     /// One message per kind of change, with the assets the user may see now.
     async fn messages(&self, changes: &[Change]) -> Result<Vec<Event>, ApiError> {
-        let mut created = BTreeSet::new();
-        // With when a restored asset was trashed, for the trash month it left.
-        let mut updated: BTreeMap<Id, Option<i64>> = BTreeMap::new();
-        // With when it was trashed, as the change says: the asset may be back
-        // by the time this batch reads it.
-        let mut removed: BTreeMap<Id, i64> = BTreeMap::new();
-        for change in changes {
-            match *change {
-                Change::Created(id) => {
-                    created.insert(id);
-                }
-                Change::Updated(id) => {
-                    updated.entry(id).or_insert(None);
-                }
-                Change::Restored { id, trashed_at } => {
-                    // Back in the views: no longer removed. The first restore
-                    // keeps its month.
-                    removed.remove(&id);
-                    updated.entry(id).or_insert(None).get_or_insert(trashed_at);
-                }
-                Change::Trashed { id, trashed_at } => {
-                    removed.insert(id, trashed_at);
-                }
-            }
-        }
+        let Batch {
+            created,
+            updated,
+            removed,
+            purged,
+        } = Batch::of(changes);
         let mut named: BTreeSet<Id> = created.clone();
         named.extend(updated.keys());
         named.extend(removed.keys());
-        let repository = self.state.repository();
-        let readable = access::readable_assets(repository, self.auth, &named).await?;
-        let months = repository
-            .asset_months(&readable)
-            .await
-            .map_err(ApiError::internal)?;
+        let months = if named.is_empty() {
+            BTreeMap::new()
+        } else {
+            let repository = self.state.repository();
+            let readable = access::readable_assets(repository, self.auth, &named).await?;
+            repository
+                .asset_months(&readable)
+                .await
+                .map_err(ApiError::internal)?
+        };
+        // The month the change names, or the one it is in now. A restore
+        // followed by a purge in this batch still names the month it left.
+        let asset_event = |id: &Id, trashed_at: Option<i64>| {
+            let months = months
+                .get(id)
+                .or_else(|| trashed_at.and(purged.get(id).copied()))?;
+            Some((
+                *id,
+                ChangedAsset {
+                    id: id.to_string(),
+                    capture_month: &months.capture_month,
+                    upload_month: &months.upload_month,
+                    trashed_month: trashed_at
+                        .and_then(utc_month)
+                        .or_else(|| months.trashed_month.clone()),
+                },
+            ))
+        };
+        let mut gone: Vec<(Id, ChangedAsset<'_>)> = removed
+            .iter()
+            .filter_map(|(id, trashed_at)| asset_event(id, Some(*trashed_at)))
+            .chain(purged.iter().map(|(id, months)| {
+                (
+                    *id,
+                    ChangedAsset {
+                        id: id.to_string(),
+                        capture_month: &months.capture_month,
+                        upload_month: &months.upload_month,
+                        trashed_month: months.trashed_month.clone(),
+                    },
+                )
+            }))
+            .collect();
+        gone.sort_by_key(|(id, _)| *id);
         let mut messages = Vec::new();
         for (name, assets) in [
             (
                 "asset.created",
-                created.iter().map(|id| (id, None)).collect::<Vec<_>>(),
+                created
+                    .iter()
+                    .filter_map(|id| asset_event(id, None))
+                    .collect::<Vec<_>>(),
             ),
             (
                 "asset.updated",
-                updated.iter().map(|(id, at)| (id, *at)).collect(),
+                updated
+                    .iter()
+                    .filter_map(|(id, trashed_at)| asset_event(id, *trashed_at))
+                    .collect(),
             ),
-            (
-                "asset.removed",
-                removed.iter().map(|(id, at)| (id, Some(*at))).collect(),
-            ),
+            ("asset.removed", gone),
         ] {
-            let assets: Vec<ChangedAsset<'_>> = assets
-                .into_iter()
-                .filter_map(|(id, trashed_at)| {
-                    let months = months.get(id)?;
-                    // The month the change names, or the one it is in now.
-                    let trashed_month = trashed_at
-                        .and_then(utc_month)
-                        .or_else(|| months.trashed_month.clone());
-                    Some(ChangedAsset {
-                        id: id.to_string(),
-                        capture_month: &months.capture_month,
-                        upload_month: &months.upload_month,
-                        trashed_month,
-                    })
-                })
-                .collect();
+            let assets: Vec<ChangedAsset<'_>> =
+                assets.into_iter().map(|(_, asset)| asset).collect();
             if !assets.is_empty() {
                 let data =
                     serde_json::to_string(&AssetsChanged { assets }).map_err(ApiError::internal)?;
@@ -330,6 +343,53 @@ impl Feed {
             }
         }
         Ok(messages)
+    }
+}
+
+/// A batch of changes, each asset once per kind of event.
+#[derive(Debug, Default)]
+struct Batch<'a> {
+    created: BTreeSet<Id>,
+    /// With when a restored asset was trashed, for the trash month it left.
+    updated: BTreeMap<Id, Option<i64>>,
+    /// With when it was trashed, as the change says: the asset may be back by
+    /// the time the batch reads it.
+    removed: BTreeMap<Id, i64>,
+    /// With the months it was in: it cannot be read any more.
+    purged: BTreeMap<Id, &'a AssetMonths>,
+}
+
+impl<'a> Batch<'a> {
+    fn of(changes: &'a [Change]) -> Self {
+        let mut batch = Self::default();
+        for change in changes {
+            match change {
+                Change::Created(id) => {
+                    batch.created.insert(*id);
+                }
+                Change::Updated(id) => {
+                    batch.updated.entry(*id).or_insert(None);
+                }
+                Change::Restored { id, trashed_at } => {
+                    // Back in the views: no longer removed. The first restore
+                    // keeps its month.
+                    batch.removed.remove(id);
+                    batch
+                        .updated
+                        .entry(*id)
+                        .or_insert(None)
+                        .get_or_insert(*trashed_at);
+                }
+                Change::Trashed { id, trashed_at } => {
+                    batch.removed.insert(*id, *trashed_at);
+                }
+                Change::Purged(asset) => {
+                    batch.removed.remove(&asset.id);
+                    batch.purged.insert(asset.id, &asset.months);
+                }
+            }
+        }
+        batch
     }
 }
 
@@ -415,12 +475,12 @@ mod tests {
         let mut stream = events.open(auth(user, Id::generate()), 9);
         let change = Change::Updated(Id::generate());
         for _ in 0..MAX_PENDING {
-            events.publish(user, change);
+            events.publish(user, &change);
         }
         assert!(is_open(&mut stream), "full");
-        events.publish(Id::generate(), change);
+        events.publish(Id::generate(), &change);
         assert!(is_open(&mut stream), "another user's change");
-        events.publish(user, change);
+        events.publish(user, &change);
         assert!(!is_open(&mut stream), "overflowed");
     }
 }

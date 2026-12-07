@@ -70,11 +70,32 @@ impl Queue {
         priority: Priority,
         now: i64,
     ) -> Enqueued {
+        let mut connection = self.connection().await;
         sqlx::query("INSERT OR IGNORE INTO contents (hash, format) VALUES (?, 'jpeg')")
             .bind([content; 32].as_slice())
-            .execute(&mut self.connection().await)
+            .execute(&mut connection)
             .await
             .expect("insert the content");
+        // Claims take only contents with an asset not marked for purge.
+        sqlx::query(
+            "INSERT OR IGNORE INTO users (id, name, name_key, password_hash, created_at)
+             VALUES (zeroblob(16), 'assets', 'assets', 'x', 0)",
+        )
+        .execute(&mut connection)
+        .await
+        .expect("insert the assets' user");
+        sqlx::query(
+            "INSERT OR IGNORE INTO assets (id, user_id, content_hash, key, file_name, search_text,
+                 size, width, height, uploaded_at, captured_at, captured_at_file)
+             VALUES (?1, zeroblob(16), ?2, ?3, 'a.jpg', 'a.jpg', 1, 2, 3, 0,
+                 '2024-06-15T10:30:05.250', '2024-06-15T10:30:05.250')",
+        )
+        .bind([content; 16].as_slice())
+        .bind([content; 32].as_slice())
+        .bind(format!("library/u/{content}.jpg"))
+        .execute(&mut connection)
+        .await
+        .expect("insert an asset");
         self.repository
             .enqueue_job(NewJob {
                 id: Id::generate(),

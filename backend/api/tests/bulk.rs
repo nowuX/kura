@@ -311,7 +311,7 @@ async fn a_state_it_already_has_changes_nothing() {
 }
 
 #[tokio::test]
-async fn a_trashed_asset_allows_only_restore() {
+async fn a_trashed_asset_allows_only_restore_and_purge() {
     let instance = Instance::new().await;
     let id = instance.asset(instance.owner).await;
     instance.bulk("favorite", &[id]).await;
@@ -405,7 +405,6 @@ async fn malformed_requests_are_invalid() {
     let instance = Instance::new().await;
     let id = instance.asset(instance.owner).await.to_string();
     for body in [
-        json!({ "ids": [id], "action": "purge" }),
         json!({ "ids": [id], "action": "album_add" }),
         json!({ "ids": [id] }),
         json!({ "ids": ["not an id"], "action": "favorite" }),

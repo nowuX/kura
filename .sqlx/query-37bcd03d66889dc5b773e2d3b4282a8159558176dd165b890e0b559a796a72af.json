@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM contents\n                 WHERE hash = ?1 AND NOT EXISTS (SELECT 1 FROM assets WHERE content_hash = ?1)\n                 RETURNING thumb_key, preview_key",
+  "describe": {
+    "columns": [
+      {
+        "name": "thumb_key",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "contents",
+            "name": "thumb_key"
+          }
+        }
+      },
+      {
+        "name": "preview_key",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "contents",
+            "name": "preview_key"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "37bcd03d66889dc5b773e2d3b4282a8159558176dd165b890e0b559a796a72af"
+}
