@@ -31,8 +31,8 @@ mod queue;
 mod timeline;
 
 pub use assets::{
-    AssetDetail, AssetMonths, AssetState, DerivedFile, InsertedAsset, JobSource, NewAsset,
-    OriginalFile, OwnedAsset, Thumb,
+    AssetDetail, AssetMonths, AssetState, DerivedFile, ExistingAsset, InsertedAsset, JobSource,
+    NewAsset, OriginalFile, OwnedAsset, Thumb,
 };
 pub use bulk::{BulkAction, BulkOutcome, BulkTarget, Trashed};
 pub use purge::{FreedFiles, MarkedAsset, PurgedAsset};

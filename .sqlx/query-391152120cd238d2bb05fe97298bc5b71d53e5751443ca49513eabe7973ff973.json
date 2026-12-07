@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS \"id: Vec<u8>\", trashed_at FROM assets\n           WHERE user_id = ? AND content_hash = ? AND purging = 0",
+  "describe": {
+    "columns": [
+      {
+        "name": "id: Vec<u8>",
+        "ordinal": 0,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "trashed_at",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "trashed_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "391152120cd238d2bb05fe97298bc5b71d53e5751443ca49513eabe7973ff973"
+}

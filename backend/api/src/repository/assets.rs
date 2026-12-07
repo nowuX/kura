@@ -11,7 +11,7 @@ use common::{
     worker::DerivedFormat,
 };
 
-use super::{Repository, id_from, queue};
+use super::{Repository, Trashed, id_from, queue};
 use crate::{
     access::ReadableAsset,
     jobs::{Priority, Stage},
@@ -52,7 +52,14 @@ pub enum InsertedAsset {
     /// The token was revoked or expired, or its user is no longer active.
     Unauthorized,
     /// The user already has that content, in this asset.
-    Duplicate(Id),
+    Duplicate(ExistingAsset),
+}
+
+/// The user's asset with some content, not marked for purge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExistingAsset {
+    pub id: Id,
+    pub trashed: Trashed,
 }
 
 /// Where a job reads its content from.
@@ -221,7 +228,8 @@ impl Repository {
         Ok(InsertedAsset::Inserted(state))
     }
 
-    /// The user's asset with that content, if there is one not marked for purge.
+    /// The user's asset with that content, if there is one not marked for
+    /// purge, and whether it is in the trash.
     ///
     /// # Errors
     ///
@@ -230,12 +238,13 @@ impl Repository {
         &self,
         user_id: Id,
         content_hash: &[u8; 32],
-    ) -> Result<Option<Id>, sqlx::Error> {
+    ) -> Result<Option<ExistingAsset>, sqlx::Error> {
         find(&self.reader, user_id, content_hash).await
     }
 
-    /// The user's assets with any of those contents, by content: each hash a
-    /// BLAKE3 in lowercase hex, as the existence check takes them.
+    /// The user's assets with any of those contents, not marked for purge, by
+    /// content: each hash a BLAKE3 in lowercase hex, as the existence check
+    /// takes them.
     ///
     /// # Errors
     ///
@@ -244,7 +253,7 @@ impl Repository {
         &self,
         user_id: Id,
         hashes_hex: &[&str],
-    ) -> Result<HashMap<String, Id>, sqlx::Error> {
+    ) -> Result<HashMap<String, ExistingAsset>, sqlx::Error> {
         if hashes_hex.is_empty() {
             return Ok(HashMap::new());
         }
@@ -252,7 +261,8 @@ impl Repository {
         let hashes =
             serde_json::to_string(hashes_hex).map_err(|error| sqlx::Error::Encode(error.into()))?;
         let rows = sqlx::query!(
-            r#"SELECT lower(hex(content_hash)) AS "hash!: String", id AS "id: Vec<u8>"
+            r#"SELECT lower(hex(content_hash)) AS "hash!: String", id AS "id: Vec<u8>",
+                      trashed_at
                FROM assets
                WHERE user_id = ? AND content_hash IN (SELECT unhex(value) FROM json_each(?))
                  AND purging = 0"#,
@@ -262,7 +272,13 @@ impl Repository {
         .fetch_all(&self.reader)
         .await?;
         rows.into_iter()
-            .map(|row| Ok((row.hash, id_from(&row.id)?)))
+            .map(|row| {
+                let existing = ExistingAsset {
+                    id: id_from(&row.id)?,
+                    trashed: Trashed::since(row.trashed_at),
+                };
+                Ok((row.hash, existing))
+            })
             .collect()
     }
 
@@ -549,18 +565,23 @@ async fn find<'c>(
     executor: impl sqlx::SqliteExecutor<'c>,
     user_id: Id,
     content_hash: &[u8; 32],
-) -> Result<Option<Id>, sqlx::Error> {
+) -> Result<Option<ExistingAsset>, sqlx::Error> {
     let user_id = user_id.as_bytes().as_slice();
     let content_hash = content_hash.as_slice();
-    sqlx::query_scalar!(
-        r#"SELECT id AS "id: Vec<u8>" FROM assets
+    sqlx::query!(
+        r#"SELECT id AS "id: Vec<u8>", trashed_at FROM assets
            WHERE user_id = ? AND content_hash = ? AND purging = 0"#,
         user_id,
         content_hash,
     )
     .fetch_optional(executor)
     .await?
-    .map(|id| id_from(&id))
+    .map(|row| {
+        Ok(ExistingAsset {
+            id: id_from(&row.id)?,
+            trashed: Trashed::since(row.trashed_at),
+        })
+    })
     .transpose()
 }
 

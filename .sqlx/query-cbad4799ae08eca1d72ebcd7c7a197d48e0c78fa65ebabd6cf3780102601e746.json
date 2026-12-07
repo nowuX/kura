@@ -1,0 +1,45 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT lower(hex(content_hash)) AS \"hash!: String\", id AS \"id: Vec<u8>\",\n                      trashed_at\n               FROM assets\n               WHERE user_id = ? AND content_hash IN (SELECT unhex(value) FROM json_each(?))\n                 AND purging = 0",
+  "describe": {
+    "columns": [
+      {
+        "name": "hash!: String",
+        "ordinal": 0,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "id: Vec<u8>",
+        "ordinal": 1,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "trashed_at",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "trashed_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      null,
+      false,
+      true
+    ]
+  },
+  "hash": "cbad4799ae08eca1d72ebcd7c7a197d48e0c78fa65ebabd6cf3780102601e746"
+}

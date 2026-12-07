@@ -24,7 +24,7 @@ use crate::{
     extract::{Json, Path},
     ingest::{self, Refused, Stored, Upload, UploadBench, UploadStage},
     jobs::Priority,
-    repository::{self, PurgedAsset, TimelineItem, TokenKind},
+    repository::{self, PurgedAsset, TimelineItem, TokenKind, Trashed},
 };
 
 /// Longest decoded file name, in bytes of UTF-8 (design/api.md, conventions).
@@ -371,7 +371,8 @@ pub struct Existences {
 pub struct Existence {
     pub hash: ContentHash,
     pub state: ExistenceState,
-    /// The asset with that content; absent when `missing`.
+    /// The asset with that content, in the library or the trash; absent when
+    /// `missing`.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub asset_id: Option<String>,
@@ -383,6 +384,7 @@ pub struct Existence {
 pub enum ExistenceState {
     Missing,
     Present,
+    InTrash,
 }
 
 /// Which of those files the caller's library already has, looking only at
@@ -416,7 +418,7 @@ pub async fn exists(
         ));
     }
     let hex: Vec<&str> = hashes.iter().map(|hash| hash.0.as_str()).collect();
-    let present = state
+    let found = state
         .repository()
         .assets_by_content(auth.user_id, &hex)
         .await
@@ -424,15 +426,15 @@ pub async fn exists(
     let items = hashes
         .into_iter()
         .map(|hash| {
-            let asset_id = present.get(&hash.0).map(Id::to_string);
+            let asset = found.get(&hash.0);
             Existence {
-                state: if asset_id.is_some() {
-                    ExistenceState::Present
-                } else {
-                    ExistenceState::Missing
+                state: match asset.map(|asset| asset.trashed) {
+                    None => ExistenceState::Missing,
+                    Some(Trashed::No) => ExistenceState::Present,
+                    Some(Trashed::Yes) => ExistenceState::InTrash,
                 },
+                asset_id: asset.map(|asset| asset.id.to_string()),
                 hash,
-                asset_id,
             }
         })
         .collect();
@@ -460,7 +462,7 @@ pub struct FileBytes(());
         (status = 401, description = "No valid token, or it stopped being valid during the upload"),
         (status = 403, body = crate::error::ErrorBody, description = "request.origin_invalid"),
         (status = 408, body = crate::error::ErrorBody, description = "asset.upload_stalled"),
-        (status = 409, body = crate::error::ErrorBody, description = "asset.duplicate"),
+        (status = 409, body = crate::error::ErrorBody, description = "asset.duplicate or asset.duplicate_in_trash"),
         (status = 411, body = crate::error::ErrorBody, description = "request.length_required"),
         (status = 413, body = crate::error::ErrorBody, description = "asset.too_large or asset.too_many_pixels"),
         (status = 415, body = crate::error::ErrorBody, description = "asset.unsupported_format"),

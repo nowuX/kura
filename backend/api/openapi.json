@@ -102,7 +102,7 @@
             }
           },
           "409": {
-            "description": "asset.duplicate",
+            "description": "asset.duplicate or asset.duplicate_in_trash",
             "content": {
               "application/json": {
                 "schema": {
@@ -1178,7 +1178,7 @@
               "string",
               "null"
             ],
-            "description": "Only on `asset.duplicate`: the asset the user already has."
+            "description": "Only on `asset.duplicate` and `asset.duplicate_in_trash`: the asset\nthe user already has."
           },
           "code": {
             "type": "string"
@@ -1220,7 +1220,7 @@
         "properties": {
           "asset_id": {
             "type": "string",
-            "description": "The asset with that content; absent when `missing`."
+            "description": "The asset with that content, in the library or the trash; absent when\n`missing`."
           },
           "hash": {
             "$ref": "#/components/schemas/ContentHash"
@@ -1235,7 +1235,8 @@
         "description": "Where a file is in the caller's library.",
         "enum": [
           "missing",
-          "present"
+          "present",
+          "in_trash"
         ]
       },
       "Existences": {

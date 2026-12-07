@@ -51,7 +51,8 @@ pub struct ErrorEntry {
     /// Only on `auth.*` waits: seconds to wait before trying again.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry_after: Option<u64>,
-    /// Only on `asset.duplicate`: the asset the user already has.
+    /// Only on `asset.duplicate` and `asset.duplicate_in_trash`: the asset
+    /// the user already has.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub asset_id: Option<String>,
 }
@@ -122,11 +123,26 @@ impl ApiError {
     /// `409 asset.duplicate`: the user already has that content, in `asset`.
     #[must_use]
     pub fn duplicate(asset: Id) -> Self {
-        let mut error = Self::new(
-            StatusCode::CONFLICT,
+        Self::with_asset(
             "asset.duplicate",
             "The library already has this file",
-        );
+            asset,
+        )
+    }
+
+    /// `409 asset.duplicate_in_trash`: the user has that content in the
+    /// trash, in `asset`, which they can restore.
+    #[must_use]
+    pub fn duplicate_in_trash(asset: Id) -> Self {
+        Self::with_asset(
+            "asset.duplicate_in_trash",
+            "The library has this file in the trash",
+            asset,
+        )
+    }
+
+    fn with_asset(code: &'static str, message: &str, asset: Id) -> Self {
+        let mut error = Self::new(StatusCode::CONFLICT, code, message);
         error.entry.asset_id = Some(asset.to_string());
         error
     }

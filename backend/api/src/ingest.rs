@@ -25,7 +25,7 @@ use crate::{
     error::ApiError,
     events::Change,
     jobs::Priority,
-    repository::{AssetState, InsertedAsset, NewAsset},
+    repository::{AssetState, ExistingAsset, InsertedAsset, NewAsset, Trashed},
     search_text,
     uploads::{self, Refusal, Reservation},
 };
@@ -265,9 +265,9 @@ pub(crate) type UploadBench = Bench<UploadStage>;
 ///
 /// # Errors
 ///
-/// [`Refused`], with `400 request.invalid`, `409 asset.duplicate`, `413
-/// asset.too_many_pixels`, `415 asset.unsupported_format` or `500
-/// server.internal`.
+/// [`Refused`], with `400 request.invalid`, `409 asset.duplicate` or
+/// `asset.duplicate_in_trash`, `413 asset.too_many_pixels`, `415
+/// asset.unsupported_format` or `500 server.internal`.
 ///
 /// # Panics
 ///
@@ -367,7 +367,7 @@ pub(crate) async fn finalize(
         }
         Ok(InsertedAsset::Duplicate(existing)) => {
             discard(state.store(), &key).await;
-            Err(ApiError::duplicate(existing).into())
+            Err(duplicate(existing).into())
         }
         Err(error) => {
             discard_unrecorded(state, id, &key).await;
@@ -432,8 +432,17 @@ async fn check(
         .await
         .map_err(ApiError::internal)?;
     match existing {
-        Some(existing) => Err(ApiError::duplicate(existing)),
+        Some(existing) => Err(duplicate(existing)),
         None => Ok(metadata),
+    }
+}
+
+/// `409`, with the asset the user already has: `asset.duplicate_in_trash`
+/// when it is in the trash, so the web can offer to restore it.
+fn duplicate(existing: ExistingAsset) -> ApiError {
+    match existing.trashed {
+        Trashed::Yes => ApiError::duplicate_in_trash(existing.id),
+        Trashed::No => ApiError::duplicate(existing.id),
     }
 }
 

@@ -67,15 +67,23 @@ pub struct BulkTarget {
     pub months: AssetMonths,
 }
 
+impl Trashed {
+    /// From when it was moved to the trash, if it is there.
+    #[must_use]
+    pub const fn since(trashed_at: Option<i64>) -> Self {
+        if trashed_at.is_some() {
+            Self::Yes
+        } else {
+            Self::No
+        }
+    }
+}
+
 impl BulkTarget {
     /// Whether it is in the trash.
     #[must_use]
     pub const fn trashed(&self) -> Trashed {
-        if self.trashed_at.is_some() {
-            Trashed::Yes
-        } else {
-            Trashed::No
-        }
+        Trashed::since(self.trashed_at)
     }
 }
 

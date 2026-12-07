@@ -579,6 +579,91 @@ async fn an_asset_marked_for_purge_is_neither_present_nor_a_duplicate() {
 }
 
 #[tokio::test]
+async fn a_file_in_the_trash_is_a_duplicate_in_trash() {
+    let instance = Instance::new().await;
+    let (_, first) = instance.upload(QUERY, fixture("plain.jpg")).await;
+    sqlx::query("UPDATE assets SET trashed_at = 1")
+        .execute(&mut instance.database().await)
+        .await
+        .expect("trash it");
+    let (response, body) = instance.upload(QUERY, fixture("plain.jpg")).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(code(&body), "asset.duplicate_in_trash", "{body}");
+    assert_eq!(body["errors"][0]["asset_id"], first["id"], "{body}");
+    assert_eq!(instance.files("library").await.len(), 1, "nothing stored");
+    instance.assert_no_staging().await;
+
+    let (_, png) = instance.upload(QUERY, fixture("plain.png")).await;
+    let (_, other) = instance.other_user().await;
+    let (response, theirs) = instance
+        .send(upload_request(&other, QUERY, fixture("plain.jpg")))
+        .await;
+    assert_eq!(response.status(), StatusCode::CREATED, "not in their trash");
+    let [jpeg, png_hash] = [
+        blake3_hex(&fixture("plain.jpg")),
+        blake3_hex(&fixture("plain.png")),
+    ];
+    let exists =
+        |session, hashes| instance.send(exists_request(session, &json!({ "hashes": hashes })));
+    let (_, body) = exists(&instance.session, json!([png_hash, jpeg, jpeg])).await;
+    assert_eq!(
+        body,
+        json!({ "items": [
+            { "hash": png_hash, "state": "present", "asset_id": png["id"] },
+            { "hash": jpeg, "state": "in_trash", "asset_id": first["id"] },
+            { "hash": jpeg, "state": "in_trash", "asset_id": first["id"] },
+        ] })
+    );
+    let (_, body) = exists(&other, json!([jpeg])).await;
+    assert_eq!(
+        body["items"][0],
+        json!({ "hash": jpeg, "state": "present", "asset_id": theirs["id"] }),
+        "each user sees their own"
+    );
+
+    // Restored, it is present again.
+    sqlx::query("UPDATE assets SET trashed_at = NULL")
+        .execute(&mut instance.database().await)
+        .await
+        .expect("restore it");
+    let (_, body) = exists(&instance.session, json!([jpeg])).await;
+    assert_eq!(body["items"][0]["state"], "present", "{body}");
+    let (response, body) = instance.upload(QUERY, fixture("plain.jpg")).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(code(&body), "asset.duplicate", "{body}");
+
+    // Marked for purge, it counts in neither.
+    sqlx::query("UPDATE assets SET trashed_at = 1, purging = 1")
+        .execute(&mut instance.database().await)
+        .await
+        .expect("mark it for purge");
+    let (_, body) = exists(&instance.session, json!([jpeg])).await;
+    assert_eq!(
+        body["items"][0],
+        json!({ "hash": jpeg, "state": "missing" })
+    );
+    let (response, third) = instance.upload(QUERY, fixture("plain.jpg")).await;
+    assert_eq!(response.status(), StatusCode::CREATED, "{third}");
+
+    // The asset marked for purge never shadows the new one.
+    let (_, body) = exists(&instance.session, json!([jpeg])).await;
+    assert_eq!(
+        body["items"][0],
+        json!({ "hash": jpeg, "state": "present", "asset_id": third["id"] })
+    );
+    sqlx::query("UPDATE assets SET trashed_at = 1 WHERE purging = 0")
+        .execute(&mut instance.database().await)
+        .await
+        .expect("trash the new one");
+    let (_, body) = exists(&instance.session, json!([jpeg])).await;
+    assert_eq!(body["items"][0]["asset_id"], third["id"], "{body}");
+    let (response, body) = instance.upload(QUERY, fixture("plain.jpg")).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(code(&body), "asset.duplicate_in_trash", "{body}");
+    assert_eq!(body["errors"][0]["asset_id"], third["id"], "{body}");
+}
+
+#[tokio::test]
 async fn concurrent_uploads_of_the_same_bytes_store_one() {
     let instance = Instance::new().await;
     let bytes = fixture("plain.jpg");
