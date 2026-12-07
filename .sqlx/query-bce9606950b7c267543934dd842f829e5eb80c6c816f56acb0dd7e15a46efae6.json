@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT c.thumb_key, c.preview_key\n             FROM assets a JOIN contents c ON c.hash = a.content_hash WHERE a.id = ?",
+  "query": "SELECT c.thumb_key, c.preview_key\n             FROM assets a JOIN contents c ON c.hash = a.content_hash\n             WHERE a.id = ? AND a.purging = 0",
   "describe": {
     "columns": [
       {
@@ -34,5 +34,5 @@
       true
     ]
   },
-  "hash": "1982343e5cc032cb2804a8d03d9c2f98df2c3df8b669b6905a3380cc1fc2f975"
+  "hash": "bce9606950b7c267543934dd842f829e5eb80c6c816f56acb0dd7e15a46efae6"
 }

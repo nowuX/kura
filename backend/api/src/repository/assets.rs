@@ -215,7 +215,7 @@ impl Repository {
         Ok(InsertedAsset::Inserted(state))
     }
 
-    /// The user's asset with that content, if there is one.
+    /// The user's asset with that content, if there is one not marked for purge.
     ///
     /// # Errors
     ///
@@ -248,7 +248,8 @@ impl Repository {
         let rows = sqlx::query!(
             r#"SELECT lower(hex(content_hash)) AS "hash!: String", id AS "id: Vec<u8>"
                FROM assets
-               WHERE user_id = ? AND content_hash IN (SELECT unhex(value) FROM json_each(?))"#,
+               WHERE user_id = ? AND content_hash IN (SELECT unhex(value) FROM json_each(?))
+                 AND purging = 0"#,
             user_id,
             hashes,
         )
@@ -259,8 +260,8 @@ impl Repository {
             .collect()
     }
 
-    /// The original a job on that content reads, any of its copies; `None`
-    /// when the content has none left.
+    /// The original a job on that content reads, any of its copies not marked
+    /// for purge; `None` when the content has none left.
     ///
     /// # Errors
     ///
@@ -272,7 +273,7 @@ impl Repository {
         let content_hash = content_hash.as_slice();
         let row = sqlx::query!(
             "SELECT a.key, c.format FROM assets a JOIN contents c ON c.hash = a.content_hash
-             WHERE a.content_hash = ? LIMIT 1",
+             WHERE a.content_hash = ? AND a.purging = 0 LIMIT 1",
             content_hash,
         )
         .fetch_optional(&self.reader)
@@ -286,7 +287,8 @@ impl Repository {
         .transpose()
     }
 
-    /// Whose asset it is; `None` when there is no such asset. For
+    /// Whose asset it is; `None` when there is no such asset or it is marked
+    /// for purge. For
     /// [`crate::access`], which decides who may see it.
     ///
     /// # Errors
@@ -294,14 +296,17 @@ impl Repository {
     /// Any SQLite error.
     pub(crate) async fn asset_owner(&self, asset_id: Id) -> Result<Option<Id>, sqlx::Error> {
         let id = asset_id.as_bytes().as_slice();
-        sqlx::query_scalar!("SELECT user_id FROM assets WHERE id = ?", id)
-            .fetch_optional(&self.reader)
-            .await?
-            .map(|owner| id_from(&owner))
-            .transpose()
+        sqlx::query_scalar!(
+            "SELECT user_id FROM assets WHERE id = ? AND purging = 0",
+            id
+        )
+        .fetch_optional(&self.reader)
+        .await?
+        .map(|owner| id_from(&owner))
+        .transpose()
     }
 
-    /// The asset's detail; `None` when it was just purged.
+    /// The asset's detail; `None` when it was just marked for purge or purged.
     ///
     /// # Errors
     ///
@@ -314,7 +319,8 @@ impl Repository {
         let id = id.as_bytes().as_slice();
         let row = sqlx::query!(
             "SELECT a.file_name, a.captured_at, a.uploaded_at, c.format, c.preview_key
-             FROM assets a JOIN contents c ON c.hash = a.content_hash WHERE a.id = ?",
+             FROM assets a JOIN contents c ON c.hash = a.content_hash
+             WHERE a.id = ? AND a.purging = 0",
             id,
         )
         .fetch_optional(&self.reader)
@@ -332,7 +338,8 @@ impl Repository {
         .transpose()
     }
 
-    /// The owners of those assets that exist. For [`crate::access`], as
+    /// The owners of those assets that exist and are not marked for purge. For
+    /// [`crate::access`], as
     /// [`Self::asset_owner`].
     ///
     /// # Errors
@@ -345,7 +352,8 @@ impl Repository {
         let ids = json_ids(asset_ids.iter().copied())?;
         let rows = sqlx::query!(
             r#"SELECT a.id, a.user_id
-               FROM json_each(?) ids JOIN assets a ON a.id = unhex(ids.value, '-')"#,
+               FROM json_each(?) ids JOIN assets a ON a.id = unhex(ids.value, '-')
+               WHERE a.purging = 0"#,
             ids,
         )
         .fetch_all(&self.reader)
@@ -360,7 +368,8 @@ impl Repository {
             .collect()
     }
 
-    /// The timeline months of each asset, without the ones just purged.
+    /// The timeline months of each asset, without the ones marked for purge or
+    /// just purged.
     ///
     /// # Errors
     ///
@@ -374,7 +383,8 @@ impl Repository {
             r#"SELECT a.id, substr(a.captured_at, 1, 7) AS "capture_month!: String",
                       strftime('%Y-%m', a.uploaded_at / 1000, 'unixepoch')
                           AS "upload_month!: String"
-               FROM json_each(?) ids JOIN assets a ON a.id = unhex(ids.value, '-')"#,
+               FROM json_each(?) ids JOIN assets a ON a.id = unhex(ids.value, '-')
+               WHERE a.purging = 0"#,
             ids,
         )
         .fetch_all(&self.reader)
@@ -390,7 +400,8 @@ impl Repository {
             .collect()
     }
 
-    /// Every asset with that content, of any user, with its owner.
+    /// Every asset with that content, of any user, with its owner, except those
+    /// marked for purge.
     ///
     /// # Errors
     ///
@@ -401,7 +412,7 @@ impl Repository {
     ) -> Result<Vec<OwnedAsset>, sqlx::Error> {
         let content_hash = content_hash.as_slice();
         let rows = sqlx::query!(
-            "SELECT id, user_id FROM assets WHERE content_hash = ?",
+            "SELECT id, user_id FROM assets WHERE content_hash = ? AND purging = 0",
             content_hash,
         )
         .fetch_all(&self.reader)
@@ -416,7 +427,8 @@ impl Repository {
             .collect()
     }
 
-    /// The asset's current thumbnail or preview; `None` until there is one.
+    /// The asset's current thumbnail or preview; `None` until there is one, or
+    /// once it is marked for purge.
     ///
     /// # Errors
     ///
@@ -430,7 +442,8 @@ impl Repository {
         let id = id.as_bytes().as_slice();
         let row = sqlx::query!(
             "SELECT c.thumb_key, c.preview_key
-             FROM assets a JOIN contents c ON c.hash = a.content_hash WHERE a.id = ?",
+             FROM assets a JOIN contents c ON c.hash = a.content_hash
+             WHERE a.id = ? AND a.purging = 0",
             id,
         )
         .fetch_optional(&self.reader)
@@ -443,7 +456,7 @@ impl Repository {
         .transpose()
     }
 
-    /// The asset's original.
+    /// The asset's original; `None` once it is marked for purge or purged.
     ///
     /// # Errors
     ///
@@ -456,7 +469,8 @@ impl Repository {
         let id = id.as_bytes().as_slice();
         let row = sqlx::query!(
             r#"SELECT a.key, lower(hex(a.content_hash)) AS "hash!: String", c.format, a.file_name
-               FROM assets a JOIN contents c ON c.hash = a.content_hash WHERE a.id = ?"#,
+               FROM assets a JOIN contents c ON c.hash = a.content_hash
+               WHERE a.id = ? AND a.purging = 0"#,
             id,
         )
         .fetch_optional(&self.reader)
@@ -525,7 +539,8 @@ async fn find<'c>(
     let user_id = user_id.as_bytes().as_slice();
     let content_hash = content_hash.as_slice();
     sqlx::query_scalar!(
-        r#"SELECT id AS "id: Vec<u8>" FROM assets WHERE user_id = ? AND content_hash = ?"#,
+        r#"SELECT id AS "id: Vec<u8>" FROM assets
+           WHERE user_id = ? AND content_hash = ? AND purging = 0"#,
         user_id,
         content_hash,
     )

@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id, user_id FROM assets WHERE content_hash = ?",
+  "query": "SELECT a.id, a.user_id\n               FROM json_each(?) ids JOIN assets a ON a.id = unhex(ids.value, '-')\n               WHERE a.purging = 0",
   "describe": {
     "columns": [
       {
@@ -34,5 +34,5 @@
       false
     ]
   },
-  "hash": "c25ac33e3b247a5c2e9f97d2e91bb833f53601c54d07f5d9ce964babd9fc13ff"
+  "hash": "a763a5f6ec3afbce7937d258db6243b527bf7a59bc82fcb5b3db36d83a8867a8"
 }

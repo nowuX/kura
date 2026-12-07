@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT a.file_name, a.captured_at, a.uploaded_at, c.format, c.preview_key\n             FROM assets a JOIN contents c ON c.hash = a.content_hash WHERE a.id = ?",
+  "query": "SELECT a.file_name, a.captured_at, a.uploaded_at, c.format, c.preview_key\n             FROM assets a JOIN contents c ON c.hash = a.content_hash\n             WHERE a.id = ? AND a.purging = 0",
   "describe": {
     "columns": [
       {
@@ -70,5 +70,5 @@
       true
     ]
   },
-  "hash": "5480e7380994361598924999df12a41af92b30207002c9c8306fc7d753166772"
+  "hash": "cd17e330b39866dd7efcae6fcba7a7beb7d3c37f62afd8699db882cb5d2d0cb7"
 }

@@ -79,7 +79,8 @@ pub struct TimelineItem {
 }
 
 impl Repository {
-    /// Every month the user has assets in, newest first.
+    /// Every month the user has timeline assets in (not archived, trashed or
+    /// marked for purge), newest first.
     ///
     /// # Errors
     ///
@@ -89,14 +90,16 @@ impl Repository {
         sqlx::query_as!(
             MonthCount,
             r#"SELECT substr(captured_at, 1, 7) AS "month!: String", COUNT(*) AS "count!: u32"
-               FROM assets WHERE user_id = ? GROUP BY 1 ORDER BY 1 DESC"#,
+               FROM assets
+               WHERE user_id = ? AND archived = 0 AND trashed_at IS NULL AND purging = 0
+               GROUP BY 1 ORDER BY 1 DESC"#,
             user_id,
         )
         .fetch_all(&self.reader)
         .await
     }
 
-    /// At most `limit` of the user's assets of that month, newest first, ties
+    /// At most `limit` of the user's timeline assets of that month, newest first, ties
     /// by id, after `after` when there is one.
     ///
     /// # Errors
@@ -129,7 +132,8 @@ impl Repository {
                             AND j.state = 'failed'
                       ) AS "job_failed!: bool"
                FROM assets a JOIN contents c ON c.hash = a.content_hash
-               WHERE a.user_id = ? AND a.captured_at >= ? AND (a.captured_at, a.id) < (?, ?)
+               WHERE a.user_id = ? AND a.archived = 0 AND a.trashed_at IS NULL AND a.purging = 0
+                 AND a.captured_at >= ? AND (a.captured_at, a.id) < (?, ?)
                ORDER BY a.captured_at DESC, a.id DESC LIMIT ?"#,
             stage,
             user_id,

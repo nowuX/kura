@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT a.id, substr(a.captured_at, 1, 7) AS \"capture_month!: String\",\n                      strftime('%Y-%m', a.uploaded_at / 1000, 'unixepoch')\n                          AS \"upload_month!: String\"\n               FROM json_each(?) ids JOIN assets a ON a.id = unhex(ids.value, '-')",
+  "query": "SELECT a.id, substr(a.captured_at, 1, 7) AS \"capture_month!: String\",\n                      strftime('%Y-%m', a.uploaded_at / 1000, 'unixepoch')\n                          AS \"upload_month!: String\"\n               FROM json_each(?) ids JOIN assets a ON a.id = unhex(ids.value, '-')\n               WHERE a.purging = 0",
   "describe": {
     "columns": [
       {
@@ -36,5 +36,5 @@
       null
     ]
   },
-  "hash": "af425208b292000acc65719c5c2837060984b14d4727e7936f02cacf92bb161c"
+  "hash": "7dacaeaf3e0c3b6955a8b8959856e1421a3d105cc18c8ab2558b3f97472cab3f"
 }

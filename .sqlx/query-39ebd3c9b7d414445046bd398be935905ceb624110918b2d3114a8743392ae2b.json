@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT a.key, c.format FROM assets a JOIN contents c ON c.hash = a.content_hash\n             WHERE a.content_hash = ? LIMIT 1",
+  "query": "SELECT a.key, c.format FROM assets a JOIN contents c ON c.hash = a.content_hash\n             WHERE a.content_hash = ? AND a.purging = 0 LIMIT 1",
   "describe": {
     "columns": [
       {
@@ -34,5 +34,5 @@
       false
     ]
   },
-  "hash": "30036488a67f54062db90f05e6153f5c3ecfef55d35be8645811acd6b6ec70a9"
+  "hash": "39ebd3c9b7d414445046bd398be935905ceb624110918b2d3114a8743392ae2b"
 }

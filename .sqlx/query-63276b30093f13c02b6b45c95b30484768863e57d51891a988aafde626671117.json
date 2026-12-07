@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT a.key, lower(hex(a.content_hash)) AS \"hash!: String\", c.format, a.file_name\n               FROM assets a JOIN contents c ON c.hash = a.content_hash WHERE a.id = ?",
+  "query": "SELECT a.key, lower(hex(a.content_hash)) AS \"hash!: String\", c.format, a.file_name\n               FROM assets a JOIN contents c ON c.hash = a.content_hash\n               WHERE a.id = ? AND a.purging = 0",
   "describe": {
     "columns": [
       {
@@ -53,5 +53,5 @@
       false
     ]
   },
-  "hash": "8690b3f73c9621d819bff581cc8da20447a168b6926db410113817ebf3e1e830"
+  "hash": "63276b30093f13c02b6b45c95b30484768863e57d51891a988aafde626671117"
 }

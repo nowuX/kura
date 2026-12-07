@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT a.id, a.captured_at, a.width AS \"width: u32\", a.height AS \"height: u32\",\n                      a.duration AS \"duration: u64\", c.format, c.thumb_key, c.thumbhash,\n                      EXISTS (\n                          SELECT 1 FROM jobs j\n                          WHERE j.content_hash = a.content_hash AND j.stage = ?\n                            AND j.state = 'failed'\n                      ) AS \"job_failed!: bool\"\n               FROM assets a JOIN contents c ON c.hash = a.content_hash\n               WHERE a.user_id = ? AND a.captured_at >= ? AND (a.captured_at, a.id) < (?, ?)\n               ORDER BY a.captured_at DESC, a.id DESC LIMIT ?",
+  "query": "SELECT a.id, a.captured_at, a.width AS \"width: u32\", a.height AS \"height: u32\",\n                      a.duration AS \"duration: u64\", c.format, c.thumb_key, c.thumbhash,\n                      EXISTS (\n                          SELECT 1 FROM jobs j\n                          WHERE j.content_hash = a.content_hash AND j.stage = ?\n                            AND j.state = 'failed'\n                      ) AS \"job_failed!: bool\"\n               FROM assets a JOIN contents c ON c.hash = a.content_hash\n               WHERE a.user_id = ? AND a.archived = 0 AND a.trashed_at IS NULL AND a.purging = 0\n                 AND a.captured_at >= ? AND (a.captured_at, a.id) < (?, ?)\n               ORDER BY a.captured_at DESC, a.id DESC LIMIT ?",
   "describe": {
     "columns": [
       {
@@ -113,5 +113,5 @@
       false
     ]
   },
-  "hash": "0b71ad868dc6cb64a894fc3144fd0512f72ec4ce5656e28327724a46251efd1b"
+  "hash": "dc7d32b7ba553298a44c62517b5791c990d8a5a9d99acc689d60f6dd133ce0e6"
 }

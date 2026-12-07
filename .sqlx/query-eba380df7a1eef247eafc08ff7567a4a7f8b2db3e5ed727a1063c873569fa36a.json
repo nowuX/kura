@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id AS \"id: Vec<u8>\" FROM assets WHERE user_id = ? AND content_hash = ?",
+  "query": "SELECT id AS \"id: Vec<u8>\" FROM assets\n           WHERE user_id = ? AND content_hash = ? AND purging = 0",
   "describe": {
     "columns": [
       {
@@ -22,5 +22,5 @@
       false
     ]
   },
-  "hash": "30837db2a90d096a2cc1a63e35c572f27724222a15ca0f2cf220ca9f52ad65d1"
+  "hash": "eba380df7a1eef247eafc08ff7567a4a7f8b2db3e5ed727a1063c873569fa36a"
 }

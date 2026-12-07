@@ -374,6 +374,33 @@ async fn a_content_update_reaches_each_of_its_owners_with_their_own_asset() {
 }
 
 #[tokio::test]
+async fn an_asset_marked_for_purge_gets_no_events() {
+    let instance = Instance::new().await;
+    let other = instance.other_user().await;
+    let mine = instance.upload(&instance.session, "plain.jpg").await;
+    let theirs = instance.upload(&other, "plain.jpg").await;
+    sqlx::query("UPDATE assets SET purging = 1 WHERE id = ?")
+        .bind(mine.as_bytes().as_slice())
+        .execute(&mut instance.database().await)
+        .await
+        .expect("mark it for purge");
+    let mut events = instance.open(&instance.session).await;
+    let mut others = instance.open(&other).await;
+    let lease = Secret::generate();
+    let job = instance.claim(&lease, now_ms()).await;
+    complete(&instance, job, &lease).await;
+    assert_eq!(
+        others.message().await.1,
+        json!({ "assets": [asset(theirs, "2024-06")] }),
+        "the other copy still changes"
+    );
+    let hub = instance.state.events();
+    hub.publish(instance.owner, Change::Updated(mine));
+    hub.publish(instance.owner, Change::Created(mine));
+    events.assert_silent().await;
+}
+
+#[tokio::test]
 async fn a_lease_that_expires_for_the_last_time_is_an_update() {
     let instance = Instance::new().await;
     let id = instance.upload(&instance.session, "plain.jpg").await;

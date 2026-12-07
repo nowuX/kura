@@ -554,6 +554,31 @@ async fn a_second_upload_of_the_same_bytes_is_a_duplicate() {
 }
 
 #[tokio::test]
+async fn an_asset_marked_for_purge_is_neither_present_nor_a_duplicate() {
+    let instance = Instance::new().await;
+    let (_, first) = instance.upload(QUERY, fixture("plain.jpg")).await;
+    sqlx::query("UPDATE assets SET purging = 1")
+        .execute(&mut instance.database().await)
+        .await
+        .expect("mark it for purge");
+    let jpeg = blake3_hex(&fixture("plain.jpg"));
+    let (_, body) = instance
+        .send(exists_request(
+            &instance.session,
+            &json!({ "hashes": [jpeg] }),
+        ))
+        .await;
+    assert_eq!(body["items"][0]["state"], "missing", "{body}");
+
+    let (response, second) = instance.upload(QUERY, fixture("plain.jpg")).await;
+    assert_eq!(response.status(), StatusCode::CREATED, "{second}");
+    assert_ne!(second["id"], first["id"], "a new asset");
+    let (response, body) = instance.upload(QUERY, fixture("plain.jpg")).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(body["errors"][0]["asset_id"], second["id"], "{body}");
+}
+
+#[tokio::test]
 async fn concurrent_uploads_of_the_same_bytes_store_one() {
     let instance = Instance::new().await;
     let bytes = fixture("plain.jpg");

@@ -558,6 +558,66 @@ async fn only_the_owner_sees_an_asset() {
 }
 
 #[tokio::test]
+async fn an_asset_marked_for_purge_does_not_exist() {
+    let instance = Instance::new().await;
+    let id = instance.ready().await;
+    instance
+        .original(id, b"an original", "José.jpg", "jpeg")
+        .await;
+    assert_eq!(instance.get(&thumb_url(id)).await.status, StatusCode::OK);
+    sqlx::query("UPDATE assets SET purging = 1 WHERE id = ?")
+        .bind(id.as_bytes().as_slice())
+        .execute(&mut instance.database().await)
+        .await
+        .expect("mark it for purge");
+    for path in [
+        format!("/api/v1/assets/{id}"),
+        format!("/api/v1/assets/{id}/thumb"),
+        thumb_url(id),
+        format!("/api/v1/assets/{id}/preview?v={}", hash(PREVIEW)),
+        format!("/api/v1/assets/{id}/original"),
+    ] {
+        let answer = instance.get(&path).await;
+        assert_eq!(answer.status, StatusCode::NOT_FOUND, "{path}");
+    }
+    for path in [
+        "/api/v1/timeline/buckets",
+        "/api/v1/timeline/buckets/2024-06",
+    ] {
+        assert_eq!(
+            instance.get(path).await.json()["items"],
+            json!([]),
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_timeline_leaves_out_archived_and_trashed_assets() {
+    let instance = Instance::new().await;
+    let shown = instance.asset(DATE).await;
+    for update in [
+        "UPDATE assets SET archived = 1 WHERE id = ?",
+        "UPDATE assets SET trashed_at = 1 WHERE id = ?",
+    ] {
+        let id = instance.asset(DATE).await;
+        sqlx::query(update)
+            .bind(id.as_bytes().as_slice())
+            .execute(&mut instance.database().await)
+            .await
+            .expect("set the flag");
+    }
+    assert_eq!(
+        instance.get("/api/v1/timeline/buckets").await.json(),
+        json!({ "items": [{ "month": "2024-06", "count": 1 }] })
+    );
+    assert_eq!(
+        instance.get("/api/v1/timeline/buckets/2024-06").await.ids(),
+        [shown.to_string()]
+    );
+}
+
+#[tokio::test]
 async fn the_detail_is_what_the_viewer_needs() {
     let instance = Instance::new().await;
     let id = instance.asset(DATE).await;

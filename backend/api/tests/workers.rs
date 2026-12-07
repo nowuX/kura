@@ -503,6 +503,46 @@ async fn a_job_without_an_original_fails() {
 }
 
 #[tokio::test]
+async fn a_job_never_reads_an_original_marked_for_purge() {
+    let instance = Instance::new().await;
+    instance.content(1).await;
+    instance
+        .execute("UPDATE assets SET purging = 1 WHERE content_hash = ?", 1)
+        .await;
+    instance.enqueue(1).await;
+    instance.waiting("w").await.abort();
+    let (_, _, error) = instance.row().await;
+    assert_eq!(
+        error.as_deref(),
+        Some("the content has no original"),
+        "its only copy is being purged"
+    );
+}
+
+#[tokio::test]
+async fn a_job_reads_a_copy_not_marked_for_purge() {
+    let instance = Instance::new().await;
+    instance.content(1).await;
+    instance
+        .execute("UPDATE assets SET purging = 1 WHERE content_hash = ?", 1)
+        .await;
+    let mut database = instance.database().await;
+    sqlx::query(
+        "INSERT INTO assets (id, user_id, content_hash, key, file_name, search_text, size,
+             width, height, uploaded_at, captured_at, captured_at_file)
+         VALUES (?, zeroblob(16), ?, 'library/u/kept.png', 'a.png', 'a.png', 1, 2, 3, 0,
+             '2024-06-15T10:30:05.250', '2024-06-15T10:30:05.250')",
+    )
+    .bind(Id::generate().as_bytes().as_slice())
+    .bind([1_u8; 32].as_slice())
+    .execute(&mut database)
+    .await
+    .expect("insert a second copy");
+    instance.enqueue(1).await;
+    assert_eq!(instance.claim("w").await.key.as_str(), "library/u/kept.png");
+}
+
+#[tokio::test]
 async fn a_claim_waits_for_a_job() {
     let instance = Instance::new().await;
     let claim = instance.waiting("w").await;

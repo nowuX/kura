@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT lower(hex(content_hash)) AS \"hash!: String\", id AS \"id: Vec<u8>\"\n               FROM assets\n               WHERE user_id = ? AND content_hash IN (SELECT unhex(value) FROM json_each(?))",
+  "query": "SELECT lower(hex(content_hash)) AS \"hash!: String\", id AS \"id: Vec<u8>\"\n               FROM assets\n               WHERE user_id = ? AND content_hash IN (SELECT unhex(value) FROM json_each(?))\n                 AND purging = 0",
   "describe": {
     "columns": [
       {
@@ -29,5 +29,5 @@
       false
     ]
   },
-  "hash": "b40266080156db8a81054963618925779d0a915c7efde1557974a0178d22242a"
+  "hash": "ebd7155ed8f1d00807c7c65056076559244a51e27afbeddfede5fc51adfe5aab"
 }
