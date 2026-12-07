@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import type { Asset, BucketPage } from "@/api/types.gen";
+import type { BucketItem, BucketPage } from "@/api/types.gen";
 import { findRun } from "./run";
 
 interface Library {
@@ -8,7 +8,7 @@ interface Library {
 
 const MONTHS = ["2025-03", "2025-02", "2025-01"];
 
-function asset(id: string): Asset {
+function asset(id: string): BucketItem {
   return {
     id,
     captured_at: "2025-01-01T10:00:00.000",
@@ -16,6 +16,8 @@ function asset(id: string): Asset {
     height: 3,
     type: "photo",
     state: "ready",
+    favorite: false,
+    archived: false,
   };
 }
 

@@ -35,7 +35,7 @@ pub use assets::{
 };
 pub use bulk::{BulkAction, BulkOutcome, BulkTarget, Trashed};
 pub use queue::{Claim, ClaimedJob, CodecOutcome, Enqueued, FailedJob, LeasedJob, NewJob, Swept};
-pub use timeline::{Month, MonthCount, Position, TimelineItem};
+pub use timeline::{Month, MonthCount, Position, SortValue, TimelineItem, View, ViewItem};
 
 /// The schema migrations, embedded in the binary.
 static MIGRATIONS: Migrator = sqlx::migrate!("./migrations");

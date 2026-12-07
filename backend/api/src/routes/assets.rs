@@ -126,6 +126,16 @@ impl From<Stored> for Asset {
     }
 }
 
+/// An instant in Unix milliseconds as RFC 3339 in UTC, with milliseconds.
+///
+/// # Errors
+///
+/// `500 server.internal` for one outside the times jiff holds.
+pub fn utc_instant(millis: i64) -> Result<String, ApiError> {
+    let time = Timestamp::from_millisecond(millis).map_err(ApiError::internal)?;
+    Ok(format!("{time:.3}"))
+}
+
 /// What the viewer needs of an asset beyond its timeline item.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct AssetDetail {
@@ -140,6 +150,14 @@ pub struct AssetDetail {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub preview_v: Option<String>,
+    pub favorite: bool,
+    pub archived: bool,
+    /// In the trash.
+    pub trashed: bool,
+    /// When it was trashed, RFC 3339 in UTC; only while it is in the trash.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub trashed_at: Option<String>,
 }
 
 /// One asset's detail.
@@ -170,14 +188,16 @@ pub async fn detail(
         .await
         .map_err(ApiError::internal)?
         .ok_or(access::Refused::NotFound)?;
-    let uploaded_at =
-        Timestamp::from_millisecond(detail.uploaded_at).map_err(ApiError::internal)?;
     Ok(Json(AssetDetail {
         file_name: detail.file_name,
         kind: detail.format.into(),
         captured_at: detail.captured_at,
-        uploaded_at: format!("{uploaded_at:.3}"),
+        uploaded_at: utc_instant(detail.uploaded_at)?,
         preview_v: detail.preview_hash,
+        favorite: detail.favorite,
+        archived: detail.archived,
+        trashed: detail.trashed_at.is_some(),
+        trashed_at: detail.trashed_at.map(utc_instant).transpose()?,
     }))
 }
 

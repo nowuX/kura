@@ -145,6 +145,15 @@ impl Instance {
         id
     }
 
+    /// Runs `sql` with the asset's id as its parameter.
+    async fn update(&self, id: Id, sql: &'static str) {
+        sqlx::query(sql)
+            .bind(id.as_bytes().as_slice())
+            .execute(&mut self.database().await)
+            .await
+            .expect("update the asset");
+    }
+
     /// A video asset of that format and duration.
     async fn video(&self, captured_at: &str, format: &str, duration: Option<i64>) -> Id {
         let id = self.asset(captured_at).await;
@@ -627,10 +636,25 @@ async fn the_detail_is_what_the_viewer_needs() {
         "type": "photo",
         "captured_at": DATE,
         "uploaded_at": "2024-06-15T10:30:05.250Z",
+        "favorite": false,
+        "archived": false,
+        "trashed": false,
     });
     assert_eq!(instance.get(&path).await.json(), expected);
     instance.complete(id, THUMB, PREVIEW).await;
     expected["preview_v"] = hash(PREVIEW).into();
+    assert_eq!(instance.get(&path).await.json(), expected);
+    // 2024-07-01T00:00:00.000Z.
+    instance
+        .update(
+            id,
+            "UPDATE assets SET favorite = 1, archived = 1, trashed_at = 1719792000000 WHERE id = ?",
+        )
+        .await;
+    expected["favorite"] = true.into();
+    expected["archived"] = true.into();
+    expected["trashed"] = true.into();
+    expected["trashed_at"] = "2024-07-01T00:00:00.000Z".into();
     assert_eq!(instance.get(&path).await.json(), expected);
     for path in [
         format!("/api/v1/assets/{}", Id::generate()),
@@ -693,6 +717,8 @@ async fn items_carry_their_state() {
             "height": 30,
             "type": "photo",
             "state": state,
+            "favorite": false,
+            "archived": false,
         })
     };
     let mut ready = item(ready, "2024-06-02T00:00:00.000", "ready");
@@ -781,6 +807,320 @@ async fn malformed_months_and_cursors_are_named() {
         let body: Value = serde_json::from_slice(&answer.body).expect("json");
         assert_eq!(body["errors"][0]["code"], "request.invalid", "{path}");
         assert_eq!(body["errors"][0]["field"], field, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn each_view_shows_its_assets() {
+    let instance = Instance::new().await;
+    let plain = instance.asset("2024-06-05T00:00:00.000").await;
+    let favorite = instance.asset("2024-06-04T00:00:00.000").await;
+    instance
+        .update(favorite, "UPDATE assets SET favorite = 1 WHERE id = ?")
+        .await;
+    let archived = instance.asset("2024-05-03T00:00:00.000").await;
+    let archived_favorite = instance.asset("2024-05-02T00:00:00.000").await;
+    instance
+        .update(archived, "UPDATE assets SET archived = 1 WHERE id = ?")
+        .await;
+    instance
+        .update(
+            archived_favorite,
+            "UPDATE assets SET archived = 1, favorite = 1 WHERE id = ?",
+        )
+        .await;
+    // Trashed on 2024-07-01T00:00:00.000Z, whatever its flags.
+    let trashed = instance.asset("2024-06-01T00:00:00.000").await;
+    instance
+        .update(
+            trashed,
+            "UPDATE assets SET favorite = 1, archived = 1, trashed_at = 1719792000000 WHERE id = ?",
+        )
+        .await;
+    let purging = instance.asset("2024-06-01T00:00:00.000").await;
+    instance
+        .update(
+            purging,
+            "UPDATE assets SET trashed_at = 1719792000000, purging = 1 WHERE id = ?",
+        )
+        .await;
+
+    // Every test asset was uploaded on 2024-06-15 UTC.
+    for (view, months, ids) in [
+        ("", vec![("2024-06", 2)], vec![plain, favorite]),
+        ("favorites", vec![("2024-06", 1)], vec![favorite]),
+        (
+            "archive",
+            vec![("2024-05", 2)],
+            vec![archived, archived_favorite],
+        ),
+        ("recent", vec![("2024-06", 2)], vec![favorite, plain]),
+        ("trash", vec![("2024-07", 1)], vec![trashed]),
+    ] {
+        let query = if view.is_empty() {
+            String::new()
+        } else {
+            format!("?view={view}")
+        };
+        let items: Vec<Value> = months
+            .iter()
+            .map(|(month, count)| json!({ "month": month, "count": count }))
+            .collect();
+        assert_eq!(
+            instance
+                .get(&format!("/api/v1/timeline/buckets{query}"))
+                .await
+                .json(),
+            json!({ "items": items }),
+            "{view}"
+        );
+        let (month, _) = months[0];
+        let mut expected: Vec<String> = ids.iter().map(Id::to_string).collect();
+        if view == "recent" {
+            // Same upload time: newest id first.
+            expected.sort_unstable_by(|a, b| b.cmp(a));
+        }
+        let page = instance
+            .get(&format!("/api/v1/timeline/buckets/{month}{query}"))
+            .await;
+        assert_eq!(page.ids(), expected, "{view}");
+        let flags: Vec<(bool, bool)> = page.json()["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .map(|item| {
+                let flag = |name: &str| item[name].as_bool().expect(name);
+                (flag("favorite"), flag("archived"))
+            })
+            .collect();
+        let expected_flags: Vec<(bool, bool)> = ids
+            .iter()
+            .map(|id| match *id {
+                id if id == favorite => (true, false),
+                id if id == archived => (false, true),
+                id if id == archived_favorite || id == trashed => (true, true),
+                _ => (false, false),
+            })
+            .collect();
+        if view != "recent" {
+            assert_eq!(flags, expected_flags, "{view}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn recent_and_trash_group_by_their_utc_month_and_add_their_instant() {
+    let instance = Instance::new().await;
+    // Captured in 2020, uploaded on the last millisecond of May 2024 UTC and
+    // on the first of June.
+    let may = instance.asset("2020-01-01T00:00:00.000").await;
+    instance
+        .update(
+            may,
+            "UPDATE assets SET uploaded_at = 1717199999999 WHERE id = ?",
+        )
+        .await;
+    let june = instance.asset("2020-01-02T00:00:00.000").await;
+    instance
+        .update(
+            june,
+            "UPDATE assets SET uploaded_at = 1717200000000 WHERE id = ?",
+        )
+        .await;
+    assert_eq!(
+        instance
+            .get("/api/v1/timeline/buckets?view=recent")
+            .await
+            .json(),
+        json!({ "items": [
+            { "month": "2024-06", "count": 1 },
+            { "month": "2024-05", "count": 1 },
+        ]})
+    );
+    let page = instance
+        .get("/api/v1/timeline/buckets/2024-05?view=recent")
+        .await
+        .json();
+    assert_eq!(page["items"][0]["id"], may.to_string());
+    assert_eq!(page["items"][0]["uploaded_at"], "2024-05-31T23:59:59.999Z");
+    assert_eq!(page["items"][0].get("trashed_at"), None);
+
+    // Trashed in that order: what was deleted last comes first.
+    instance
+        .update(
+            may,
+            "UPDATE assets SET trashed_at = 1717200000001 WHERE id = ?",
+        )
+        .await;
+    instance
+        .update(
+            june,
+            "UPDATE assets SET trashed_at = 1717200000000 WHERE id = ?",
+        )
+        .await;
+    let page = instance
+        .get("/api/v1/timeline/buckets/2024-06?view=trash")
+        .await
+        .json();
+    let items = page["items"].as_array().expect("items");
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["id"], may.to_string());
+    assert_eq!(items[0]["trashed_at"], "2024-06-01T00:00:00.001Z");
+    assert_eq!(items[1]["trashed_at"], "2024-06-01T00:00:00.000Z");
+    assert_eq!(items[0].get("uploaded_at"), None);
+    assert_eq!(
+        instance
+            .get("/api/v1/timeline/buckets?view=recent")
+            .await
+            .json(),
+        json!({ "items": [] }),
+        "trashed assets are not recent"
+    );
+}
+
+#[tokio::test]
+async fn the_trash_is_paged_by_its_own_order_with_ties_by_id() {
+    let instance = Instance::new().await;
+    let mut ids: Vec<Id> = (0..1001).map(|_| Id::generate()).collect();
+    let mut database = instance.database().await;
+    let mut transaction = database.begin().await.expect("begin");
+    for id in &ids {
+        insert_asset(&mut transaction, *id, instance.owner, DATE).await;
+    }
+    // One bulk trash on 2024-06-20T00:00:00.000Z.
+    sqlx::query("UPDATE assets SET trashed_at = 1718841600000")
+        .execute(&mut *transaction)
+        .await
+        .expect("trash them");
+    transaction.commit().await.expect("commit");
+    let last = instance.asset(DATE).await;
+    instance
+        .update(
+            last,
+            "UPDATE assets SET trashed_at = 1718841600001 WHERE id = ?",
+        )
+        .await;
+    ids.sort();
+    let expected: Vec<String> = std::iter::once(last)
+        .chain(ids.into_iter().rev())
+        .map(|id| id.to_string())
+        .collect();
+
+    let bucket = "/api/v1/timeline/buckets/2024-06?view=trash";
+    let first = instance.get(bucket).await;
+    let cursor = first.json()["next_cursor"]
+        .as_str()
+        .expect("a next page")
+        .to_owned();
+    let second = instance.get(&format!("{bucket}&cursor={cursor}")).await;
+    assert_eq!(second.json()["next_cursor"], Value::Null);
+    let seen: Vec<String> = first.ids().into_iter().chain(second.ids()).collect();
+    assert_eq!(seen, expected);
+
+    // A capture date cursor is not one of the trash.
+    let answer = instance
+        .get(&format!("{bucket}&cursor={DATE}_{}", Id::generate()))
+        .await;
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn recently_added_is_paged_by_upload_time_with_ties_by_id() {
+    let instance = Instance::new().await;
+    // Every test asset was uploaded at the same instant.
+    let mut ids: Vec<Id> = (0..1001).map(|_| Id::generate()).collect();
+    let mut database = instance.database().await;
+    let mut transaction = database.begin().await.expect("begin");
+    for id in &ids {
+        insert_asset(
+            &mut transaction,
+            *id,
+            instance.owner,
+            "2020-01-01T00:00:00.000",
+        )
+        .await;
+    }
+    transaction.commit().await.expect("commit");
+    let earlier = instance.asset(DATE).await;
+    instance
+        .update(
+            earlier,
+            "UPDATE assets SET uploaded_at = 1718447405249 WHERE id = ?",
+        )
+        .await;
+    ids.sort();
+    let expected: Vec<String> = ids
+        .into_iter()
+        .rev()
+        .chain([earlier])
+        .map(|id| id.to_string())
+        .collect();
+
+    let bucket = "/api/v1/timeline/buckets/2024-06?view=recent";
+    let first = instance.get(bucket).await;
+    let cursor = first.json()["next_cursor"]
+        .as_str()
+        .expect("a next page")
+        .to_owned();
+    let second = instance.get(&format!("{bucket}&cursor={cursor}")).await;
+    assert_eq!(second.json()["next_cursor"], Value::Null);
+    let seen: Vec<String> = first.ids().into_iter().chain(second.ids()).collect();
+    assert_eq!(seen, expected);
+}
+
+#[tokio::test]
+async fn instants_at_the_edges_of_time_fall_in_their_month() {
+    let instance = Instance::new().await;
+    // 1969-12-31T23:59:59.999Z.
+    let id = instance.asset(DATE).await;
+    instance
+        .update(id, "UPDATE assets SET trashed_at = -1 WHERE id = ?")
+        .await;
+    assert_eq!(
+        instance
+            .get("/api/v1/timeline/buckets?view=trash")
+            .await
+            .json(),
+        json!({ "items": [{ "month": "1969-12", "count": 1 }] })
+    );
+    let page = instance
+        .get("/api/v1/timeline/buckets/1969-12?view=trash")
+        .await;
+    assert_eq!(page.ids(), [id.to_string()]);
+    assert_eq!(
+        page.json()["items"][0]["trashed_at"],
+        "1969-12-31T23:59:59.999Z"
+    );
+
+    // 10000-01-01T00:00:00.000Z is past 9999-12.
+    let answer = instance
+        .get(&format!(
+            "/api/v1/timeline/buckets/9999-12?view=recent&cursor=253402300800000_{id}"
+        ))
+        .await;
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+    let answer = instance
+        .get(&format!(
+            "/api/v1/timeline/buckets/9999-12?view=recent&cursor=253402300799999_{id}"
+        ))
+        .await;
+    assert_eq!(answer.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn an_unknown_view_is_named() {
+    let instance = Instance::new().await;
+    for view in ["timeline", "search", "album", "Trash", ""] {
+        for path in [
+            format!("/api/v1/timeline/buckets?view={view}"),
+            format!("/api/v1/timeline/buckets/2024-06?view={view}"),
+        ] {
+            let answer = instance.get(&path).await;
+            assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{path}");
+            let body: Value = serde_json::from_slice(&answer.body).expect("json");
+            assert_eq!(body["errors"][0]["code"], "request.invalid", "{path}");
+            assert_eq!(body["errors"][0]["field"], "view", "{path}");
+        }
     }
 }
 

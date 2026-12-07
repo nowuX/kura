@@ -33,7 +33,7 @@ use crate::{
         timeline::bucket,
         events::events,
     ),
-    components(schemas(ErrorBody, ErrorEntry))
+    components(schemas(ErrorBody, ErrorEntry, timeline::ViewName))
 )]
 pub struct ApiDoc;
 

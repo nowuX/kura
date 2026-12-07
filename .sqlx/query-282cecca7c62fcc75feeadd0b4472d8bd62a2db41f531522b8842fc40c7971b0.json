@@ -1,0 +1,28 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT strftime('%Y-%m', a.trashed_at / 1000 - (a.trashed_at % 1000 < 0), 'unixepoch') AS \"month!: String\", COUNT(*) AS \"count!: u32\"\n               FROM assets a\n               WHERE a.user_id = ? AND a.trashed_at IS NOT NULL AND a.purging = 0\n               GROUP BY 1 ORDER BY 1 DESC",
+  "describe": {
+    "columns": [
+      {
+        "name": "month!: String",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "name": "count!: u32",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "282cecca7c62fcc75feeadd0b4472d8bd62a2db41f531522b8842fc40c7971b0"
+}

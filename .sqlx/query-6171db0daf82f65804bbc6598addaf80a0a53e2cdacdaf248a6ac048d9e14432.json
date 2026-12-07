@@ -1,0 +1,165 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT a.id, a.captured_at, a.uploaded_at, a.trashed_at,\n                      a.width AS \"width: u32\", a.height AS \"height: u32\",\n                      a.duration AS \"duration: u64\", a.favorite AS \"favorite: bool\",\n                      a.archived AS \"archived: bool\", c.format, c.thumb_key, c.thumbhash,\n                      EXISTS (\n                          SELECT 1 FROM jobs j\n                          WHERE j.content_hash = a.content_hash AND j.stage = ?\n                            AND j.state = 'failed'\n                      ) AS \"job_failed!: bool\"\n               FROM assets a JOIN contents c ON c.hash = a.content_hash\n               WHERE a.user_id = ? AND a.archived = 0 AND a.trashed_at IS NULL AND a.purging = 0\n                 AND a.uploaded_at >= ? AND (a.uploaded_at, a.id) < (?, ?)\n               ORDER BY a.uploaded_at DESC, a.id DESC LIMIT ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "captured_at",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "captured_at"
+          }
+        }
+      },
+      {
+        "name": "uploaded_at",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "uploaded_at"
+          }
+        }
+      },
+      {
+        "name": "trashed_at",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "trashed_at"
+          }
+        }
+      },
+      {
+        "name": "width: u32",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "width"
+          }
+        }
+      },
+      {
+        "name": "height: u32",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "height"
+          }
+        }
+      },
+      {
+        "name": "duration: u64",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "duration"
+          }
+        }
+      },
+      {
+        "name": "favorite: bool",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "favorite"
+          }
+        }
+      },
+      {
+        "name": "archived: bool",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "archived"
+          }
+        }
+      },
+      {
+        "name": "format",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "contents",
+            "name": "format"
+          }
+        }
+      },
+      {
+        "name": "thumb_key",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "contents",
+            "name": "thumb_key"
+          }
+        }
+      },
+      {
+        "name": "thumbhash",
+        "ordinal": 11,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "contents",
+            "name": "thumbhash"
+          }
+        }
+      },
+      {
+        "name": "job_failed!: bool",
+        "ordinal": 12,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "6171db0daf82f65804bbc6598addaf80a0a53e2cdacdaf248a6ac048d9e14432"
+}

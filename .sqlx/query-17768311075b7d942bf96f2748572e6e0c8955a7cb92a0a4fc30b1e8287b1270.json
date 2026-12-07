@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT a.file_name, a.captured_at, a.uploaded_at, c.format, c.preview_key\n             FROM assets a JOIN contents c ON c.hash = a.content_hash\n             WHERE a.id = ? AND a.purging = 0",
+  "query": "SELECT a.file_name, a.captured_at, a.uploaded_at, c.format, c.preview_key,\n                      a.favorite AS \"favorite: bool\", a.archived AS \"archived: bool\",\n                      a.trashed_at\n               FROM assets a JOIN contents c ON c.hash = a.content_hash\n               WHERE a.id = ? AND a.purging = 0",
   "describe": {
     "columns": [
       {
@@ -57,6 +57,39 @@
             "name": "preview_key"
           }
         }
+      },
+      {
+        "name": "favorite: bool",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "favorite"
+          }
+        }
+      },
+      {
+        "name": "archived: bool",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "archived"
+          }
+        }
+      },
+      {
+        "name": "trashed_at",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "trashed_at"
+          }
+        }
       }
     ],
     "parameters": {
@@ -67,8 +100,11 @@
       false,
       false,
       false,
+      true,
+      false,
+      false,
       true
     ]
   },
-  "hash": "cd17e330b39866dd7efcae6fcba7a7beb7d3c37f62afd8699db882cb5d2d0cb7"
+  "hash": "17768311075b7d942bf96f2748572e6e0c8955a7cb92a0a4fc30b1e8287b1270"
 }

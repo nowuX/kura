@@ -143,6 +143,10 @@ pub struct AssetDetail {
     pub uploaded_at: i64,
     /// The preview's hash, once there is one.
     pub preview_hash: Option<String>,
+    pub favorite: bool,
+    pub archived: bool,
+    /// Unix milliseconds, while it is in the trash.
+    pub trashed_at: Option<i64>,
 }
 
 /// The timeline months an asset is in, `YYYY-MM`.
@@ -320,9 +324,11 @@ impl Repository {
         let id = asset.id();
         let id = id.as_bytes().as_slice();
         let row = sqlx::query!(
-            "SELECT a.file_name, a.captured_at, a.uploaded_at, c.format, c.preview_key
-             FROM assets a JOIN contents c ON c.hash = a.content_hash
-             WHERE a.id = ? AND a.purging = 0",
+            r#"SELECT a.file_name, a.captured_at, a.uploaded_at, c.format, c.preview_key,
+                      a.favorite AS "favorite: bool", a.archived AS "archived: bool",
+                      a.trashed_at
+               FROM assets a JOIN contents c ON c.hash = a.content_hash
+               WHERE a.id = ? AND a.purging = 0"#,
             id,
         )
         .fetch_optional(&self.reader)
@@ -335,6 +341,9 @@ impl Repository {
                 captured_at: row.captured_at,
                 uploaded_at: row.uploaded_at,
                 preview_hash: preview.map(|preview| preview.hash),
+                favorite: row.favorite,
+                archived: row.archived,
+                trashed_at: row.trashed_at,
             })
         })
         .transpose()
@@ -383,9 +392,9 @@ impl Repository {
         let ids = json_ids(assets.iter().map(|asset| asset.id()))?;
         let rows = sqlx::query!(
             r#"SELECT a.id, substr(a.captured_at, 1, 7) AS "capture_month!: String",
-                      strftime('%Y-%m', a.uploaded_at / 1000, 'unixepoch')
+                      strftime('%Y-%m', a.uploaded_at / 1000 - (a.uploaded_at % 1000 < 0), 'unixepoch')
                           AS "upload_month!: String",
-                      strftime('%Y-%m', a.trashed_at / 1000, 'unixepoch')
+                      strftime('%Y-%m', a.trashed_at / 1000 - (a.trashed_at % 1000 < 0), 'unixepoch')
                           AS "trashed_month?: String"
                FROM json_each(?) ids JOIN assets a ON a.id = unhex(ids.value, '-')
                WHERE a.purging = 0"#,

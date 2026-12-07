@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT substr(captured_at, 1, 7) AS \"month!: String\", COUNT(*) AS \"count!: u32\"\n               FROM assets\n               WHERE user_id = ? AND archived = 0 AND trashed_at IS NULL AND purging = 0\n               GROUP BY 1 ORDER BY 1 DESC",
+  "query": "SELECT substr(a.captured_at, 1, 7) AS \"month!: String\", COUNT(*) AS \"count!: u32\"\n               FROM assets a\n               WHERE a.user_id = ? AND a.archived = 1 AND a.trashed_at IS NULL AND a.purging = 0\n               GROUP BY 1 ORDER BY 1 DESC",
   "describe": {
     "columns": [
       {
@@ -24,5 +24,5 @@
       false
     ]
   },
-  "hash": "ae49d9092811f686e6c12da308e1801dcbf71fc23ee57304679cfb1218077a4e"
+  "hash": "fc24e85c504566f207d234a1312d23a6f771917487e6d8579f9b4f4e74bc5acc"
 }
