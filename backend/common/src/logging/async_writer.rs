@@ -8,9 +8,10 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
-        mpsc::{self, Receiver, SyncSender},
+        mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError},
     },
     thread::{self, JoinHandle},
+    time::{Duration, Instant},
 };
 
 use tracing_subscriber::fmt::MakeWriter;
@@ -24,6 +25,11 @@ const WRITER_BUF_CAPACITY: usize = 64 * 1024;
 /// Maximum queued entries drained before flushing and reporting any drops,
 /// so a continuous flood still flushes output and surfaces drop warnings.
 const MAX_DRAIN_BATCH: usize = 1024;
+/// How long shutdown waits for queued entries to be written; past it, a
+/// stalled output loses them instead of holding the process at exit.
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
+/// How often shutdown retries a full queue.
+const SHUTDOWN_RETRY: Duration = Duration::from_millis(1);
 
 #[derive(Debug)]
 enum Message {
@@ -47,11 +53,15 @@ pub(super) struct EventWriter<'a> {
     buffer: Vec<u8>,
 }
 
-/// Keeps the background writer thread alive until dropped, then flushes all
-/// queued log entries and joins the thread.
+/// Keeps the background writer thread alive until dropped, then flushes the
+/// queued log entries and joins the thread, waiting at most
+/// [`SHUTDOWN_TIMEOUT`].
 #[derive(Debug)]
 pub(super) struct Guard {
     sender: SyncSender<Message>,
+    dropped: Arc<AtomicU64>,
+    /// Disconnects when the writer thread ends.
+    done: Receiver<()>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -68,17 +78,23 @@ fn start_with_capacity<W: Write + Send + 'static>(
     let (sender, receiver) = mpsc::sync_channel(capacity);
     let dropped = Arc::new(AtomicU64::new(0));
     let thread_dropped = Arc::clone(&dropped);
+    let (done_sender, done) = mpsc::channel::<()>();
     let handle = thread::Builder::new()
         .name("kura-log".to_owned())
-        .spawn(move || run(receiver, &thread_dropped, writer))
+        .spawn(move || {
+            let _done = done_sender;
+            run(receiver, &thread_dropped, writer, capacity);
+        })
         .expect("starting the background log writer thread");
     (
         AsyncMakeWriter {
             sender: sender.clone(),
-            dropped,
+            dropped: Arc::clone(&dropped),
         },
         Guard {
             sender,
+            dropped,
+            done,
             thread: Some(handle),
         },
     )
@@ -128,9 +144,35 @@ impl Drop for EventWriter<'_> {
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        let _ = self.sender.send(Message::Shutdown);
+        let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
+        let mut message = Message::Shutdown;
+        while let Err(TrySendError::Full(back)) = self.sender.try_send(message) {
+            if Instant::now() >= deadline {
+                break;
+            }
+            message = back;
+            thread::sleep(SHUTDOWN_RETRY);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let stalled = matches!(
+            self.done.recv_timeout(remaining),
+            Err(RecvTimeoutError::Timeout)
+        );
+        // A stalled output may be stderr too, and writing to it would block:
+        // the queued entries are then lost without a report.
+        if stalled {
+            return;
+        }
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
+        }
+        // Entries lost after the writer thread stopped reporting them.
+        let lost = self.dropped.swap(0, Ordering::Relaxed);
+        if lost > 0 {
+            let _ = writeln!(
+                io::stderr(),
+                "WARN async-logging: dropped {lost} log entries"
+            );
         }
     }
 }
@@ -147,7 +189,7 @@ fn flush_dropped<W: Write>(out: &mut BufWriter<W>, dropped: &AtomicU64) -> io::R
     clippy::needless_pass_by_value,
     reason = "moving the receiver ensures it drops immediately on write failure"
 )]
-fn run<W: Write>(receiver: Receiver<Message>, dropped: &AtomicU64, writer: W) {
+fn run<W: Write>(receiver: Receiver<Message>, dropped: &AtomicU64, writer: W, capacity: usize) {
     let mut out = BufWriter::with_capacity(WRITER_BUF_CAPACITY, writer);
     while let Ok(first) = receiver.recv() {
         let mut shutdown = false;
@@ -179,6 +221,14 @@ fn run<W: Write>(receiver: Receiver<Message>, dropped: &AtomicU64, writer: W) {
             }
         }
         if shutdown {
+            // Entries sent while shutting down, at most one full queue.
+            for next in receiver.try_iter().take(capacity) {
+                if let Message::Line(bytes) = next
+                    && out.write_all(&bytes).is_err()
+                {
+                    return;
+                }
+            }
             let _ = flush_dropped(&mut out, dropped);
             let _ = out.flush();
             return;
@@ -403,6 +453,26 @@ mod tests {
                 "WARN async-logging: dropped 5 log entries",
             ],
             "accepted entries and dropped summary written before exit"
+        );
+    }
+
+    #[test]
+    fn shutdown_gives_up_on_a_stalled_output() {
+        let sink = BlockingSink::default();
+        let (writer, guard) = start_with_capacity(sink.clone(), 2);
+
+        write_entry(&writer, b"first\n");
+        sink.wait_until_blocked();
+        write_entry(&writer, b"queued-1\n");
+        write_entry(&writer, b"queued-2\n");
+
+        let started = Instant::now();
+        drop(guard);
+        let waited = started.elapsed();
+        sink.release();
+        assert!(
+            waited >= SHUTDOWN_TIMEOUT && waited < SHUTDOWN_TIMEOUT * 3,
+            "shutdown waits about {SHUTDOWN_TIMEOUT:?} for a stalled output, waited {waited:?}"
         );
     }
 

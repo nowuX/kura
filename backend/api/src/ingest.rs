@@ -260,7 +260,8 @@ pub(crate) type UploadBench = Bench<UploadStage>;
 
 /// Everything after the bytes: checks the file, commits it to `library/` and
 /// records it. A refused upload leaves nothing behind. Run it in its own task:
-/// dropped halfway, it could leave a file in `library/` with no row.
+/// dropped halfway, it could leave a file in `library/` with no row. Stage
+/// timings go into `bench`.
 ///
 /// # Errors
 ///
@@ -271,25 +272,7 @@ pub(crate) type UploadBench = Bench<UploadStage>;
 /// # Panics
 ///
 /// Never in practice: a UUIDv7 carries a valid time.
-pub async fn finalize(
-    state: &AppState,
-    received: Received,
-    upload: Upload,
-) -> Result<Stored, Refused> {
-    finalize_with_bench(state, received, upload, UploadBench::start()).await
-}
-
-/// [`finalize`] recording stage timings into `bench` when `bench-timing` is
-/// enabled.
-///
-/// # Errors
-///
-/// Same as [`finalize`].
-///
-/// # Panics
-///
-/// Never in practice: a UUIDv7 carries a valid time.
-pub(crate) async fn finalize_with_bench(
+pub(crate) async fn finalize(
     state: &AppState,
     received: Received,
     upload: Upload,

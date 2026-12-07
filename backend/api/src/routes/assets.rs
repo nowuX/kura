@@ -351,7 +351,7 @@ async fn store_upload(state: &AppState, auth: Auth, request: Request) -> Result<
         let state = state.clone();
         async move {
             let _reservation = reservation;
-            ingest::finalize_with_bench(&state, received, upload, bench).await
+            ingest::finalize(&state, received, upload, bench).await
         }
     };
     tokio::spawn(REQUEST_ID.scope(request_id(), finalize))

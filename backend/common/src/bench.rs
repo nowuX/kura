@@ -29,6 +29,11 @@ use std::{
     time::Instant,
 };
 
+/// Whether `bench-timing` is on in this crate. Crates that depend on `common`
+/// check this instead of their own feature, so a build that turns on only
+/// `common`'s, through feature unification, still times every stage.
+pub const ENABLED: bool = cfg!(feature = "bench-timing");
+
 /// Stage identifier for a fixed-size stack-allocated [`Bench`] collector.
 pub trait Stage: Copy + Send {
     /// Fixed-size array of microsecond counters for this pipeline's stages.

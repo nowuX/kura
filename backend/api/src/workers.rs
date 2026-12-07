@@ -259,10 +259,7 @@ async fn fail(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Stores a result: its derived files are linked and committed while the
-/// writer connection is held, and only if the lease is still active and the
-/// disk above the free-space reserve, so a rejected result leaves nothing
-/// behind.
+/// Stages timed while storing a result.
 #[derive(Clone, Copy, Debug)]
 enum ResultStage {
     StoreDerived,
@@ -280,6 +277,10 @@ impl BenchStage for ResultStage {
     }
 }
 
+/// Stores a result: its derived files are linked and committed while the
+/// writer connection is held, and only if the lease is still active and the
+/// disk above the free-space reserve, so a rejected result leaves nothing
+/// behind.
 async fn result(
     State(workers): State<Workers>,
     Path(id): Path<Id>,

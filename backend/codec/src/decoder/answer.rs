@@ -1,33 +1,27 @@
 //! What the decoder writes to its standard output when it succeeds: the JSON
 //! payload and the thumbnail, each after its length, and then the preview.
 
-use common::worker::CodecResult;
+use common::{bench, worker::CodecResult};
 
 use crate::images::{DecodeBench, Derived};
 
-#[cfg(feature = "bench-timing")]
 const TIMING_BYTES: usize = 5 * size_of::<u64>();
 
 /// Writes an answer, prepending serialized stage timings when `bench-timing`
 /// is enabled.
 pub(super) fn encode(derived: &Derived, bench: &DecodeBench) -> serde_json::Result<Vec<u8>> {
     let body = encode_body(derived)?;
-    #[cfg(not(feature = "bench-timing"))]
-    {
-        let _ = bench;
-        Ok(body)
+    if !bench::ENABLED {
+        return Ok(body);
     }
-    #[cfg(feature = "bench-timing")]
-    {
-        let mut bytes = Vec::with_capacity(TIMING_BYTES + body.len());
-        bench.with_slots(|slots| {
-            for value in slots {
-                bytes.extend_from_slice(&value.to_le_bytes());
-            }
-        });
-        bytes.extend_from_slice(&body);
-        Ok(bytes)
-    }
+    let mut bytes = Vec::with_capacity(TIMING_BYTES + body.len());
+    bench.with_slots(|slots| {
+        for value in slots {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+    });
+    bytes.extend_from_slice(&body);
+    Ok(bytes)
 }
 
 fn encode_body(derived: &Derived) -> serde_json::Result<Vec<u8>> {
@@ -46,19 +40,15 @@ fn encode_body(derived: &Derived) -> serde_json::Result<Vec<u8>> {
 /// Reads an answer produced by [`encode`], which a compromised decoder could
 /// have written; `None` when it is not one.
 pub(super) fn decode(bytes: &[u8]) -> Option<(Derived, DecodeBench)> {
-    #[cfg(not(feature = "bench-timing"))]
-    {
-        decode_body(bytes).map(|derived| (derived, DecodeBench::start()))
+    if !bench::ENABLED {
+        return decode_body(bytes).map(|derived| (derived, DecodeBench::start()));
     }
-    #[cfg(feature = "bench-timing")]
-    {
-        let (header, rest) = bytes.split_at_checked(TIMING_BYTES)?;
-        let (chunks, _) = header.as_chunks::<8>();
-        let raw_slots: &[[u8; 8]; 5] = chunks.try_into().ok()?;
-        let slots = raw_slots.map(u64::from_le_bytes);
-        let derived = decode_body(rest)?;
-        Some((derived, DecodeBench::from_slots(slots)))
-    }
+    let (header, rest) = bytes.split_at_checked(TIMING_BYTES)?;
+    let (chunks, _) = header.as_chunks::<8>();
+    let raw_slots: &[[u8; 8]; 5] = chunks.try_into().ok()?;
+    let slots = raw_slots.map(u64::from_le_bytes);
+    let derived = decode_body(rest)?;
+    Some((derived, DecodeBench::from_slots(slots)))
 }
 
 fn decode_body(bytes: &[u8]) -> Option<Derived> {
@@ -117,11 +107,7 @@ mod tests {
             );
         }
         assert!(decode(&[0xFF; 80]).is_none(), "lengths past the end");
-        let header_len = if cfg!(feature = "bench-timing") {
-            5 * size_of::<u64>()
-        } else {
-            0
-        };
+        let header_len = if bench::ENABLED { TIMING_BYTES } else { 0 };
         let mut malformed = vec![0_u8; header_len];
         malformed.extend_from_slice(b"\x01\0\0\0{\0\0\0\0");
         assert!(decode(&malformed).is_none(), "malformed JSON");

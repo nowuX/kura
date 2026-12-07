@@ -43,8 +43,9 @@ const PNG_FRAMING: u64 = 1024 * 1024;
 const MAX_FRAME: u64 = 128 * 1024 * 1024;
 /// Pixel count at or below which temporary frame PNGs skip zlib compression
 /// (~27 MiB max uncompressed, keeping 4 concurrent frames well within the
-/// 256 MiB `/tmp` tmpfs). Larger frames use fast zlib level 1 to prevent
-/// low-entropy decompression amplification and keep four 8K frames under 256 MiB.
+/// 256 MiB `/tmp` tmpfs). Larger frames keep ffmpeg's default compression,
+/// the setting the 8K figures of `MAX_FRAME` and design/deployment.md were
+/// measured with.
 const UNCOMPRESSED_PNG_MAX_PIXELS: u64 = 9_000_000;
 /// What ffprobe and ffmpeg read: only a local file, as MOV (which MP4 is to
 /// libavformat), never a reference to another one.
@@ -329,9 +330,9 @@ const fn png_encoding_args(pixels: u64) -> &'static [&'static str] {
         // row predictors while keeping identical 8-bit RGB pixels.
         &["-compression_level", "0", "-pred", "none"]
     } else {
-        // Fast zlib compression bounds `/tmp` use for 8K+ and low-entropy
-        // frames while keeping extraction quick.
-        &["-compression_level", "1"]
+        // ffmpeg's default compression bounds `/tmp` use for 8K and larger
+        // frames.
+        &[]
     }
 }
 
@@ -492,7 +493,7 @@ mod tests {
     }
 
     #[test]
-    fn png_compression_is_enabled_above_4k_threshold() {
+    fn png_compression_is_default_above_4k_threshold() {
         for pixels in [0, 1920 * 1080, 3840 * 2160, UNCOMPRESSED_PNG_MAX_PIXELS] {
             assert_eq!(
                 png_encoding_args(pixels),
@@ -501,10 +502,9 @@ mod tests {
             );
         }
         for pixels in [UNCOMPRESSED_PNG_MAX_PIXELS + 1, 7680 * 4320, 200_000_000] {
-            assert_eq!(
-                png_encoding_args(pixels),
-                ["-compression_level", "1"],
-                "frames above 4K threshold ({pixels} pixels) enable fast PNG compression"
+            assert!(
+                png_encoding_args(pixels).is_empty(),
+                "frames above 4K threshold ({pixels} pixels) keep ffmpeg's default PNG compression"
             );
         }
     }

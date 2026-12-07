@@ -55,31 +55,14 @@ impl Decoder {
 
     /// Starts `program decode png` on a video's frame, written to the
     /// decoder's `TMPDIR`, so the frame goes through the same image step as a
-    /// photo.
+    /// photo. How long writing `frame.png` took goes into `bench` under
+    /// `write_stage`.
     ///
     /// # Errors
     ///
     /// When its `TMPDIR` or the frame cannot be written or the process cannot
     /// be started.
-    pub async fn start_frame(
-        program: &Path,
-        max_image_pixels: u64,
-        png: Vec<u8>,
-    ) -> io::Result<Self> {
-        let max_image_pixels = max_image_pixels.to_string();
-        let arguments = ["decode", Format::Png.as_str(), &max_image_pixels];
-        Subprocess::start_with_input(program, arguments, LIMITS, "frame.png", png)
-            .await
-            .map(Self)
-    }
-
-    /// [`Decoder::start_frame`] recording how long writing `frame.png` took into
-    /// `bench` under `write_stage`.
-    ///
-    /// # Errors
-    ///
-    /// Same as [`Decoder::start_frame`].
-    pub(crate) async fn start_frame_bench<S: Stage>(
+    pub(crate) async fn start_frame<S: Stage>(
         program: &Path,
         max_image_pixels: u64,
         png: Vec<u8>,
@@ -118,16 +101,9 @@ impl Decoder {
 
     /// Reads the decoder's answer, unless `cancel` turns on first, and ends
     /// it either way: the result or why there is none, the message able to
-    /// echo bytes from the original; `None` when it was cancelled.
-    pub async fn finish(self, cancel: Cancel) -> Option<Result<Derived, String>> {
-        self.finish_with_bench(cancel)
-            .await
-            .map(|result| result.map(|(derived, _)| derived))
-    }
-
-    /// [`Decoder::finish`] also returning internal stage timings collected by
-    /// the child process.
-    pub(crate) async fn finish_with_bench(
+    /// echo bytes from the original; `None` when it was cancelled. The result
+    /// carries the stage timings the child collected.
+    pub(crate) async fn finish(
         self,
         cancel: Cancel,
     ) -> Option<Result<(Derived, DecodeBench), String>> {

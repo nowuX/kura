@@ -327,7 +327,7 @@ impl Worker {
             .measure_async(JobStage::DecodeWall, async {
                 let decoder = match frame {
                     Some(png) => {
-                        Decoder::start_frame_bench(
+                        Decoder::start_frame(
                             &self.program,
                             max_image_pixels,
                             png,
@@ -340,7 +340,7 @@ impl Worker {
                 }
                 .map_err(|error| format!("cannot start the decoder: {error}"))?;
                 decoder
-                    .finish_with_bench(cancel)
+                    .finish(cancel)
                     .await
                     .ok_or_else(|| CANCELLED.to_owned())?
             })

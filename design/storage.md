@@ -7,7 +7,7 @@
 All code addresses files by **key** (`library/01936f5e-8c2a-7b3e-9f41-5d2c8a7e1b04/2026/2026-11-17/IMG_0001.jpg`), never by filesystem path. The DB and job messages store keys. A thin facade in `common` exposes only the operations Kura needs:
 
 ```rust
-/// The local disk, over plain tokio::fs. It becomes an enum when the S3
+/// The local disk, with no storage crate. It becomes an enum when the S3
 /// backend (planned) adds a second implementation; callers do not change.
 struct Store {
     root: PathBuf,
@@ -41,8 +41,8 @@ impl Store {
 - Existence checks go to the DB, not to the store (on S3 each check would be a network round trip).
 - Read-only rules: `ro` mounts (per-service credentials once S3 exists).
 
-**`Store`** is about a hundred lines over `tokio::fs`, with no storage crate:
-- `commit`: `hard_link(staging, key)` then `remove_file(staging)`. The link fails with `EEXIST` if the key is taken, so a commit can never overwrite. Measured at **~0.3 ms, same inode, zero copy** (512 MiB file, NVMe). Parent folders are created first. On `EEXIST` the staging file stays, so the caller retries with the next name; on any other error it is deleted. After the link, `api` fsyncs the key's folder, and the parent of every folder it created, before inserting the row, so a power cut can never keep the row and lose the file's name. `commit_unique` resolves case-insensitive clashes and links in one pass under `Store`'s commit lock (using `O(1)` memory when the first candidate is free, and scanning the folder once only on a clash).
+**`Store`** works on the local disk directly, with no storage crate (`tokio::fs`, and `std::fs` on a blocking thread for the steps of a commit):
+- `commit`: `hard_link(staging, key)` then `remove_file(staging)`. The link fails with `EEXIST` if the key is taken, so a commit can never overwrite. Measured at **~0.3 ms, same inode, zero copy** (512 MiB file, NVMe). Parent folders are created first. On `EEXIST` the staging file stays, so the caller retries with the next name; on any other error it is deleted. After the link, `api` fsyncs the key's folder, and the parent of every folder it created, before inserting the row, so a power cut can never keep the row and lose the file's name. `commit_unique` links the staging file to the first of `key_with_suffix(0)`, `(1)`, … that is free ignoring case, checking and linking under `Store`'s commit lock, so two uploads never take the same name; it fsyncs the same way, and on any error the staging file is deleted.
 - `staging/` lives **inside the store root** and must be on the same filesystem as `library/` (hard links do not cross filesystems).
 - `put_derived`: writes the bytes to `staging/<uuid>`, fsyncs it, computes its BLAKE3, hard-links it to `derived/<kind>/<h[0..2]>/<h>.<ext>` (`EEXIST` = success), fsyncs that folder when the link is new, and removes the temp file. The link and the commit that references it happen while `api` holds the writer connection, like a purge's deletes ([deletion](deletion.md#trash-and-purge)). Only `api` writes `derived/`, so the files it serves are always regular files it wrote itself, never something a worker placed there.
 - **Mounts.** `link()` fails with `EXDEV` across two mount points even when both are the same filesystem, so every link stays inside one mount:
@@ -81,7 +81,7 @@ impl Store {
 
 - The layout is fixed, not configurable (a template is planned).
 - `<user id>` is the user's UUIDv7. User names never appear in paths; the DB maps each folder to its user. So a name needs no portability rules, two users' folders can never clash, and a new user never shares a deleted user's folder, whatever their names.
-- On a name clash: `<filename>_<n>.<ext>`. Two concurrent uploads resolving the same key are settled by `commit`: the second one gets `EEXIST` and retries with the next suffix. The clash check ignores case, so a copy of the library on a case-insensitive filesystem (Windows, macOS) never merges two files.
+- On a name clash: `<filename>_<n>.<ext>`. Two concurrent uploads resolving the same key are settled by `commit_unique`: the second one takes the next free suffix. The clash check ignores case, so a copy of the library on a case-insensitive filesystem (Windows, macOS) never merges two files.
 - **Filenames.** The name the client sends (web on any OS, CLI, future Android app) is first normalized to Unicode **NFC**. macOS may send decomposed names (NFD) where `ó` is two code points, while Windows, Linux, Android and the web normally use NFC. All of them display NFC correctly, and APFS treats both forms as the same name.
   - The normalized name is stored in the DB as is, except that control characters (C0 and C1, including `ESC`, `CR` and `LF`) and bidirectional override characters (U+202A–U+202E, U+2066–U+2069) become `_`, so the upload never fails over an odd name. Otherwise a name carrying terminal escape sequences would reach a terminal through `kura-cli`'s output. It is what the UI shows and what downloads use (`Content-Disposition` with `filename*=UTF-8''…`).
   - The key uses a portable copy, so the library folder can be copied, backed up or shared over SMB to any OS: path separators, `..`, control characters and `\ : * ? " < > |` become `_`; leading dots and trailing dots and spaces are removed, so no key is a hidden file; Windows reserved names (`CON`, `NUL`, `COM1`…) get a `_` suffix; the name is cut to 255 bytes at a character boundary, keeping the extension. Case is preserved. If nothing is left of the name (for example `...`), the asset's UUIDv7 is used instead, and a name that was only an extension (`.jpg`) becomes `<uuidv7>.jpg`.

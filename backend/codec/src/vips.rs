@@ -194,25 +194,15 @@ pub(crate) enum Profile {
 
 /// Initializes `libvips` ahead of timing image decode work when `bench-timing`
 /// is enabled (no-op otherwise).
-#[cfg_attr(
-    not(feature = "bench-timing"),
-    expect(
-        clippy::unnecessary_wraps,
-        reason = "returns Result<(), Error> when bench-timing is enabled"
-    )
-)]
 #[expect(
     clippy::inline_always,
     reason = "zero-cost no-op when bench-timing is disabled"
 )]
 #[inline(always)]
 pub(crate) fn ensure_started() -> Result<(), Error> {
-    #[cfg(feature = "bench-timing")]
-    {
+    if common::bench::ENABLED {
         start()
-    }
-    #[cfg(not(feature = "bench-timing"))]
-    {
+    } else {
         Ok(())
     }
 }

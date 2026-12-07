@@ -21,7 +21,6 @@ use common::{
 };
 use rustix::{
     fs::{Mode, OFlags},
-    io::Errno,
     process::{
         Pid, PidfdFlags, Resource, Rlimit, Signal, WaitId, WaitIdOptions, getrlimit,
         kill_process_group, pidfd_open, setrlimit, waitid,
@@ -250,37 +249,25 @@ impl Subprocess {
         if waitid(WaitId::Pid(pid), options)?.is_some() {
             return Ok(());
         }
-        match pidfd_open(pid, PidfdFlags::empty()) {
-            Ok(pidfd) => {
-                // SAFETY: `pidfd` is an open `OwnedFd` from `pidfd_open` and
-                // remains owned and unmodified by `AsyncFd` until it drops.
-                let async_fd =
-                    unsafe { AsyncFd::register_with_interest(pidfd, Interest::READABLE) }
-                        .map_err(|error| error.into_parts().1)?;
-                loop {
-                    let mut ready = async_fd.readable().await?;
-                    if waitid(WaitId::Pid(pid), options)?.is_some() {
-                        return Ok(());
-                    }
-                    ready.clear_ready();
-                }
+        // Without a pidfd, or when it cannot be watched (kernels, seccomp or
+        // LSM policies, fd or memory pressure), the exit is polled instead.
+        let watched = pidfd_open(pid, PidfdFlags::empty()).ok().and_then(|pidfd| {
+            // SAFETY: `pidfd` is an open `OwnedFd` from `pidfd_open` and
+            // remains owned and unmodified by `AsyncFd` until it drops.
+            unsafe { AsyncFd::register_with_interest(pidfd, Interest::READABLE) }.ok()
+        });
+        let Some(async_fd) = watched else {
+            while waitid(WaitId::Pid(pid), options)?.is_none() {
+                time::sleep(EXIT_POLL).await;
             }
-            // Fallback for kernels, seccomp/LSM policies or FD pressure where
-            // `pidfd_open` is unavailable.
-            Err(
-                Errno::NOSYS
-                | Errno::PERM
-                | Errno::INVAL
-                | Errno::ACCESS
-                | Errno::MFILE
-                | Errno::NFILE,
-            ) => {
-                while waitid(WaitId::Pid(pid), options)?.is_none() {
-                    time::sleep(EXIT_POLL).await;
-                }
-                Ok(())
+            return Ok(());
+        };
+        loop {
+            let mut ready = async_fd.readable().await?;
+            if waitid(WaitId::Pid(pid), options)?.is_some() {
+                return Ok(());
             }
-            Err(error) => Err(error.into()),
+            ready.clear_ready();
         }
     }
 

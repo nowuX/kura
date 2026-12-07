@@ -29,7 +29,8 @@ const DERIVED_EXTENSIONS: [&str; 2] = ["webp", "avif"];
 /// Buffer size for coalescing streamed upload writes into fewer syscalls.
 const STAGING_WRITE_BUFFER: usize = 256 * 1024;
 
-/// The local disk under one root, over plain `tokio::fs`. Every write to
+/// The local disk under one root, with no storage crate: `tokio::fs`, and
+/// `std::fs` on a blocking thread for the steps of a commit. Every write to
 /// `library/` and `derived/` is write-once: nothing is ever overwritten,
 /// appended or partly written there. `staging/` lives under the same root, so a
 /// commit is a hard link on one filesystem.
@@ -145,7 +146,10 @@ impl Store {
                 link_new_sync(&root, &staging_path, &target, &folder, &key)
             })
             .await
-            .map_err(|error| StoreError::Io(io::Error::other(error)))?
+        };
+        let result = match result {
+            Ok(result) => result,
+            Err(error) => return discard_after_join_error(&staging_path, error),
         };
         if matches!(result, Err(StoreError::KeyExists(_))) {
             return result;
@@ -195,7 +199,10 @@ impl Store {
                 link_first_free_sync(&root, &staging_path, &folder, first, key_with_suffix)
             })
             .await
-            .map_err(|error| StoreError::Io(io::Error::other(error)))?
+        };
+        let linked = match linked {
+            Ok(linked) => linked,
+            Err(error) => return discard_after_join_error(&staging_path, error),
         };
         match linked {
             Ok(chosen) => {
@@ -411,6 +418,17 @@ impl Store {
         }
         Ok(created)
     }
+}
+
+/// Deletes the staging file of a commit whose blocking task panicked or was
+/// cancelled, and returns that failure. The one unlink runs right here: a
+/// runtime shutting down would cancel another blocking task before it ran.
+fn discard_after_join_error<T>(
+    staging_path: &Path,
+    error: task::JoinError,
+) -> Result<T, StoreError> {
+    remove_if_present_sync(staging_path);
+    Err(StoreError::Io(io::Error::other(error)))
 }
 
 /// Runs the folder sync (cleaning up `target` on failure) and removes `staging_path`
