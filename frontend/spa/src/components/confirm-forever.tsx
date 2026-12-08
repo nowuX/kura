@@ -13,13 +13,15 @@ import {
 
 /**
  * Asks before deleting forever, with the count (design/frontend-screens.md):
- * `children` is the button that opens it.
+ * opened by `children`, the button, or by a key through `open`.
  */
 export function ConfirmForever({
   count,
   action,
   container,
-  onOpen,
+  open,
+  onOpenChange,
+  returnFocus,
   onConfirm,
   children,
 }: {
@@ -27,20 +29,25 @@ export function ConfirmForever({
   /** What the confirming button says. */
   action: string;
   container?: HTMLElement;
-  onOpen?: () => void;
+  open?: boolean;
+  onOpenChange?: (isOpen: boolean) => void;
+  /** What had the focus when a key opened it, which takes it back. */
+  returnFocus?: HTMLElement | null;
   onConfirm: () => void;
-  children: ReactNode;
+  children?: ReactNode;
 }) {
   return (
-    <AlertDialog
-      onOpenChange={(isOpen) => {
-        if (isOpen) {
-          onOpen?.();
-        }
-      }}
-    >
-      <AlertDialogTrigger asChild>{children}</AlertDialogTrigger>
-      <AlertDialogContent container={container}>
+    <AlertDialog open={open} onOpenChange={onOpenChange}>
+      {children && <AlertDialogTrigger asChild>{children}</AlertDialogTrigger>}
+      <AlertDialogContent
+        container={container}
+        onCloseAutoFocus={(event) => {
+          if (returnFocus) {
+            event.preventDefault();
+            returnFocus.focus({ preventScroll: true });
+          }
+        }}
+      >
         <AlertDialogTitle>{m.purge_confirm({ count })}</AlertDialogTitle>
         <AlertDialogDescription>{m.cannot_be_undone()}</AlertDialogDescription>
         <AlertDialogFooter>

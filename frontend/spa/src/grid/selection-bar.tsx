@@ -15,6 +15,8 @@ import {
   type ReactNode,
   useCallback,
   useContext,
+  useEffect,
+  useEffectEvent,
   useRef,
   useState,
   useSyncExternalStore,
@@ -25,6 +27,7 @@ import { ConfirmForever } from "@/components/confirm-forever";
 import { Button } from "@/components/ui/button";
 import { errorMessage } from "@/errors/messages";
 import { originalUrl } from "@/lib/media";
+import { isDialogOpen, shortcutKey } from "@/lib/shortcuts";
 import { useStore } from "@/lib/store";
 import { m } from "@/paraglide/messages";
 import { HeaderSlot } from "@/shell/header-slot";
@@ -35,6 +38,7 @@ import {
   leavesView,
   runBulk,
 } from "./bulk";
+import { cellAfter, cellLink, focusedCell } from "./keyboard";
 import type { GridView } from "./month-query";
 import { type Selected, useSelection } from "./selection";
 
@@ -73,8 +77,14 @@ export function SelectionBar({ view }: { view: GridView }) {
     readAllFavorite,
   );
 
-  /** Acts on `ids`, what is selected when it starts unless given. */
-  const run = async (action: BulkAction, ids?: readonly string[]) => {
+  /**
+   * Acts on `ids`, what is selected when it starts unless given; tells
+   * whether it was done.
+   */
+  const run = async (
+    action: BulkAction,
+    ids?: readonly string[],
+  ): Promise<boolean> => {
     selection.stopRange();
     const target = ids ?? [...selection.store.get().keys()];
     setIsBusy(true);
@@ -85,16 +95,88 @@ export function SelectionBar({ view }: { view: GridView }) {
           selection.deselect(batch);
         }
       });
+      return true;
     } catch (error) {
       setFailure({ error, left: selection.store.get() });
       // The button that was pressed may have been disabled meanwhile.
       if (document.activeElement === document.body) {
         clearButton.current?.focus();
       }
+      return false;
     } finally {
       setIsBusy(false);
     }
   };
+
+  /** What `Delete` asked to delete forever, and where the focus goes after. */
+  const [asked, setAsked] = useState<{
+    ids: readonly string[];
+    returnTo: HTMLElement | null;
+    from?: string;
+    next?: string;
+  }>();
+  const [isAsking, setIsAsking] = useState(false);
+  /**
+   * Passes the focus from `from`, which left, to `to`, unless it went
+   * elsewhere meanwhile.
+   */
+  const passFocus = (from: string | undefined, to: string | undefined) => {
+    const { activeElement, body } = document;
+    const isStill =
+      focusedCell() === from ||
+      activeElement === null ||
+      activeElement === body;
+    if (!from || !to || !isStill || isDialogOpen()) {
+      return;
+    }
+    selection.focus.current = to;
+    selection.focus.pending = undefined;
+    cellLink(to)?.focus({ preventScroll: true });
+  };
+
+  // `Esc` clears the selection; `Delete` does what the trash button does, on
+  // the selection or else on the focused asset; the focus, on an asset that
+  // leaves, goes on to the next one.
+  const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    const key = shortcutKey(event);
+    if ((key !== "escape" && key !== "delete") || isDialogOpen()) {
+      return;
+    }
+    const selectedIds = [...selection.store.get().keys()];
+    if (key === "escape") {
+      // As its button, not while an action runs.
+      if (selectedIds.length > 0 && !isBusy) {
+        event.preventDefault();
+        selection.clear();
+      }
+      return;
+    }
+    const focused = focusedCell();
+    const ids = selectedIds.length > 0 ? selectedIds : focused ? [focused] : [];
+    // Held, it would go on through the next ones.
+    if (ids.length === 0 || isBusy || event.repeat) {
+      return;
+    }
+    event.preventDefault();
+    const leaving = new Set(ids);
+    const from = focused && leaving.has(focused) ? focused : undefined;
+    const next = from && cellAfter(from, leaving);
+    if (view === "trash") {
+      selection.stopRange();
+      const { activeElement } = document;
+      const returnTo =
+        activeElement instanceof HTMLElement ? activeElement : null;
+      setAsked({ ids, returnTo, from, next });
+      setIsAsking(true);
+    } else {
+      // Moving to the trash never asks: the trash is the undo.
+      run("trash", ids).then((isDone) => isDone && passFocus(from, next));
+    }
+  });
+  useEffect(() => {
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   const [only] = selected.size === 1 ? selected.keys() : [];
   const button = (action: BulkAction, Icon: LucideIcon, label: string) => (
@@ -152,47 +234,68 @@ export function SelectionBar({ view }: { view: GridView }) {
     }
   };
 
+  const confirmation = (
+    <ConfirmForever
+      open={isAsking}
+      onOpenChange={setIsAsking}
+      count={asked?.ids.length ?? 0}
+      action={m.delete_permanently()}
+      returnFocus={asked?.returnTo}
+      onConfirm={() => {
+        if (asked) {
+          run("purge", asked.ids).then(
+            (isDone) => isDone && passFocus(asked.from, asked.next),
+          );
+        }
+      }}
+    />
+  );
   if (!slot) {
-    return null;
+    return confirmation;
   }
-  return createPortal(
+  return (
     <>
-      {selected.size > 0 && (
-        <section
-          aria-label={m.selection()}
-          data-selection-bar
-          className="absolute inset-0 flex items-center gap-1 bg-background px-2 md:px-4"
-        >
-          <Button
-            ref={clearButton}
-            variant="ghost"
-            size="icon"
-            aria-label={m.clear_selection()}
-            title={m.clear_selection()}
-            disabled={isBusy}
-            onClick={() => selection.clear()}
+      {confirmation}
+      {createPortal(
+        <>
+          {selected.size > 0 && (
+            <section
+              aria-label={m.selection()}
+              data-selection-bar
+              className="absolute inset-0 flex items-center gap-1 bg-background px-2 md:px-4"
+            >
+              <Button
+                ref={clearButton}
+                variant="ghost"
+                size="icon"
+                aria-label={m.clear_selection()}
+                title={m.clear_selection()}
+                disabled={isBusy}
+                onClick={() => selection.clear()}
+              >
+                <X aria-hidden />
+              </Button>
+              <p className="mr-auto truncate font-medium">
+                {m.selected_count({ count: selected.size })}
+              </p>
+              {actions.map(actionButton)}
+            </section>
+          )}
+          {/* Kept, so the alert is read as it comes; under the offline notice. */}
+          <div
+            role="alert"
+            className="pointer-events-none absolute inset-x-0 top-[calc(100%+3.5rem)] flex justify-center px-4"
           >
-            <X aria-hidden />
-          </Button>
-          <p className="mr-auto truncate font-medium">
-            {m.selected_count({ count: selected.size })}
-          </p>
-          {actions.map(actionButton)}
-        </section>
+            {failure?.left === selected && (
+              <p className="rounded-full border bg-popover px-4 py-2 text-popover-foreground text-sm shadow-md">
+                {errorMessage(failure.error)}
+              </p>
+            )}
+          </div>
+        </>,
+        slot,
       )}
-      {/* Kept, so the alert is read as it comes; under the offline notice. */}
-      <div
-        role="alert"
-        className="pointer-events-none absolute inset-x-0 top-[calc(100%+3.5rem)] flex justify-center px-4"
-      >
-        {failure?.left === selected && selected.size > 0 && (
-          <p className="rounded-full border bg-popover px-4 py-2 text-popover-foreground text-sm shadow-md">
-            {errorMessage(failure.error)}
-          </p>
-        )}
-      </div>
-    </>,
-    slot,
+    </>
   );
 }
 
@@ -231,7 +334,11 @@ function PurgeButton({
     <ConfirmForever
       count={ids.length}
       action={m.delete_permanently()}
-      onOpen={() => setIds(take())}
+      onOpenChange={(isOpen) => {
+        if (isOpen) {
+          setIds(take());
+        }
+      }}
       onConfirm={() => onConfirm(ids)}
     >
       <BarButton

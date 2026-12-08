@@ -94,7 +94,8 @@ test("the arrows follow the grid, and closing returns to the same place", async 
   await expect(viewer(page)).toHaveCount(0);
   await expect(page).toHaveURL(`${kura}/`);
   expect(await page.evaluate("scrollY")).toBe(y);
-  await expect(cell(page, "2025-11-1")).toBeFocused();
+  // On the asset that was open, not the one it was opened from.
+  await expect(cell(page, "2025-11-0")).toBeFocused();
 
   // The arrows left no step behind.
   await cell(page, "2025-11-1").click();
@@ -418,7 +419,7 @@ test("photos that come in do not change the one on screen", async ({
   await cell(page, "2025-11-1").click();
   const image = preview(page, "2025-11-1");
   await expect(image).toBeVisible();
-  await page.keyboard.press("z");
+  await viewer(page).getByRole("button", { name: "Zoom" }).click();
   const width = async () => (await image.boundingBox())?.width ?? 0;
   await expect.poll(width).toBeGreaterThan(1500);
 

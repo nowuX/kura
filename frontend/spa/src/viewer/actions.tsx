@@ -6,7 +6,12 @@ import {
   RotateCcw,
   Trash2,
 } from "lucide-react";
-import { type ComponentProps, useState } from "react";
+import {
+  type ComponentProps,
+  useEffect,
+  useEffectEvent,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import type { BucketItem, BulkAction } from "@/api/types.gen";
 import { ConfirmForever } from "@/components/confirm-forever";
@@ -14,6 +19,7 @@ import { Button } from "@/components/ui/button";
 import { errorMessage } from "@/errors/messages";
 import { leavesView, runBulk } from "@/grid/bulk";
 import type { GridView } from "@/grid/month-query";
+import { shortcutKey } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages";
 
@@ -43,8 +49,7 @@ export function ViewerActions({
   /** Shown while its asset is the open one. */
   const [failure, setFailure] = useState<{ error: unknown; id: string }>();
 
-  const run = async (action: BulkAction) => {
-    const { id } = asset;
+  const run = async (action: BulkAction, id = asset.id) => {
     setIsBusy(true);
     setFailure(undefined);
     try {
@@ -62,6 +67,42 @@ export function ViewerActions({
   };
 
   const isDisabled = isBusy || leaving === asset.id;
+  /** The asset deleting forever asks about, and what had the focus then. */
+  const [asked, setAsked] = useState<{
+    id: string;
+    returnTo: HTMLElement | null;
+  }>();
+  if (asked && asked.id !== asset.id) {
+    // Another asset came: the question was about the one before.
+    setAsked(undefined);
+  }
+  const ask = (isOpen: boolean, returnTo: HTMLElement | null = null) =>
+    setAsked(isOpen ? { id: asset.id, returnTo } : undefined);
+
+  // `Delete` does what the trash button does, and from the trash what the
+  // delete one does, asking first.
+  const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    const isDialog = container.querySelector('[role="alertdialog"]');
+    if (shortcutKey(event) !== "delete" || isDialog || isDisabled) {
+      return;
+    }
+    event.preventDefault();
+    // Held, it would go on through the next ones.
+    if (event.repeat) {
+      return;
+    }
+    if (view === "trash") {
+      const { activeElement } = document;
+      ask(true, activeElement instanceof HTMLElement ? activeElement : null);
+    } else {
+      // Moving to the trash never asks: the trash is the undo.
+      run("trash");
+    }
+  });
+  useEffect(() => {
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, []);
   const actions =
     view === "trash" ? (
       <>
@@ -75,7 +116,11 @@ export function ViewerActions({
           count={1}
           action={m.delete_permanently()}
           container={container}
-          onConfirm={() => run("purge")}
+          // Only about the asset it asked about.
+          open={asked?.id === asset.id}
+          onOpenChange={(isOpen) => ask(isOpen)}
+          returnFocus={asked?.returnTo}
+          onConfirm={() => asked && run("purge", asked.id)}
         >
           <ActionButton
             Icon={Trash2}

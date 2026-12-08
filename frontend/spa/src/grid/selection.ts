@@ -15,9 +15,18 @@ export type Selected = ReadonlyMap<string, string>;
 
 const NONE: Selected = new Map();
 
+/** Where the grid's focus is, which the arrows move. */
+export interface GridFocus {
+  /** The asset it is on, or was last on: where the arrows start. */
+  current?: string;
+  /** One to take it once its cell is drawn, after a scroll. */
+  pending?: string;
+}
+
 /** The selection of one grid, which lives as long as its screen. */
 export interface Selection {
   store: Store<Selected>;
+  focus: GridFocus;
   /** Selects or deselects one asset. */
   toggle(id: string, month: string): void;
   /**
@@ -56,6 +65,7 @@ export function createSelection(
 
   return {
     store,
+    focus: {},
     toggle(id, month) {
       changes += 1;
       const current = store.get();

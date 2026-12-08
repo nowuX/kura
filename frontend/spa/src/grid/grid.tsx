@@ -6,15 +6,27 @@ import {
 } from "@tanstack/react-virtual";
 import {
   useCallback,
+  useEffect,
   useLayoutEffect,
   useReducer,
   useRef,
   useState,
 } from "react";
 import type { Bucket } from "@/api/types.gen";
+import { GRID_ATTRIBUTE, isDialogOpen, shortcutKey } from "@/lib/shortcuts";
+import {
+  type Arrow,
+  cellBox,
+  cellLink,
+  focusedCell,
+  isArrow,
+  type PlacedMonth,
+  step,
+} from "./keyboard";
 import type { MonthLayout } from "./layout";
 import { Month, monthLayout } from "./month";
 import { type GridView, monthOptions } from "./month-query";
+import { useSelection } from "./selection";
 
 /** Months drawn, and so loaded, beyond the window. */
 const OVERSCAN = 1;
@@ -62,7 +74,7 @@ export function Grid({
   }, [measure]);
 
   return (
-    <div ref={list} className="max-sm:-mx-3">
+    <div ref={list} className="max-sm:-mx-3" {...{ [GRID_ATTRIBUTE]: "" }}>
       {box && box.width > 0 && (
         <Months
           view={view}
@@ -108,6 +120,93 @@ function Months({
     useFlushSync: false,
   });
   const onLayout = useStableLayout(virtualizer, months, width);
+  const selection = useSelection();
+
+  // The arrows move the grid's focus, scrolling to where it goes.
+  useEffect(() => {
+    // From what is loaded now, drawn or not.
+    const layoutOf = (bucket: Bucket) => {
+      const { queryKey } = monthOptions(bucket.month, view);
+      const pages = queryClient.getQueryData(queryKey);
+      return pages && monthLayout(bucket, pages, width, view);
+    };
+    const placed = (): PlacedMonth[] =>
+      months.map((bucket) => ({
+        month: bucket.month,
+        layout: layoutOf(bucket),
+      }));
+    const topOf = (month: string) =>
+      virtualizer.measurementsCache[
+        months.findIndex((bucket) => bucket.month === month)
+      ]?.start;
+    /** Scrolls to the asset and focuses it, now or once it is drawn. */
+    const show = (months: readonly PlacedMonth[], assetId: string) => {
+      const placed = months.find(({ layout }) => hasAsset(layout, assetId));
+      const monthTop = placed && topOf(placed.month);
+      const box =
+        placed?.layout &&
+        monthTop !== undefined &&
+        cellBox(placed.layout, assetId, monthTop);
+      if (box) {
+        scrollToShow(box);
+      }
+      const link = cellLink(assetId);
+      selection.focus.current = assetId;
+      selection.focus.pending = link ? undefined : assetId;
+      link?.focus({ preventScroll: true });
+    };
+    /** Where the focus is, or the first asset at the top of the window. */
+    const origin = (
+      months: readonly PlacedMonth[],
+    ): { assetId: string; isShown: boolean } | undefined => {
+      const shown = focusedCell();
+      const focused = shown ?? selection.focus.current;
+      if (focused && months.some(({ layout }) => hasAsset(layout, focused))) {
+        return { assetId: focused, isShown: shown !== undefined };
+      }
+      const top = window.scrollY + TOP_BAR;
+      const item = virtualizer.getVirtualItemForOffset(top);
+      const layout = item && months[item.index]?.layout;
+      const line = item ? lineAt(layout, top - item.start) : undefined;
+      const first = line?.cells[0]?.asset.id;
+      return first ? { assetId: first, isShown: false } : undefined;
+    };
+    const move = (arrow: Arrow) => {
+      const months = placed();
+      const from = origin(months);
+      if (!from) {
+        return;
+      }
+      if (!from.isShown) {
+        // The first key shows where the focus is.
+        show(months, from.assetId);
+        return;
+      }
+      const next = step(months, from.assetId, arrow);
+      if (next?.kind === "asset") {
+        show(months, next.assetId);
+        return;
+      }
+      const monthTop = next && topOf(next.month);
+      if (next && monthTop !== undefined) {
+        // Its unloaded part, which loads as it comes into view.
+        const layout = months.find(({ month }) => month === next.month)?.layout;
+        window.scrollTo(
+          0,
+          monthTop + loadedHeight(layout) - window.innerHeight / 2,
+        );
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      const key = shortcutKey(event);
+      if (key && isArrow(key) && !isDialogOpen()) {
+        event.preventDefault();
+        move(key);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [months, virtualizer, selection, queryClient, view, width]);
 
   return (
     <div
@@ -247,7 +346,7 @@ function useStableLayout(
     return () => window.removeEventListener("scroll", remember);
   }, [remember]);
 
-  return useCallback(
+  const onLayout = useCallback(
     (month: string, layout: MonthLayout | undefined) => {
       const before = layouts.current.get(month);
       if (!layout) {
@@ -273,6 +372,34 @@ function useStableLayout(
       }
     },
     [virtualizer, months, width, scrollTo],
+  );
+  return onLayout;
+}
+
+/** The top bar over the grid. */
+const TOP_BAR = 56;
+/** The phones' bottom bar, under 768 px. */
+const BOTTOM_BAR = 56;
+const SCROLL_MARGIN = 8;
+
+/** Scrolls the least for a thumbnail to be seen whole. */
+function scrollToShow({ top, bottom }: { top: number; bottom: number }) {
+  const bottomBar = window.innerWidth < 768 ? BOTTOM_BAR : 0;
+  const shownTop = window.scrollY + TOP_BAR + SCROLL_MARGIN;
+  const shownBottom =
+    window.scrollY + window.innerHeight - bottomBar - SCROLL_MARGIN;
+  if (top < shownTop) {
+    window.scrollTo(0, top - TOP_BAR - SCROLL_MARGIN);
+  } else if (bottom > shownBottom) {
+    window.scrollTo(0, bottom - window.innerHeight + bottomBar + SCROLL_MARGIN);
+  }
+}
+
+function hasAsset(layout: MonthLayout | undefined, assetId: string) {
+  return (
+    layout?.lines.some(({ cells }) =>
+      cells.some(({ asset }) => asset.id === assetId),
+    ) === true
   );
 }
 

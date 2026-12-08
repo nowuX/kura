@@ -8,6 +8,7 @@ import { createRoot, type Root } from "react-dom/client";
 import type { Asset } from "@/api/types.gen";
 import { assetLabel, Placeholder } from "@/grid/thumbnail";
 import { mediaUrl, originalUrl } from "@/lib/media";
+import { shortcutKey } from "@/lib/shortcuts";
 import { m } from "@/paraglide/messages";
 import { soundPreference } from "@/preferences/sound";
 import { createVideoSlide, type VideoSlide } from "./video";
@@ -65,6 +66,7 @@ export function openLightbox<A extends Asset>({
   previewUrl,
   onShow,
   onClose,
+  returnFocus,
 }: {
   assets: readonly A[];
   assetId: string;
@@ -75,6 +77,8 @@ export function openLightbox<A extends Asset>({
   onShow: (asset: A) => void;
   /** The user closed it. */
   onClose: () => void;
+  /** What takes the focus as it goes; what had it before by default. */
+  returnFocus?: () => HTMLElement | null;
 }): Lightbox<A> {
   let assets = initial;
   let shownId = assetId;
@@ -187,7 +191,9 @@ export function openLightbox<A extends Asset>({
       onShow(asset);
     }
   });
+  // The web handles every key (design/frontend-grid.md): PhotoSwipe none.
   pswp.on("keydown", (event) => {
+    event.preventDefault();
     const { originalEvent } = event;
     const { key, target } = originalEvent;
     // A dialog over it takes its own keys, `Esc` included, which may have
@@ -196,15 +202,35 @@ export function openLightbox<A extends Asset>({
     const isFromDialog =
       target instanceof Element && target.closest(dialog) !== null;
     if (isFromDialog || pswp.element?.querySelector(dialog)) {
-      event.preventDefault();
       return;
     }
+    switch (shortcutKey(originalEvent)) {
+      case "arrowleft":
+        originalEvent.preventDefault();
+        pswp.prev();
+        return;
+      case "arrowright":
+        originalEvent.preventDefault();
+        pswp.next();
+        return;
+      case "arrowup":
+      case "arrowdown":
+        // The page behind stays where it is.
+        originalEvent.preventDefault();
+        return;
+      case "escape":
+        originalEvent.preventDefault();
+        pswp.close();
+        return;
+    }
+    const { ctrlKey, metaKey, altKey } = originalEvent;
+    const isBrowsers = ctrlKey || metaKey || altKey;
     const isPress =
       key === " " &&
       (target instanceof HTMLButtonElement ||
         target instanceof HTMLVideoElement);
     // The page behind stays where it is.
-    if (SCROLL_KEYS.has(key) && !isPress) {
+    if (SCROLL_KEYS.has(key) && !isPress && !isBrowsers) {
       originalEvent.preventDefault();
     }
   });
@@ -221,8 +247,9 @@ export function openLightbox<A extends Asset>({
     const { activeElement, body } = document;
     const hadFocus =
       activeElement === body || pswp.element?.contains(activeElement);
-    if (hadFocus && focused instanceof HTMLElement) {
-      focused.focus({ preventScroll: true });
+    const returnTo = returnFocus ? returnFocus() : focused;
+    if (hadFocus && returnTo instanceof HTMLElement) {
+      returnTo.focus({ preventScroll: true });
     }
   });
 

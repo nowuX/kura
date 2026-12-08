@@ -13,6 +13,7 @@ import {
 } from "react";
 import type { Bucket, BucketItem, BucketPage } from "@/api/types.gen";
 import { ErrorNotice } from "@/components/error-notice";
+import { isDialogOpen, shortcutKey } from "@/lib/shortcuts";
 import { useStorePart } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages";
@@ -247,6 +248,35 @@ function Cell({
     timer: number;
   }>(undefined);
   const wasLongPress = useRef(false);
+  const link = useRef<HTMLAnchorElement>(null);
+
+  // The arrows scrolled to it, or its line was drawn anew while it had the
+  // focus: it takes the focus once drawn, unless the focus went elsewhere.
+  useEffect(() => {
+    const { focus } = selection;
+    if (focus.pending === asset.id) {
+      focus.pending = undefined;
+      const { activeElement, body } = document;
+      const isLost = activeElement === null || activeElement === body;
+      if (isLost && !isDialogOpen()) {
+        link.current?.focus({ preventScroll: true });
+      }
+    }
+  }, [selection, asset.id]);
+  useLayoutEffect(
+    () => () => {
+      // Still in the page here, with the focus.
+      if (link.current !== null && link.current === document.activeElement) {
+        selection.focus.pending = asset.id;
+      }
+    },
+    [selection, asset.id],
+  );
+
+  const onFocus = () => {
+    selection.focus.current = asset.id;
+    selection.focus.pending = undefined;
+  };
 
   const endPress = () => {
     clearTimeout(press.current?.timer);
@@ -266,14 +296,27 @@ function Cell({
     <div
       className="group absolute select-none [-webkit-touch-callout:none]"
       style={style}
+      data-asset-id={asset.id}
     >
       <Link
+        ref={link}
         to={viewerRoutes[view]}
         params={{ assetId: asset.id }}
         state={{ isOverGrid: true }}
         resetScroll={false}
         draggable={false}
         onMouseDown={keepTextUnselected}
+        onFocus={onFocus}
+        onKeyDown={(event) => {
+          // `Enter` is the link's own: it opens the viewer.
+          if (shortcutKey(event.nativeEvent) === " " && !event.shiftKey) {
+            event.preventDefault();
+            // Held, it would turn on and off.
+            if (!event.repeat) {
+              selection.toggle(asset.id, month);
+            }
+          }
+        }}
         data-selected={isSelected || undefined}
         className="block size-full outline-offset-1 transition-transform focus-visible:outline-2 focus-visible:outline-ring data-selected:scale-[0.92] motion-reduce:transition-none"
         onPointerDown={({
@@ -346,6 +389,7 @@ function Cell({
         aria-label={m.select_asset({ name: assetLabel(asset) })}
         aria-pressed={isSelected}
         onMouseDown={keepTextUnselected}
+        onFocus={onFocus}
         className={cn(
           "absolute top-0 left-0 grid size-9 place-items-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring",
           isSelecting

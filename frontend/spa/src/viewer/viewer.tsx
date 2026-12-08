@@ -20,6 +20,7 @@ import { Centered } from "@/components/centered";
 import { ErrorNotice } from "@/components/error-notice";
 import { Button } from "@/components/ui/button";
 import { isInView, monthIn } from "@/grid/grouping";
+import { cellLink } from "@/grid/keyboard";
 import { type GridView, monthOptions, monthsOptions } from "@/grid/month-query";
 import { gridRoutes, viewerRoutes } from "@/grid/routes";
 import { useSelection } from "@/grid/selection";
@@ -90,6 +91,8 @@ export function Viewer({ view }: { view: GridView }) {
   const assets = run?.assets;
 
   const lightbox = useRef<Lightbox<BucketItem>>(undefined);
+  const shownId = useRef(shown.assetId);
+  shownId.current = shown.assetId;
   const [slots, setSlots] = useState<{
     toolbar: HTMLElement;
     element: HTMLElement;
@@ -143,6 +146,12 @@ export function Viewer({ view }: { view: GridView }) {
       },
       onShow: show,
       onClose: () => leave(router, view),
+      // The grid's focus goes to the asset that was open.
+      returnFocus: () => {
+        selection.focus.current = shownId.current;
+        selection.focus.pending = undefined;
+        return cellLink(shownId.current);
+      },
     });
     const { toolbar, element } = lightbox.current;
     if (toolbar && element) {
