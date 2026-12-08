@@ -1,0 +1,28 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT substr(a.captured_at, 1, 7) AS \"month!: String\",\n                              COUNT(*) AS \"count!: u32\"\n                       FROM album_entries e CROSS JOIN assets a ON a.id = e.asset_id\n                       WHERE e.album_id = ? AND a.user_id = ?\n                         AND a.trashed_at IS NULL AND a.purging = 0\n                       GROUP BY 1 ORDER BY 1 DESC",
+  "describe": {
+    "columns": [
+      {
+        "name": "month!: String",
+        "ordinal": 0,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "count!: u32",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "6ed5d87def91c5509bbce3573b95313e2cdb6a4fd55894382ee38fcaee328fa0"
+}

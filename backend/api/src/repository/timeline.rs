@@ -13,7 +13,7 @@ use super::{
     assets::{AssetState, format_from},
     id_from,
 };
-use crate::jobs::Stage;
+use crate::{access::ReadableAlbum, jobs::Stage};
 
 /// A calendar month, `YYYY-MM`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,6 +84,8 @@ pub enum View {
     Recent,
     /// Trashed, by when.
     Trash,
+    /// An album's assets, archived or not, not trashed, by capture date.
+    Album(ReadableAlbum),
 }
 
 impl View {
@@ -91,7 +93,7 @@ impl View {
     #[must_use]
     pub fn position(self, item: &ViewItem) -> Option<Position> {
         let sort = match self {
-            Self::Timeline | Self::Favorites | Self::Archive => {
+            Self::Timeline | Self::Favorites | Self::Archive | Self::Album(_) => {
                 SortValue::CapturedAt(item.item.captured_at.clone())
             }
             Self::Recent => SortValue::Millis(item.uploaded_at),
@@ -278,6 +280,10 @@ macro_rules! view_months {
 /// id, newest first, within `$bounds`.
 macro_rules! view_page {
     ($assets:literal, $filter:literal, $key:literal, $stage:expr, $user_id:expr, $bounds:expr, $limit:expr) => {
+        view_page!($assets, [], $filter, $key, $stage, $user_id, $bounds, $limit)
+    };
+    // `$from_args` bind the parameters of `$assets`.
+    ($assets:literal, [$($from_arg:expr),*], $filter:literal, $key:literal, $stage:expr, $user_id:expr, $bounds:expr, $limit:expr) => {
         sqlx::query_as!(
             PageRow,
             r#"SELECT a.id, a.captured_at, a.uploaded_at, a.trashed_at,
@@ -304,6 +310,7 @@ macro_rules! view_page {
                 + $key
                 + r#" DESC, a.id DESC LIMIT ?"#,
             $stage,
+            $($from_arg,)*
             $user_id,
             $bounds.start,
             $bounds.before,
@@ -315,7 +322,8 @@ macro_rules! view_page {
 
 impl Repository {
     /// Every month the user has assets of `view` in, with how many, newest
-    /// first. Assets marked for purge are in no view.
+    /// first; the album view counts its owner's assets. Assets marked for
+    /// purge are in no view.
     ///
     /// # Errors
     ///
@@ -368,11 +376,32 @@ impl Repository {
             )
             .fetch_all(&self.reader)
             .await,
+            View::Album(album) => {
+                let (album_id, owner) = (album.id(), album.owner());
+                let (album_id, owner) =
+                    (album_id.as_bytes().as_slice(), owner.as_bytes().as_slice());
+                // Every entry of the album, each asset by its primary key:
+                // it reads the album, not the owner's library.
+                sqlx::query_as!(
+                    MonthCount,
+                    r#"SELECT substr(a.captured_at, 1, 7) AS "month!: String",
+                              COUNT(*) AS "count!: u32"
+                       FROM album_entries e CROSS JOIN assets a ON a.id = e.asset_id
+                       WHERE e.album_id = ? AND a.user_id = ?
+                         AND a.trashed_at IS NULL AND a.purging = 0
+                       GROUP BY 1 ORDER BY 1 DESC"#,
+                    album_id,
+                    owner,
+                )
+                .fetch_all(&self.reader)
+                .await
+            }
         }
     }
 
     /// At most `limit` of the user's assets of `view` in that month, newest
-    /// first, ties by id, after `after` when there is one.
+    /// first, ties by id, after `after` when there is one; the album view
+    /// shows its owner's assets.
     ///
     /// # Errors
     ///
@@ -392,7 +421,9 @@ impl Repository {
             View::Timeline => {
                 let bounds = Bounds::captured(month, after)?;
                 view_page!(
-                    "assets a",
+                    // assets_not_trashed matches this filter too, and SQLite
+                    // would pick it and read the month's archived assets.
+                    "assets a INDEXED BY assets_timeline",
                     "a.archived = 0 AND a.trashed_at IS NULL AND a.purging = 0",
                     "captured_at",
                     stage,
@@ -422,7 +453,8 @@ impl Repository {
             View::Archive => {
                 let bounds = Bounds::captured(month, after)?;
                 view_page!(
-                    "assets a",
+                    // Likewise, or it would read the month's whole library.
+                    "assets a INDEXED BY assets_archive",
                     "a.archived = 1 AND a.trashed_at IS NULL AND a.purging = 0",
                     "captured_at",
                     stage,
@@ -455,6 +487,28 @@ impl Repository {
                     "trashed_at",
                     stage,
                     user_id,
+                    bounds,
+                    limit
+                )
+                .fetch_all(&self.reader)
+                .await?
+            }
+            View::Album(album) => {
+                let bounds = Bounds::captured(month, after)?;
+                let (album_id, owner) = (album.id(), album.owner());
+                let (album_id, owner) =
+                    (album_id.as_bytes().as_slice(), owner.as_bytes().as_slice());
+                view_page!(
+                    // The owner's month in the view's order, each asset looked
+                    // up in the album by asset and album: a page reads at most
+                    // its month, whatever the album's size.
+                    "assets a INDEXED BY assets_not_trashed
+                     CROSS JOIN album_entries e ON e.album_id = ? AND e.asset_id = a.id",
+                    [album_id],
+                    "a.trashed_at IS NULL AND a.purging = 0",
+                    "captured_at",
+                    stage,
+                    owner,
                     bounds,
                     limit
                 )

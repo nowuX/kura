@@ -126,6 +126,23 @@ impl Repository {
             .next())
     }
 
+    /// Who owns the album; `None` when there is no such album.
+    ///
+    /// # Errors
+    ///
+    /// Any SQLite error.
+    pub(crate) async fn album_owner(&self, album_id: Id) -> Result<Option<Id>, sqlx::Error> {
+        let id = album_id.as_bytes().as_slice();
+        sqlx::query_scalar!(
+            r#"SELECT user_id AS "user_id: Vec<u8>" FROM albums WHERE id = ?"#,
+            id
+        )
+        .fetch_optional(&self.reader)
+        .await?
+        .map(|owner| id_from(&owner))
+        .transpose()
+    }
+
     async fn read_albums(
         &self,
         user_id: Id,

@@ -130,8 +130,9 @@ Owner only (`403 user.owner_only` for anyone else); they back the admin panel. N
   | `?view=archive` | Archived, not trashed | Capture date |
   | `?view=recent` | Recently added: every upload, newest first; not archived, not trashed; items add `uploaded_at` | Upload date |
   | `?view=trash` | Trashed; items add `trashed_at` | Deletion date, so what was deleted last comes first |
-  | `?album=<id>` | The album's assets, not trashed | Capture date |
+  | `?album=<id>` | The album's assets, archived or not, not trashed | Capture date |
   | `?view=search&…` | Search (1.0): the caller's own assets matching the [search filters](#search), not trashed | Capture date |
+- **`album=`** cannot be combined with `view` (`400 request.invalid` with field `album`, as is a malformed id); an album the caller cannot see answers `404` ([sharing](sharing.md#access-rule)).
 
 ## Search
 

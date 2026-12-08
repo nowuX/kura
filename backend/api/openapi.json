@@ -1039,8 +1039,8 @@
         "tags": [
           "timeline"
         ],
-        "summary": "Every month of the view with its asset count.",
-        "description": "# Errors\n\n`400 request.invalid` for an unknown view, or `500 server.internal` when\nthe database fails.",
+        "summary": "Every month of the view or album with its asset count.",
+        "description": "# Errors\n\n`400 request.invalid` for an unknown view, a malformed album id, or both\nan album and a view; `404` for an album the caller cannot see; or\n`500 server.internal` when the database fails.",
         "operationId": "buckets",
         "parameters": [
           {
@@ -1050,6 +1050,15 @@
             "required": false,
             "schema": {
               "$ref": "#/components/schemas/ViewName"
+            }
+          },
+          {
+            "name": "album",
+            "in": "query",
+            "description": "An album's id: its assets, archived or not, not trashed; not with `view`",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -1075,6 +1084,9 @@
           },
           "401": {
             "description": "No valid token"
+          },
+          "404": {
+            "description": "No such album, or not the caller's to see"
           }
         }
       }
@@ -1084,8 +1096,8 @@
         "tags": [
           "timeline"
         ],
-        "summary": "One month of the view, at most 1000 assets per page.",
-        "description": "# Errors\n\n`400 request.invalid` for a malformed month or cursor or an unknown view,\nor `500 server.internal` when the database fails.",
+        "summary": "One month of the view or album, at most 1000 assets per page.",
+        "description": "# Errors\n\n`400 request.invalid` for a malformed month or cursor, an unknown view, a\nmalformed album id, or both an album and a view; `404` for an album the\ncaller cannot see; or `500 server.internal` when the database fails.",
         "operationId": "bucket",
         "parameters": [
           {
@@ -1104,6 +1116,15 @@
             "required": false,
             "schema": {
               "$ref": "#/components/schemas/ViewName"
+            }
+          },
+          {
+            "name": "album",
+            "in": "query",
+            "description": "An album's id: its assets, archived or not, not trashed; not with `view`",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           },
           {
@@ -1138,6 +1159,9 @@
           },
           "401": {
             "description": "No valid token"
+          },
+          "404": {
+            "description": "No such album, or not the caller's to see"
           }
         }
       }

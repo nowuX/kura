@@ -31,10 +31,32 @@ impl ReadableAsset {
     }
 }
 
-/// Why the caller gets nothing of an asset.
+/// An album the caller may see. Only [`album_view`] makes one, and the album
+/// view of the timeline takes it, so no route can skip the check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadableAlbum {
+    id: Id,
+    owner: Id,
+}
+
+impl ReadableAlbum {
+    /// The album's id.
+    #[must_use]
+    pub const fn id(self) -> Id {
+        self.id
+    }
+
+    /// Whose assets it holds.
+    #[must_use]
+    pub const fn owner(self) -> Id {
+        self.owner
+    }
+}
+
+/// Why the caller gets nothing of an asset or an album.
 #[derive(Debug)]
 pub enum Refused {
-    /// There is no such asset, or the caller may not know there is.
+    /// There is no such asset or album, or the caller may not know there is.
     NotFound,
     Error(ApiError),
 }
@@ -171,6 +193,31 @@ pub async fn readable_album(
         .ok_or(Refused::NotFound)
 }
 
+/// The album, if the caller may see it, without reading its numbers: for its
+/// assets, page by page.
+///
+/// # Errors
+///
+/// [`Refused::NotFound`] when it does not exist or is someone else's, or
+/// `500 server.internal` when the database fails.
+pub async fn album_view(
+    repository: &Repository,
+    auth: Auth,
+    album_id: Id,
+) -> Result<ReadableAlbum, Refused> {
+    let owner = repository
+        .album_owner(album_id)
+        .await
+        .map_err(ApiError::internal)?;
+    owner
+        .filter(|owner| may_read(auth, *owner))
+        .map(|owner| ReadableAlbum {
+            id: album_id,
+            owner,
+        })
+        .ok_or(Refused::NotFound)
+}
+
 /// Renames the album, if the caller owns it. `None` when it does not exist
 /// or is someone else's.
 ///
@@ -242,7 +289,7 @@ fn may_change(auth: Auth, owner: Id) -> bool {
     owner == auth.user_id
 }
 
-/// The access rule, for an asset of `owner`.
+/// The access rule, for an asset or an album of `owner`.
 fn may_read(auth: Auth, owner: Id) -> bool {
     owner == auth.user_id
 }

@@ -1,6 +1,6 @@
 //! The album routes (design/api.md#albums) through the real router: the list,
-//! an album's header, creating, renaming and deleting, and adding and
-//! removing assets with the bulk actions.
+//! an album's header, creating, renaming and deleting, adding and removing
+//! assets with the bulk actions, and the album view of the timeline.
 
 use std::path::{Path, PathBuf};
 
@@ -329,6 +329,16 @@ impl Instance {
             .await
             .expect("count")
     }
+}
+
+/// The ids of a page's items, in order.
+fn item_ids(page: &Value) -> Vec<String> {
+    page["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|item| item["id"].as_str().expect("id").to_owned())
+        .collect()
 }
 
 async fn session(state: &AppState, user_id: Id) -> Secret {
@@ -1136,4 +1146,318 @@ async fn below_the_free_space_reserve_assets_are_removed_but_not_added() {
         StatusCode::NO_CONTENT
     );
     assert_eq!(full.entries(album).await.len(), 0, "empty");
+}
+
+#[tokio::test]
+async fn the_album_view_shows_its_assets_archived_or_not_outside_the_trash() {
+    let instance = Instance::new().await;
+    let album = instance.create("trip").await;
+    let other = instance.create("other").await;
+    let june = instance.upload("plain.jpg").await;
+    let archived = instance.upload("plain.png").await;
+    let may = instance.upload("progressive.jpg").await;
+    let trashed = instance.upload("no-date.jpg").await;
+    let elsewhere = instance.upload("full-exif.jpg").await;
+    instance.put(album, june, "2024-06-10T00:00:00.000").await;
+    instance
+        .put(album, archived, "2024-06-20T00:00:00.000")
+        .await;
+    instance.put(album, may, "2024-05-01T00:00:00.000").await;
+    instance
+        .put(album, trashed, "2024-04-01T00:00:00.000")
+        .await;
+    instance
+        .put(other, elsewhere, "2024-06-15T00:00:00.000")
+        .await;
+    instance.bulk("archive", &[archived]).await;
+    instance.bulk("favorite", &[june]).await;
+    instance.bulk("trash", &[trashed]).await;
+    let april = || async {
+        let (status, page) = instance
+            .send(
+                "GET",
+                &format!("/api/v1/timeline/buckets/2024-04?album={album}"),
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        item_ids(&page)
+    };
+    let months = |expected: Value| {
+        let instance = &instance;
+        async move {
+            let (status, body) = instance
+                .send(
+                    "GET",
+                    &format!("/api/v1/timeline/buckets?album={album}"),
+                    None,
+                )
+                .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["items"], expected);
+        }
+    };
+
+    months(json!([
+        { "month": "2024-06", "count": 2 },
+        { "month": "2024-05", "count": 1 },
+    ]))
+    .await;
+    let (status, page) = instance
+        .send(
+            "GET",
+            &format!("/api/v1/timeline/buckets/2024-06?album={album}"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(
+        item_ids(&page),
+        [archived.to_string(), june.to_string()],
+        "newest first; another album's asset is not here"
+    );
+    assert_eq!(page["items"][0]["archived"], true, "{page}");
+    assert_eq!(page["items"][1]["archived"], false);
+    assert_eq!(page["items"][0]["favorite"], false);
+    assert_eq!(page["items"][1]["favorite"], true);
+    for field in ["uploaded_at", "trashed_at"] {
+        assert_eq!(page["items"][0].get(field), None, "{field}");
+    }
+    assert_eq!(page["next_cursor"], Value::Null);
+    assert_eq!(april().await, Vec::<String>::new(), "in the trash");
+
+    instance.bulk("restore", &[trashed]).await;
+    assert_eq!(april().await, [trashed.to_string()], "restored");
+    months(json!([
+        { "month": "2024-06", "count": 2 },
+        { "month": "2024-05", "count": 1 },
+        { "month": "2024-04", "count": 1 },
+    ]))
+    .await;
+    instance.bulk("trash", &[trashed]).await;
+    instance.bulk("purge", &[trashed]).await;
+    months(json!([
+        { "month": "2024-06", "count": 2 },
+        { "month": "2024-05", "count": 1 },
+    ]))
+    .await;
+    assert_eq!(april().await, Vec::<String>::new(), "purged");
+}
+
+#[tokio::test]
+async fn the_album_view_refuses_malformed_queries_and_unseen_albums() {
+    let instance = Instance::new().await;
+    let album = instance.create("trip").await;
+    let other = instance.other_user().await;
+    let theirs = instance.create_as(&other, "theirs").await;
+    for path in [
+        "/api/v1/timeline/buckets",
+        "/api/v1/timeline/buckets/2024-06",
+    ] {
+        for query in [
+            "album=nope".to_owned(),
+            "album=".to_owned(),
+            format!("album={album}&view=archive"),
+            format!("view=trash&album={album}"),
+            format!("album={theirs}&view=favorites"),
+        ] {
+            let (status, body) = instance.send("GET", &format!("{path}?{query}"), None).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{path}?{query}: {body}");
+            assert_eq!(code(&body), ("request.invalid", Some("album")), "{query}");
+        }
+        for unseen in [theirs, Id::generate()] {
+            let (status, body) = instance
+                .send("GET", &format!("{path}?album={unseen}"), None)
+                .await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {unseen}");
+            assert_eq!(body, Value::Null, "a bare 404, as for any unseen album");
+        }
+        let (status, _) = instance
+            .send_as(&other, "GET", &format!("{path}?album={theirs}"), None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{path}: the owner sees it");
+        let (status, _) = instance
+            .send("GET", &format!("{path}?album={album}"), None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+    }
+    for (path, field) in [
+        (
+            format!("/api/v1/timeline/buckets/2024-13?album={album}"),
+            "month",
+        ),
+        (
+            format!("/api/v1/timeline/buckets/2024-13?album={theirs}"),
+            "month",
+        ),
+        (
+            format!("/api/v1/timeline/buckets/2024-06?album={album}&cursor=x"),
+            "cursor",
+        ),
+        (
+            format!("/api/v1/timeline/buckets/2024-06?album={theirs}&cursor=x"),
+            "cursor",
+        ),
+        (
+            format!(
+                "/api/v1/timeline/buckets/2024-06?album={album}&cursor=2024-07-01T00:00:00.000_{album}"
+            ),
+            "cursor",
+        ),
+        (
+            format!("/api/v1/timeline/buckets/2024-06?album={album}&cursor=1718447405250_{album}"),
+            "cursor",
+        ),
+    ] {
+        let (status, body) = instance.send("GET", &path, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
+        assert_eq!(code(&body), ("request.invalid", Some(field)), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn album_pages_continue_by_capture_date_then_id() {
+    let instance = Instance::new().await;
+    let album = instance.create("trip").await;
+    let other = instance.create("other").await;
+    // 1500 assets with ids 1 to 1500, all captured at 2024-06-15T12:00.
+    fill_entries(&instance, album, 1500).await;
+    let elsewhere = instance.upload("plain.jpg").await;
+    instance
+        .put(other, elsewhere, "2024-06-15T12:00:00.000")
+        .await;
+    let ids = |range: std::ops::RangeInclusive<u128>| -> Vec<String> {
+        range
+            .rev()
+            .map(|i| Id::from_bytes(i.to_be_bytes()).to_string())
+            .collect()
+    };
+
+    let (_, months) = instance
+        .send(
+            "GET",
+            &format!("/api/v1/timeline/buckets?album={album}"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        months["items"],
+        json!([{ "month": "2024-06", "count": 1500 }])
+    );
+    let path = format!("/api/v1/timeline/buckets/2024-06?album={album}");
+    let (status, first) = instance.send("GET", &path, None).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(
+        item_ids(&first),
+        ids(501..=1500),
+        "ties by id, newest first"
+    );
+    let cursor = first["next_cursor"].as_str().expect("a next page");
+    assert_eq!(
+        cursor,
+        format!("2024-06-15T12:00:00.000_{}", ids(501..=501)[0]),
+        "by capture date, like the timeline"
+    );
+    let (status, second) = instance
+        .send("GET", &format!("{path}&cursor={cursor}"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_eq!(item_ids(&second), ids(1..=500));
+    assert_eq!(second["next_cursor"], Value::Null, "the last page");
+}
+
+#[tokio::test]
+async fn numbers_and_cover_follow_trash_restore_purge_and_new_thumbnails() {
+    let instance = Instance::new().await;
+    let album = instance.create("trip").await;
+    let older = instance.upload("plain.jpg").await;
+    let older_v = instance.complete(b"older").await;
+    let newer = instance.upload("plain.png").await;
+    instance.put(album, older, "2024-01-01T00:00:00.000").await;
+    instance.put(album, newer, "2024-06-01T00:00:00.000").await;
+    let numbers = || async {
+        let album = instance.list().await[0].clone();
+        let (_, header) = instance
+            .send(
+                "GET",
+                &format!("/api/v1/albums/{}", album["id"].as_str().expect("id")),
+                None,
+            )
+            .await;
+        for field in ["item_count", "first_captured_at", "last_captured_at"] {
+            assert_eq!(
+                header.get(field),
+                album.get(field),
+                "the header agrees: {field}"
+            );
+        }
+        (
+            album["item_count"].clone(),
+            album.get("first_captured_at").cloned(),
+            album.get("last_captured_at").cloned(),
+            album["cover"]["asset_id"].as_str().map(str::to_owned),
+        )
+    };
+    let range = |first: &str, last: &str| (Some(json!(first)), Some(json!(last)));
+    let changed_at = instance.changed_at(album).await;
+
+    let (count, first, last, cover) = numbers().await;
+    assert_eq!(count, 2);
+    assert_eq!(
+        (first, last),
+        range("2024-01-01T00:00:00.000", "2024-06-01T00:00:00.000")
+    );
+    assert_eq!(
+        cover,
+        Some(older.to_string()),
+        "the newer one has no thumbnail yet"
+    );
+
+    let newer_v = instance.complete(b"newer").await;
+    let album_item = instance.list().await[0].clone();
+    assert_eq!(
+        album_item["cover"],
+        json!({ "asset_id": newer.to_string(), "v": newer_v }),
+        "a new thumbnail makes it the cover"
+    );
+    assert_ne!(older_v, newer_v);
+
+    instance.bulk("trash", &[newer]).await;
+    let (count, first, last, cover) = numbers().await;
+    assert_eq!(count, 1, "trashed");
+    assert_eq!(
+        (first, last),
+        range("2024-01-01T00:00:00.000", "2024-01-01T00:00:00.000")
+    );
+    assert_eq!(cover, Some(older.to_string()));
+
+    instance.bulk("restore", &[newer]).await;
+    let (count, first, last, cover) = numbers().await;
+    assert_eq!(count, 2, "restored");
+    assert_eq!(
+        (first, last),
+        range("2024-01-01T00:00:00.000", "2024-06-01T00:00:00.000")
+    );
+    assert_eq!(cover, Some(newer.to_string()));
+
+    instance.bulk("trash", &[newer]).await;
+    instance.bulk("purge", &[newer]).await;
+    let (count, first, last, cover) = numbers().await;
+    assert_eq!(count, 1, "purged");
+    assert_eq!(
+        (first, last),
+        range("2024-01-01T00:00:00.000", "2024-01-01T00:00:00.000")
+    );
+    assert_eq!(cover, Some(older.to_string()));
+    assert_eq!(instance.entries(album).await, [older], "its entry is gone");
+
+    instance.bulk("trash", &[older]).await;
+    let (count, first, last, cover) = numbers().await;
+    assert_eq!(count, 0, "all trashed");
+    assert_eq!((first, last, cover), (None, None, None));
+    assert_eq!(
+        instance.changed_at(album).await,
+        changed_at,
+        "thumbnails, trash, restore and purge never move its last change"
+    );
 }
