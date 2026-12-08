@@ -7,9 +7,10 @@ use std::path::PathBuf;
 use super::{CopyError, Repository, remove_temporary_copy, vacuum_into};
 
 /// Free pages given back to the filesystem per incremental-vacuum step, each
-/// step one write transaction. Provisional, until measured against how long a
-/// step holds the writer on the reference hardware.
-pub(super) const VACUUM_STEP_PAGES: u32 = 1024;
+/// step one write transaction (design/maintenance.md): on the reference
+/// hardware a step takes about 10 ms, and about every second one runs the
+/// WAL auto-checkpoint, about 100 ms.
+pub(super) const VACUUM_STEP_PAGES: u32 = 512;
 
 /// The daily copy's name in `db/backups/`.
 const DAILY_COPY: &str = "kura-latest.sqlite";

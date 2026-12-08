@@ -10,8 +10,8 @@ Only this folder is needed, not the whole repository:
 
 ```sh
 mkdir kura && cd kura
-curl -fsSL https://github.com/nowuX/kura/archive/refs/tags/v0.2.0.tar.gz \
-  | tar -xz --strip-components=3 kura-0.2.0/deploy/backend
+curl -fsSL https://github.com/nowuX/kura/archive/refs/tags/v0.3.0.tar.gz \
+  | tar -xz --strip-components=3 kura-0.3.0/deploy/backend
 cp example.env .env
 cp api/kura.example.toml api/kura.toml
 cp codec/kura.example.toml codec/kura.toml

@@ -22,8 +22,9 @@ use crate::{
 /// crashed worker's jobs come back soon after their lease ends.
 const SWEEP_EVERY: Duration = Duration::from_secs(10);
 /// Assets marked for purge deleted per batch, each batch one write
-/// transaction. Provisional, until measured against how long a batch holds
-/// the writer on the reference hardware.
+/// transaction: on the reference hardware a batch holds the writer about
+/// 13 ms, and about 90 ms when it runs the WAL auto-checkpoint
+/// (design/deletion.md).
 pub const PURGE_BATCH: u32 = 100;
 /// How often marked assets are looked for without a new mark, so a batch that
 /// failed is tried again.
