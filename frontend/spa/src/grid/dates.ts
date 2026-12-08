@@ -14,6 +14,24 @@ export function dayLabel(day: string): string {
   });
 }
 
+/** A day, `YYYY-MM-DD`, without its weekday: "Nov 12", with the year in past ones. */
+export function shortDayLabel(day: string): string {
+  const isThisYear = day.startsWith(`${new Date().getFullYear()}-`);
+  return format(`${day}T00:00:00Z`, {
+    month: "short",
+    day: "numeric",
+    ...(isThisYear ? {} : { year: "numeric" }),
+  });
+}
+
+/** The browser's local day of an instant, `YYYY-MM-DD`. */
+export function localDay(instant: string | number | Date): string {
+  const date = new Date(instant);
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
 /** A month, `YYYY-MM`: "September 2026". */
 export function monthLabel(month: string): string {
   return format(`${month}-01T00:00:00Z`, { month: "long", year: "numeric" });

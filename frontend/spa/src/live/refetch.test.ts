@@ -1,8 +1,12 @@
-import { InfiniteQueryObserver, QueryClient } from "@tanstack/react-query";
+import {
+  InfiniteQueryObserver,
+  QueryClient,
+  QueryObserver,
+} from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { detailQueryKey } from "@/api/@tanstack/react-query.gen";
 import { client } from "@/api/client.gen";
-import { monthOptions } from "@/grid/month-query";
+import { monthOptions, monthsOptions } from "@/grid/month-query";
 import { createRefetch } from "./refetch";
 
 let answers: {
@@ -20,9 +24,9 @@ beforeEach(() => {
     baseUrl: "https://photos.example.com",
     fetch: (request) =>
       new Promise((resolve) => {
-        const { pathname } = new URL((request as Request).url);
+        const { pathname, search } = new URL((request as Request).url);
         answers.push({
-          path: pathname.replace("/api/v1/timeline/", ""),
+          path: pathname.replace("/api/v1/timeline/", "") + search,
           give: (items = [], next) =>
             resolve(Response.json({ items, next_cursor: next ?? null })),
         });
@@ -126,4 +130,47 @@ test("a page on its way is not cut short by an event", async () => {
   answers[3]?.give();
   await settle();
   expect(answers).toHaveLength(4);
+});
+
+test("each view refetches the month of its own grouping and its month list", async () => {
+  const views = [
+    ["timeline", "2020-05"],
+    ["favorites", "2020-05"],
+    ["recent", "2025-12"],
+    ["trash", "2026-01"],
+    ["archive", "2020-04"],
+  ] as const;
+  for (const [view, month] of views) {
+    new InfiniteQueryObserver(queryClient, monthOptions(month, view)).subscribe(
+      () => {},
+    );
+    new QueryObserver(queryClient, monthsOptions(view)).subscribe(() => {});
+  }
+  await vi.waitFor(() => expect(answers).toHaveLength(views.length * 2));
+  for (const answer of answers) {
+    answer.give();
+  }
+  await settle();
+  answers = [];
+  const assets = [
+    {
+      id: "0193",
+      capture_month: "2020-05",
+      upload_month: "2025-12",
+      trashed_month: "2026-01",
+    },
+  ];
+  createRefetch(queryClient).assets(JSON.stringify({ assets }));
+  await vi.waitFor(() => expect(answers).toHaveLength(9));
+  expect(answers.map(({ path }) => path).sort()).toEqual([
+    "buckets",
+    "buckets/2020-05",
+    "buckets/2020-05?view=favorites",
+    "buckets/2025-12?view=recent",
+    "buckets/2026-01?view=trash",
+    "buckets?view=archive",
+    "buckets?view=favorites",
+    "buckets?view=recent",
+    "buckets?view=trash",
+  ]);
 });

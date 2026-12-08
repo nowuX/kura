@@ -12,8 +12,11 @@ import { createUploads } from "./uploads/uploads";
 vi.mock("@/components/language-selector", () => ({
   LanguageSelector: () => null,
 }));
-vi.mock("@/grid/timeline", () => ({ Timeline: () => null }));
-vi.mock("@/viewer/viewer", () => ({ Viewer: () => null }));
+vi.mock("@/grid/timeline", () => ({
+  Timeline: () => null,
+  ViewGrid: () => null,
+}));
+vi.mock("@/viewer/viewer", () => ({ viewerOf: () => () => null }));
 // The sizes read the language from the browser.
 vi.mock("@/uploads/sizes", () => ({}));
 
@@ -95,6 +98,38 @@ test("the viewer is nested under the photos", async () => {
   expect(html).toContain('aria-current="page"');
 });
 
+test.each([
+  ["/favorites", "Favorites"],
+  ["/recent", "Recently added"],
+  ["/archive", "Archive"],
+  ["/trash", "Trash"],
+])(
+  "%s is a Library grid inside the shell, with its viewer",
+  async (path, title) => {
+    me = signedIn("ana");
+    const grid = await open(path);
+    expect(grid.routes).toEqual([
+      "__root__",
+      "/shell",
+      `/shell${path}`,
+      `/shell${path}/`,
+    ]);
+    expect(grid.html).toContain(`>${title}</h1>`);
+    expect(grid.html).toContain("Upload");
+    const viewer = await open(`${path}/photos/0193`);
+    expect(viewer.routes.at(-2)).toBe(`/shell${path}`);
+    expect(viewer.routes.at(-1)).toBe(`/shell${path}/photos/$assetId`);
+    expect(viewer.html).toContain(`>${title}</h1>`);
+  },
+);
+
+test("on phones, the Library lists its screens", async () => {
+  me = signedIn("ana");
+  const { html, routes } = await open("/library");
+  expect(routes).toEqual(["__root__", "/shell", "/shell/library"]);
+  expect(html).toContain(">Library</h1>");
+});
+
 test("the login and the setup need no session", async () => {
   const login = await open("/login");
   expect(login.html).toContain("Forgot your password?");
@@ -106,7 +141,13 @@ test("the login and the setup need no session", async () => {
 });
 
 test("any other address is not found", async () => {
-  for (const path of ["/nothing", "/photos", "/photos/0193/more"]) {
+  for (const path of [
+    "/nothing",
+    "/photos",
+    "/photos/0193/more",
+    "/favorites/photos",
+    "/trash/photos/0193/more",
+  ]) {
     const { html } = await open(path);
     expect(html, path).toContain("Nothing here");
     expect(html, path).not.toContain("Upload");

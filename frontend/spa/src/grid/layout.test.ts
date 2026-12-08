@@ -161,3 +161,12 @@ test("photos too narrow to fill a row neither overlap nor leave it", () => {
     }
   }
 });
+
+test("assets are grouped under the day their view gives", () => {
+  const assets = [photo("10"), photo("10"), photo("09")];
+  const days = ["2026-10-01", "2026-09-30", "2026-09-30"];
+  const dayOf = (asset: Asset) => days[assets.indexOf(asset)] ?? "";
+  const { lines } = layoutMonth(assets, 0, 1280, dayOf);
+  const headers = lines.flatMap(({ headers }) => headers.map(({ day }) => day));
+  expect(headers).toEqual(["2026-10-01", "2026-09-30"]);
+});

@@ -34,6 +34,8 @@ export function createVideoSlide(
   asset: Asset,
   poster: Promise<string>,
   sound: SoundPreference,
+  /** Whether a video it cannot play offers its download. */
+  canDownload: boolean,
 ): VideoSlide {
   const element = document.createElement("div");
   // What is behind is black, whatever the theme.
@@ -54,7 +56,7 @@ export function createVideoSlide(
   const fail = () => {
     stop();
     root = createRoot(element);
-    root.render(<Unplayable assetId={asset.id} />);
+    root.render(<Unplayable assetId={asset.id} canDownload={canDownload} />);
   };
   // With a codec it cannot decode next to one it can, such as HEVC with AAC,
   // the browser plays the sound alone.
@@ -135,17 +137,25 @@ export function createVideoSlide(
 }
 
 /** In place of a video the browser cannot play. */
-function Unplayable({ assetId }: { assetId: string }) {
+function Unplayable({
+  assetId,
+  canDownload,
+}: {
+  assetId: string;
+  canDownload: boolean;
+}) {
   return (
     <div className="absolute top-1/2 left-1/2 flex w-max max-w-[90vw] -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-3 text-center text-muted-foreground text-sm">
       <VideoOff aria-hidden className="size-8" />
       <p>{m.video_unplayable()}</p>
-      <Button asChild variant="outline">
-        <a href={originalUrl(assetId, "download")} download>
-          <Download aria-hidden />
-          {m.download()}
-        </a>
-      </Button>
+      {canDownload && (
+        <Button asChild variant="outline">
+          <a href={originalUrl(assetId, "download")} download>
+            <Download aria-hidden />
+            {m.download()}
+          </a>
+        </Button>
+      )}
     </div>
   );
 }

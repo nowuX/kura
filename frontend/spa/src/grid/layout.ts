@@ -20,8 +20,8 @@ const MIN_REST_HEIGHT = 200;
 /** The usual shape of a photo, gap included, for those not loaded yet. */
 const USUAL_RATIO = 1.4;
 
-export interface Cell {
-  asset: Asset;
+export interface Cell<A extends Asset = Asset> {
+  asset: A;
   left: number;
   width: number;
 }
@@ -34,40 +34,44 @@ export interface Header {
 }
 
 /** A row of thumbnails, under the headers of the days that start in it. */
-export interface Line {
+export interface Line<A extends Asset = Asset> {
   /** Its first asset. */
   key: string;
   headers: Header[];
-  cells: Cell[];
+  cells: Cell<A>[];
   rowHeight: number;
   /** With the headers and the space below. */
   height: number;
 }
 
-export interface MonthLayout {
-  lines: Line[];
+export interface MonthLayout<A extends Asset = Asset> {
+  lines: Line<A>[];
   /** The space kept for what is not loaded. */
   restHeight: number;
   height: number;
 }
 
-interface Row {
-  cells: Cell[];
+interface Row<A extends Asset> {
+  cells: Cell<A>[];
   height: number;
   isFull: boolean;
 }
 
-/** `remaining` is how many assets the month has beyond those loaded. */
-export function layoutMonth(
-  assets: readonly Asset[],
+/**
+ * `remaining` is how many assets the month has beyond those loaded; `dayOf`
+ * gives the day each is grouped under, its capture date by default.
+ */
+export function layoutMonth<A extends Asset>(
+  assets: readonly A[],
   remaining: number,
   width: number,
-): MonthLayout {
+  dayOf: (asset: A) => string = (asset) => asset.captured_at.slice(0, 10),
+): MonthLayout<A> {
   const target = width < PHONE_WIDTH ? PHONE_ROW_HEIGHT : ROW_HEIGHT;
-  const lines: Line[] = [];
+  const lines: Line<A>[] = [];
   /** Where the next small day goes in the last line; 0 when it takes none. */
   let nextLeft = 0;
-  for (const { day, assets: dayAssets } of groupByDay(assets)) {
+  for (const { day, assets: dayAssets } of groupByDay(assets, dayOf)) {
     const rows = justify(dayAssets, width, target);
     const [first] = rows;
     const last = first?.cells.at(-1);
@@ -113,10 +117,13 @@ function estimateHeight(count: number, width: number, target: number): number {
   return Math.max(rows * (target + GAP) + HEADER_HEIGHT, MIN_REST_HEIGHT);
 }
 
-function groupByDay(assets: readonly Asset[]) {
-  const groups: { day: string; assets: Asset[] }[] = [];
+function groupByDay<A extends Asset>(
+  assets: readonly A[],
+  dayOf: (asset: A) => string,
+) {
+  const groups: { day: string; assets: A[] }[] = [];
   for (const asset of assets) {
-    const day = asset.captured_at.slice(0, 10);
+    const day = dayOf(asset);
     const group = groups.at(-1);
     if (group?.day === day) {
       group.assets.push(asset);
@@ -129,13 +136,13 @@ function groupByDay(assets: readonly Asset[]) {
 
 /** Rows that fill `width`, as close to `target` high as they can; the last one
  * may not fill it and is then not stretched. */
-function justify(
-  assets: readonly Asset[],
+function justify<A extends Asset>(
+  assets: readonly A[],
   width: number,
   target: number,
-): Row[] {
-  const rows: Row[] = [];
-  let row: Asset[] = [];
+): Row<A>[] {
+  const rows: Row<A>[] = [];
+  let row: A[] = [];
   for (const asset of assets) {
     const before = fillHeight(row, width);
     const after = fillHeight([...row, asset], width);
@@ -173,7 +180,11 @@ function ratio({ width, height }: Asset): number {
 }
 
 /** Places a row on whole pixels, ending at `fill` when it is given. */
-function place(assets: readonly Asset[], height: number, fill?: number): Row {
+function place<A extends Asset>(
+  assets: readonly A[],
+  height: number,
+  fill?: number,
+): Row<A> {
   let left = 0;
   const cells = assets.map((asset, index) => {
     const isLast = index === assets.length - 1;

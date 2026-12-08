@@ -14,52 +14,78 @@ import {
 import type { Bucket } from "@/api/types.gen";
 import type { MonthLayout } from "./layout";
 import { Month, monthLayout } from "./month";
-import { monthOptions } from "./month-query";
+import { type GridView, monthOptions } from "./month-query";
 
 /** Months drawn, and so loaded, beyond the window. */
 const OVERSCAN = 1;
 
-/** Every month in order, with the scroll of all of them from the start. */
-export function Grid({ months }: { months: readonly Bucket[] }) {
+/** Every month of a grid in order, with the scroll of all of them from the start. */
+export function Grid({
+  view,
+  months,
+  retentionDays,
+}: {
+  view: GridView;
+  months: readonly Bucket[];
+  /** In the trash, each thumbnail shows the days it has left. */
+  retentionDays?: number;
+}) {
   const list = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState<{ width: number; top: number }>();
+
+  const measure = useCallback(() => {
+    const element = list.current;
+    if (!element) {
+      return;
+    }
+    const { width, top } = element.getBoundingClientRect();
+    const next = {
+      width: Math.floor(width),
+      top: Math.round(top + window.scrollY),
+    };
+    setBox((box) =>
+      box?.width === next.width && box.top === next.top ? box : next,
+    );
+  }, []);
+
+  // What is drawn above it, a note that loads, moves it without resizing it.
+  useLayoutEffect(measure);
 
   useLayoutEffect(() => {
     const element = list.current;
     if (!element) {
       return;
     }
-    const measure = () => {
-      const { width, top } = element.getBoundingClientRect();
-      const next = {
-        width: Math.floor(width),
-        top: Math.round(top + window.scrollY),
-      };
-      setBox((box) =>
-        box?.width === next.width && box.top === next.top ? box : next,
-      );
-    };
-    measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
-  }, []);
+  }, [measure]);
 
   return (
     <div ref={list} className="max-sm:-mx-3">
       {box && box.width > 0 && (
-        <Months months={months} width={box.width} top={box.top} />
+        <Months
+          view={view}
+          months={months}
+          retentionDays={retentionDays}
+          width={box.width}
+          top={box.top}
+        />
       )}
     </div>
   );
 }
 
 function Months({
+  view,
   months,
+  retentionDays,
   width,
   top,
 }: {
+  view: GridView;
   months: readonly Bucket[];
+  retentionDays: number | undefined;
   width: number;
   top: number;
 }) {
@@ -68,9 +94,9 @@ function Months({
     count: months.length,
     estimateSize: (index) => {
       const bucket = months[index] as Bucket;
-      const { queryKey } = monthOptions(bucket.month);
+      const { queryKey } = monthOptions(bucket.month, view);
       const pages = queryClient.getQueryData(queryKey);
-      return monthLayout(bucket, pages, width).height;
+      return monthLayout(bucket, pages, width, view).height;
     },
     getItemKey: useCallback(
       (index: number) => months[index]?.month ?? index,
@@ -98,6 +124,8 @@ function Months({
               style={{ top: start - top, height: size }}
             >
               <Month
+                view={view}
+                retentionDays={retentionDays}
                 bucket={bucket}
                 width={width}
                 top={start}

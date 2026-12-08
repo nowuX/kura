@@ -28,3 +28,12 @@ export function createStore<Value>(initial: Value): Store<Value> {
 export function useStore<Value>({ subscribe, get }: Store<Value>): Value {
   return useSyncExternalStore(subscribe, get, get);
 }
+
+/** A part of a store's value, redrawing only when that part changes. */
+export function useStorePart<Value, Part>(
+  { subscribe, get }: Store<Value>,
+  part: (value: Value) => Part,
+): Part {
+  const read = () => part(get());
+  return useSyncExternalStore(subscribe, read, read);
+}

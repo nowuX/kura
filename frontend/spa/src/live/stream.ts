@@ -5,7 +5,7 @@ import type { Uploads } from "@/uploads/uploads";
 import { connection } from "./connection";
 import { createRefetch } from "./refetch";
 
-const EVENTS = ["asset.created", "asset.updated"];
+const EVENTS = ["asset.created", "asset.updated", "asset.removed"];
 export const RETRY_MS = 3_000;
 const CHECK_TIMEOUT_MS = 10_000;
 export const HIDDEN_MS = 60_000;

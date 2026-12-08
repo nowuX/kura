@@ -1,6 +1,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { client } from "@/api/client.gen";
+import { monthOptions, monthsOptions } from "@/grid/month-query";
 import { configureApi } from "@/query";
 import { createUploads, type Uploads } from "@/uploads/uploads";
 import { connection } from "./connection";
@@ -214,4 +215,19 @@ test("nothing is left when it ends", async () => {
   setVisibility("visible");
   uploads.add([new File(["a"], "a.jpg")]);
   expect(sources).toHaveLength(1);
+});
+
+test("every asset event refetches what it names", async () => {
+  follow();
+  stream().tell("open");
+  for (const type of ["asset.created", "asset.updated", "asset.removed"]) {
+    // The refetches of the previous event end first.
+    await vi.advanceTimersByTimeAsync(0);
+    refetchAll.mockClear();
+    const asset = { id: "0193", capture_month: "2025-12" };
+    stream().tell(type, { assets: [{ ...asset, trashed_month: "2026-01" }] });
+    const keys = refetchAll.mock.calls.map(([filters]) => filters?.queryKey);
+    expect(keys).toContainEqual(monthsOptions("trash").queryKey);
+    expect(keys).toContainEqual(monthOptions("2026-01", "trash").queryKey);
+  }
 });

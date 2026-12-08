@@ -5,6 +5,38 @@
   "retry": "Reintentar",
   "nav_main": "Principal",
   "nav_photos": "Fotos",
+  "nav_library": "Biblioteca",
+  "nav_favorites": "Favoritos",
+  "nav_recent": "Añadidos recientemente",
+  "nav_archive": "Archivo",
+  "nav_trash": "Papelera",
+  "favorites_empty": "Marca fotos con ♡ para verlas aquí",
+  "archive_empty": "Las fotos archivadas no aparecen en la línea de tiempo, pero siguen en sus álbumes",
+  "trash_empty": "La papelera está vacía",
+  "trash_note": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "Los elementos se eliminan para siempre después de {count} día",
+        "countPlural=*": "Los elementos se eliminan para siempre después de {count} días"
+      }
+    }
+  ],
+  "uploaded_today": "Subidos hoy",
+  "deleted_today": "Eliminados hoy",
+  "deleted_on": "Eliminados el {date}",
+  "days_left": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{count} día",
+        "countPlural=*": "{count} días"
+      }
+    }
+  ],
+  "less_than_a_day": "menos de un día",
   "upload": "Subir",
   "account_menu": "Menú de la cuenta",
   "log_out": "Cerrar sesión",
@@ -30,6 +62,7 @@
   "no_photos": "Todavía no hay fotos",
   "photo_label": "Foto, {date}",
   "video_label": "Video, {date}",
+  "select_asset": "Seleccionar {name}",
   "processing": "Procesando",
   "processing_failed": "No se pudo procesar",
   "viewer": "Visor de fotos",

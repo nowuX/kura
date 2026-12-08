@@ -5,6 +5,38 @@
   "retry": "Try again",
   "nav_main": "Main",
   "nav_photos": "Photos",
+  "nav_library": "Library",
+  "nav_favorites": "Favorites",
+  "nav_recent": "Recently added",
+  "nav_archive": "Archive",
+  "nav_trash": "Trash",
+  "favorites_empty": "Mark photos with ♡ to see them here",
+  "archive_empty": "Archived photos stay out of the timeline but remain in their albums",
+  "trash_empty": "The trash is empty",
+  "trash_note": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "Items are deleted forever after {count} day",
+        "countPlural=*": "Items are deleted forever after {count} days"
+      }
+    }
+  ],
+  "uploaded_today": "Uploaded today",
+  "deleted_today": "Deleted today",
+  "deleted_on": "Deleted on {date}",
+  "days_left": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{count} day",
+        "countPlural=*": "{count} days"
+      }
+    }
+  ],
+  "less_than_a_day": "less than a day",
   "upload": "Upload",
   "account_menu": "Account menu",
   "log_out": "Log out",
@@ -30,6 +62,7 @@
   "no_photos": "No photos yet",
   "photo_label": "Photo, {date}",
   "video_label": "Video, {date}",
+  "select_asset": "Select {name}",
   "processing": "Processing",
   "processing_failed": "Could not be processed",
   "viewer": "Photo viewer",

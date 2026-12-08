@@ -1,4 +1,4 @@
-import type { Asset, BucketPage } from "@/api/types.gen";
+import type { BucketItem, BucketPage } from "@/api/types.gen";
 
 /** Assets loaded on each side of the one on screen, at least. */
 const AHEAD = 50;
@@ -6,7 +6,7 @@ const AHEAD = 50;
 /** The assets that can be gone through from one of them. */
 export interface Run {
   /** In the grid's order, with no gaps; none until the asset is found. */
-  assets?: Asset[];
+  assets?: BucketItem[];
   /** The months it reads. */
   months: string[];
   /** Those of which more must be loaded. */

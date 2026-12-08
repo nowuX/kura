@@ -1,37 +1,56 @@
 import { type InfiniteData, useInfiniteQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
-import { useCallback, useEffect, useLayoutEffect } from "react";
-import type { Bucket, BucketPage } from "@/api/types.gen";
+import { Check } from "lucide-react";
+import {
+  type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+} from "react";
+import type { Bucket, BucketItem, BucketPage } from "@/api/types.gen";
 import { ErrorNotice } from "@/components/error-notice";
-import { dayLabel, monthLabel } from "./dates";
+import { useStorePart } from "@/lib/store";
+import { cn } from "@/lib/utils";
+import { m } from "@/paraglide/messages";
+import { monthLabel } from "./dates";
+import { daysLeft, daysLeftLabel, groupingOf } from "./grouping";
 import {
   HEADER_HEIGHT,
   type Line,
   layoutMonth,
   type MonthLayout,
 } from "./layout";
-import { monthOptions } from "./month-query";
-import { Thumbnail } from "./thumbnail";
+import { type GridView, monthOptions } from "./month-query";
+import { viewerRoutes } from "./routes";
+import { useSelection } from "./selection";
+import { assetLabel, Thumbnail } from "./thumbnail";
 
 /** Lines drawn beyond the window, so a scroll finds them ready. */
 const OVERSCAN = 4;
 
-const NO_LINES: Line[] = [];
+const NO_LINES: Line<BucketItem>[] = [];
 
 type Pages = InfiniteData<BucketPage, unknown>;
 
 const layouts = new WeakMap<
   Pages,
-  { count: number; width: number; layout: MonthLayout }
+  { count: number; width: number; layout: MonthLayout<BucketItem> }
 >();
 
-/** The layout of what is loaded of a month; `pages` is undefined at first. */
+/**
+ * The layout of what is loaded of a month of `view`; `pages` is undefined at
+ * first.
+ */
 export function monthLayout(
   { count }: Bucket,
   pages: Pages | undefined,
   width: number,
-): MonthLayout {
+  view: GridView,
+): MonthLayout<BucketItem> {
   if (!pages) {
     return layoutMonth([], count, width);
   }
@@ -43,18 +62,23 @@ export function monthLayout(
   // The count may be older than the pages: while there are more, some remain.
   const hasMore = pages.pages.at(-1)?.next_cursor !== null;
   const remaining = hasMore ? Math.max(count - assets.length, 1) : 0;
-  const layout = layoutMonth(assets, remaining, width);
+  const layout = layoutMonth(assets, remaining, width, groupingOf(view).dayOf);
   layouts.set(pages, { count, width, layout });
   return layout;
 }
 
 export function Month({
+  view,
+  retentionDays,
   bucket,
   width,
   top,
   height,
   onLayout,
 }: {
+  view: GridView;
+  /** In the trash, each thumbnail shows the days it has left. */
+  retentionDays: number | undefined;
   bucket: Bucket;
   width: number;
   /** Where it starts in the page. */
@@ -65,10 +89,10 @@ export function Month({
   onLayout: (month: string, layout: MonthLayout | undefined) => void;
 }) {
   const { month } = bucket;
-  const query = useInfiniteQuery(monthOptions(month));
+  const query = useInfiniteQuery(monthOptions(month, view));
   const { data, isFetching, isError, hasNextPage, fetchNextPage } = query;
   const hasData = data !== undefined;
-  const layout = hasData ? monthLayout(bucket, data, width) : undefined;
+  const layout = hasData ? monthLayout(bucket, data, width, view) : undefined;
   const lines = layout?.lines ?? NO_LINES;
   const restHeight = layout?.restHeight ?? height;
 
@@ -112,7 +136,12 @@ export function Month({
         style={{ top: start - top, height: line?.height ?? restHeight }}
       >
         {line ? (
-          <MonthLine line={line} />
+          <MonthLine
+            line={line}
+            view={view}
+            month={month}
+            retentionDays={retentionDays}
+          />
         ) : (
           <Rest
             label={hasData ? undefined : monthLabel(month)}
@@ -125,38 +154,239 @@ export function Month({
   });
 }
 
-function MonthLine({ line }: { line: Line }) {
+function MonthLine({
+  line,
+  view,
+  month,
+  retentionDays,
+}: {
+  line: Line<BucketItem>;
+  view: GridView;
+  month: string;
+  retentionDays: number | undefined;
+}) {
   const top = line.headers.length > 0 ? HEADER_HEIGHT : 0;
+  const { label } = groupingOf(view);
   return (
     <>
       {line.headers.map(({ day, left, width }) => (
         <h2
-          key={day}
+          // A day can show twice where the clock goes back past midnight.
+          key={`${day}-${left}`}
           className="absolute top-0 flex h-10 items-end truncate pb-2 text-sm font-medium"
           style={{ left, width }}
         >
-          <span className="truncate">{dayLabel(day)}</span>
+          <span className="truncate">{label(day)}</span>
         </h2>
       ))}
       {line.cells.map(({ asset, left, width }) => (
-        <div
+        <Cell
           key={asset.id}
-          className="absolute"
+          asset={asset}
+          view={view}
+          month={month}
           style={{ top, left, width, height: line.rowHeight }}
         >
-          <Link
-            to="/photos/$assetId"
-            params={{ assetId: asset.id }}
-            state={{ isOverGrid: true }}
-            resetScroll={false}
-            draggable={false}
-            className="block size-full outline-offset-1 focus-visible:outline-2 focus-visible:outline-ring"
-          >
-            <Thumbnail asset={asset} />
-          </Link>
-        </div>
+          {asset.trashed_at !== undefined && retentionDays !== undefined && (
+            <DaysLeft
+              trashedAt={asset.trashed_at}
+              retentionDays={retentionDays}
+            />
+          )}
+        </Cell>
       ))}
     </>
+  );
+}
+
+/** How long a touch is held to select (design/frontend-grid.md). */
+const LONG_PRESS_MS = 500;
+/** A touch that moves this far is a scroll, not a long press. */
+const LONG_PRESS_SLOP = 10;
+
+/** Shift + click, and not one that opens the link elsewhere. */
+function isRangeClick(event: MouseEvent | ReactMouseEvent): boolean {
+  return event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey;
+}
+
+/** Shift + mouse down would select the text up to there. */
+function keepTextUnselected(event: ReactMouseEvent) {
+  if (isRangeClick(event)) {
+    event.preventDefault();
+  }
+}
+
+/**
+ * An asset of the grid: its link to the viewer and its check. With a mouse
+ * the check selects and the photo opens; on touch a long press selects, and
+ * then taps select or deselect. Shift + click selects a range.
+ */
+function Cell({
+  asset,
+  view,
+  month,
+  style,
+  children,
+}: {
+  asset: BucketItem;
+  view: GridView;
+  month: string;
+  style: CSSProperties;
+  children?: ReactNode;
+}) {
+  const selection = useSelection();
+  // Only the cells whose part changes are drawn again.
+  const isSelected = useStorePart(selection.store, (ids) => ids.has(asset.id));
+  const isSelecting = useStorePart(selection.store, (ids) => ids.size > 0);
+  /** How the click on its way started; none for a key. */
+  const pointer = useRef<string>(undefined);
+  const press = useRef<{
+    id: number;
+    x: number;
+    y: number;
+    timer: number;
+  }>(undefined);
+  const wasLongPress = useRef(false);
+
+  const endPress = () => {
+    clearTimeout(press.current?.timer);
+    press.current = undefined;
+  };
+  useEffect(() => endPress, []);
+
+  const choose = (shiftKey: boolean) => {
+    if (shiftKey) {
+      selection.selectRange(asset.id, month);
+    } else {
+      selection.toggle(asset.id, month);
+    }
+  };
+
+  return (
+    <div
+      className="group absolute select-none [-webkit-touch-callout:none]"
+      style={style}
+    >
+      <Link
+        to={viewerRoutes[view]}
+        params={{ assetId: asset.id }}
+        state={{ isOverGrid: true }}
+        resetScroll={false}
+        draggable={false}
+        onMouseDown={keepTextUnselected}
+        data-selected={isSelected || undefined}
+        className="block size-full outline-offset-1 transition-transform focus-visible:outline-2 focus-visible:outline-ring data-selected:scale-[0.92] motion-reduce:transition-none"
+        onPointerDown={({
+          pointerType,
+          pointerId,
+          isPrimary,
+          clientX,
+          clientY,
+        }) => {
+          endPress();
+          // A second finger is a pinch, not a long press.
+          if (!isPrimary) {
+            return;
+          }
+          pointer.current = pointerType;
+          wasLongPress.current = false;
+          if (pointerType !== "touch") {
+            return;
+          }
+          const timer = window.setTimeout(() => {
+            press.current = undefined;
+            wasLongPress.current = true;
+            if (!selection.store.get().has(asset.id)) {
+              selection.toggle(asset.id, month);
+            }
+          }, LONG_PRESS_MS);
+          press.current = { id: pointerId, x: clientX, y: clientY, timer };
+        }}
+        onPointerMove={({ pointerId, clientX, clientY }) => {
+          const start = press.current;
+          if (
+            start?.id === pointerId &&
+            Math.hypot(clientX - start.x, clientY - start.y) > LONG_PRESS_SLOP
+          ) {
+            endPress();
+          }
+        }}
+        onPointerUp={({ pointerId }) => {
+          if (press.current?.id === pointerId) {
+            endPress();
+          }
+        }}
+        onPointerCancel={endPress}
+        onContextMenu={(event) => {
+          // A long press is a selection, not the browser's menu.
+          if (pointer.current === "touch") {
+            event.preventDefault();
+          }
+        }}
+        onClick={(event) => {
+          // A key opens the viewer, whatever pointer came before.
+          const by = event.detail === 0 ? undefined : pointer.current;
+          pointer.current = undefined;
+          if (by && wasLongPress.current) {
+            wasLongPress.current = false;
+            event.preventDefault();
+          } else if (isRangeClick(event)) {
+            event.preventDefault();
+            choose(true);
+          } else if (by === "touch" && isSelecting) {
+            event.preventDefault();
+            choose(false);
+          }
+        }}
+      >
+        <Thumbnail asset={asset} />
+      </Link>
+      <button
+        type="button"
+        aria-label={m.select_asset({ name: assetLabel(asset) })}
+        aria-pressed={isSelected}
+        onMouseDown={keepTextUnselected}
+        className={cn(
+          "absolute top-0 left-0 grid size-9 place-items-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          isSelecting
+            ? "opacity-100"
+            : // Out of reach of touch until something is selected.
+              "pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-has-focus-visible:pointer-events-auto group-has-focus-visible:opacity-100",
+        )}
+        onClick={(event) => {
+          // The click that ends a long press in the corner.
+          if (wasLongPress.current) {
+            wasLongPress.current = false;
+            return;
+          }
+          choose(isRangeClick(event));
+        }}
+      >
+        {isSelected ? (
+          <span className="grid size-5 place-items-center rounded-full bg-primary text-primary-foreground shadow">
+            <Check aria-hidden className="size-3.5" strokeWidth={3} />
+          </span>
+        ) : (
+          <span className="size-5 rounded-full border-2 border-white bg-black/20 shadow" />
+        )}
+      </button>
+      {children}
+    </div>
+  );
+}
+
+/** The days a trashed asset has left, over its thumbnail. */
+function DaysLeft({
+  trashedAt,
+  retentionDays,
+}: {
+  trashedAt: string;
+  retentionDays: number;
+}) {
+  return (
+    <span className="pointer-events-none absolute bottom-1 left-1 max-w-[calc(100%-0.5rem)] truncate rounded-sm bg-black/60 px-1 py-0.5 font-medium text-white text-xs tabular-nums">
+      {daysLeftLabel(daysLeft(trashedAt, retentionDays))}
+    </span>
   );
 }
 

@@ -4,7 +4,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { getRouteApi, useRouter } from "@tanstack/react-router";
+import { useParams, useRouter } from "@tanstack/react-router";
 import { ArrowLeft } from "lucide-react";
 import {
   type ReactNode,
@@ -14,12 +14,14 @@ import {
   useRef,
   useState,
 } from "react";
-import { bucketsOptions, detailOptions } from "@/api/@tanstack/react-query.gen";
-import type { Asset } from "@/api/types.gen";
+import { detailOptions } from "@/api/@tanstack/react-query.gen";
+import type { BucketItem } from "@/api/types.gen";
 import { Centered } from "@/components/centered";
 import { ErrorNotice } from "@/components/error-notice";
 import { Button } from "@/components/ui/button";
-import { monthOptions } from "@/grid/month-query";
+import { isInView, monthIn } from "@/grid/grouping";
+import { type GridView, monthOptions, monthsOptions } from "@/grid/month-query";
+import { gridRoutes, viewerRoutes } from "@/grid/routes";
 import { mediaUrl } from "@/lib/media";
 import { useStore } from "@/lib/store";
 import { connection } from "@/live/connection";
@@ -36,11 +38,19 @@ declare module "@tanstack/react-router" {
   }
 }
 
-const viewer = getRouteApi("/shell/photos/photos/$assetId");
+/** The viewer of a grid, for its route. */
+export function viewerOf(view: GridView) {
+  return function GridViewer() {
+    return <Viewer view={view} />;
+  };
+}
 
-/** An asset full screen, and from it those around it in the grid. */
-export function Viewer() {
-  const { assetId } = viewer.useParams();
+/**
+ * An asset full screen, and from it those around it in the grid of `view`, in
+ * its order.
+ */
+export function Viewer({ view }: { view: GridView }) {
+  const { assetId = "" } = useParams({ strict: false });
   const { opens } = useStore(connection);
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -48,17 +58,23 @@ export function Viewer() {
   // The address follows what is on screen: it only says what to open first.
   const [shown, setShown] = useState(() => ({
     assetId,
-    month: loadedMonth(queryClient, assetId),
+    month: loadedMonth(queryClient, view, assetId),
   }));
 
-  const months = useQuery(bucketsOptions());
+  const months = useQuery(monthsOptions(view));
   const detail = useQuery({
     ...detailOptions({ path: { id: assetId } }),
     enabled: shown.month === undefined,
   });
-  const month = shown.month ?? detail.data?.captured_at.slice(0, 7);
+  // Opened from a link: the detail says which month of the view to load,
+  // and that an asset outside the view is not there.
+  const detailMonth =
+    detail.data && isInView(view, detail.data)
+      ? monthIn(view, detail.data)
+      : undefined;
+  const month = shown.month ?? detailMonth;
   const pagesOf = (month: string) =>
-    queryClient.getQueryData(monthOptions(month).queryKey)?.pages;
+    queryClient.getQueryData(monthOptions(month, view).queryKey)?.pages;
   const run =
     month !== undefined && months.data !== undefined
       ? findRun(
@@ -70,7 +86,7 @@ export function Viewer() {
       : undefined;
   const assets = run?.assets;
 
-  const lightbox = useRef<Lightbox>(undefined);
+  const lightbox = useRef<Lightbox<BucketItem>>(undefined);
   const [isOpen, setIsOpen] = useState(false);
 
   useLayoutEffect(() => {
@@ -81,13 +97,10 @@ export function Viewer() {
       lightbox.current.update(assets);
       return;
     }
-    const show = (asset: Asset) => {
-      setShown({
-        assetId: asset.id,
-        month: asset.captured_at.slice(0, 7),
-      });
+    const show = (asset: BucketItem) => {
+      setShown({ assetId: asset.id, month: monthIn(view, asset) });
       router.navigate({
-        to: "/photos/$assetId",
+        to: viewerRoutes[view],
         params: { assetId: asset.id },
         replace: true,
         state: true,
@@ -97,6 +110,8 @@ export function Viewer() {
     lightbox.current = openLightbox({
       assets,
       assetId: shown.assetId,
+      // Nothing is downloaded from what is about to be deleted.
+      canDownload: view !== "trash",
       previewUrl: async ({ id }) => {
         const { preview_v } = await queryClient.fetchQuery(
           detailOptions({ path: { id } }),
@@ -104,7 +119,7 @@ export function Viewer() {
         return mediaUrl(id, "preview", preview_v);
       },
       onShow: show,
-      onClose: () => leave(router),
+      onClose: () => leave(router, view),
     });
     setIsOpen(true);
   });
@@ -123,9 +138,14 @@ export function Viewer() {
   const page =
     month === undefined
       ? undefined
-      : queryClient.getQueryState(monthOptions(month).queryKey);
+      : queryClient.getQueryState(monthOptions(month, view).queryKey);
+  // An asset outside this view, such as one not in the trash, is not found;
+  // a detail being asked for again may say otherwise.
+  const isNotInView =
+    detail.data !== undefined && !detail.isFetching && month === undefined;
   const isMissing =
     detail.error?.status === 404 ||
+    isNotInView ||
     (run !== undefined &&
       assets === undefined &&
       run.wanted.length === 0 &&
@@ -140,6 +160,7 @@ export function Viewer() {
       {run?.months.map((month) => (
         <MonthLoader
           key={month}
+          view={view}
           month={month}
           wantedAfter={
             run.wanted.includes(month) ? pagesOf(month)?.length : undefined
@@ -148,7 +169,7 @@ export function Viewer() {
         />
       ))}
       {!isOpen && assets === undefined && (
-        <Cover onClose={() => leave(router)}>
+        <Cover onClose={() => leave(router, view)}>
           {isMissing ? (
             <NotFound />
           ) : failure ? (
@@ -173,39 +194,46 @@ export function Viewer() {
 }
 
 /** Back to the grid, which is under the viewer. */
-function leave(router: ReturnType<typeof useRouter>) {
+function leave(router: ReturnType<typeof useRouter>, view: GridView) {
   if (router.state.location.state.isOverGrid) {
     router.history.back();
   } else {
-    router.navigate({ to: "/", replace: true, resetScroll: false });
+    router.navigate({
+      to: gridRoutes[view],
+      replace: true,
+      resetScroll: false,
+    });
   }
 }
 
-/** Where an asset is, if it is loaded. */
+/** Where an asset is in the grid of `view`, if it is loaded. */
 function loadedMonth(
   queryClient: QueryClient,
+  view: GridView,
   assetId: string,
 ): string | undefined {
-  const months = queryClient.getQueryData(bucketsOptions().queryKey);
+  const months = queryClient.getQueryData(monthsOptions(view).queryKey);
   return months?.items.find(({ month }) =>
     queryClient
-      .getQueryData(monthOptions(month).queryKey)
+      .getQueryData(monthOptions(month, view).queryKey)
       ?.pages.some(({ items }) => items.some(({ id }) => id === assetId)),
   )?.month;
 }
 
-/** Keeps a month loaded and up to date. */
+/** Keeps a month of a grid loaded and up to date. */
 function MonthLoader({
+  view,
   month,
   wantedAfter,
   onChange,
 }: {
+  view: GridView;
   month: string;
   /** One more page is wanted after this many. */
   wantedAfter: number | undefined;
   onChange: () => void;
 }) {
-  const query = useInfiniteQuery(monthOptions(month));
+  const query = useInfiniteQuery(monthOptions(month, view));
   const { data, isFetching, isError, hasNextPage, fetchNextPage } = query;
 
   // The viewer reads the cache itself.

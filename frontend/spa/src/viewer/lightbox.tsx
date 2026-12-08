@@ -41,9 +41,9 @@ const BACK_ICON =
 const DOWNLOAD_ICON =
   '<path d="M20.5 14.3 17.1 18V10h-2.2v7.9l-3.4-3.6L10 16l6 6.1 6-6.1ZM23 23H9v2h14Z" id="pswp__icn-download"/>';
 
-export interface Lightbox {
+export interface Lightbox<A extends Asset = Asset> {
   /** The assets to go through, which include the one on screen or are ignored. */
-  update(assets: readonly Asset[]): void;
+  update(assets: readonly A[]): void;
   /** Tries again the previews and the videos that failed. */
   retry(): void;
   /** Leaves nothing on screen at once; `onClose` is not called. */
@@ -51,21 +51,24 @@ export interface Lightbox {
 }
 
 /** Shows one of `assets` full screen, over everything else. */
-export function openLightbox({
+export function openLightbox<A extends Asset>({
   assets: initial,
   assetId,
+  canDownload,
   previewUrl,
   onShow,
   onClose,
 }: {
-  assets: readonly Asset[];
+  assets: readonly A[];
   assetId: string;
+  /** Whether it has the download button. */
+  canDownload: boolean;
   previewUrl: (asset: Asset) => Promise<string>;
   /** Told each asset that comes on screen after the first. */
-  onShow: (asset: Asset) => void;
+  onShow: (asset: A) => void;
   /** The user closed it. */
   onClose: () => void;
-}): Lightbox {
+}): Lightbox<A> {
   let assets = initial;
   let shownId = assetId;
   const placeholders = new Map<Content, Root>();
@@ -122,7 +125,12 @@ export function openLightbox({
     const { state } = asset;
     if (state === "ready" && asset.type === "video") {
       event.preventDefault();
-      const video = createVideoSlide(asset, previewUrl(asset), soundPreference);
+      const video = createVideoSlide(
+        asset,
+        previewUrl(asset),
+        soundPreference,
+        canDownload,
+      );
       videos.set(content, video);
       content.element = video.element;
     } else if (state !== "ready") {
@@ -215,6 +223,9 @@ export function openLightbox({
       // At the left, the actions at the right.
       onInit: (element) => element.style.setProperty("margin-right", "auto"),
     });
+    if (!canDownload) {
+      return;
+    }
     pswp.ui?.registerElement({
       name: "download",
       title: m.download(),

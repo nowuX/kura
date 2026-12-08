@@ -3,11 +3,15 @@ import {
   type QueryClient,
   type QueryKey,
 } from "@tanstack/react-query";
+import { detailQueryKey } from "@/api/@tanstack/react-query.gen";
 import {
-  bucketsQueryKey,
-  detailQueryKey,
-} from "@/api/@tanstack/react-query.gen";
-import { monthOptions } from "@/grid/month-query";
+  type GridView,
+  LIBRARY_VIEWS,
+  monthOptions,
+  monthsOptions,
+} from "@/grid/month-query";
+
+const GRIDS: readonly GridView[] = ["timeline", ...LIBRARY_VIEWS];
 
 /** Asks again for what events say has changed. */
 export function createRefetch(queryClient: QueryClient) {
@@ -37,21 +41,49 @@ export function createRefetch(queryClient: QueryClient) {
   return {
     /** Whatever may have been missed. */
     all: () => queryClient.invalidateQueries(),
-    /** The assets of an `asset.*` event, their months and the month list. */
+    /**
+     * The assets of an `asset.*` event, and in every grid its month list and
+     * the months of those assets by its own grouping (design/events.md).
+     */
     assets(data: string) {
       const { assets } = JSON.parse(data) as AssetsChanged;
       for (const { id } of assets) {
         const queryKey = detailQueryKey({ path: { id } });
         queryClient.invalidateQueries({ queryKey, exact: true });
       }
-      refetch(bucketsQueryKey());
-      for (const month of new Set(assets.map((asset) => asset.capture_month))) {
-        refetch(monthOptions(month).queryKey);
+      for (const view of GRIDS) {
+        refetch(monthsOptions(view).queryKey);
+        const months = assets.map((asset) => monthIn(view, asset));
+        for (const month of new Set(months)) {
+          if (month !== undefined) {
+            refetch(monthOptions(month, view).queryKey);
+          }
+        }
       }
     },
   };
 }
 
+interface ChangedAsset {
+  id: string;
+  capture_month: string;
+  upload_month?: string;
+  /** When trashed or just restored. */
+  trashed_month?: string;
+}
+
 interface AssetsChanged {
-  assets: { id: string; capture_month: string }[];
+  assets: ChangedAsset[];
+}
+
+/** The month `view` groups an asset in, when it can be in that view. */
+function monthIn(view: GridView, asset: ChangedAsset): string | undefined {
+  switch (view) {
+    case "recent":
+      return asset.upload_month;
+    case "trash":
+      return asset.trashed_month;
+    default:
+      return asset.capture_month;
+  }
 }

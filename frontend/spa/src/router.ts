@@ -9,6 +9,7 @@ import {
 import { meOptions, statusOptions } from "@/api/@tanstack/react-query.gen";
 import { isUnauthorized } from "./errors/api-error";
 import { Failure } from "./screens/failure";
+import { Archive, Favorites, Library, Recent, Trash } from "./screens/library";
 import { Loading } from "./screens/loading";
 import { Login, LoginFailure, LoginLoading } from "./screens/login";
 import { NotFound, NotFoundPage } from "./screens/not-found";
@@ -17,7 +18,7 @@ import { Setup, SetupFailure, SetupLoading } from "./screens/setup";
 import type { Session } from "./session";
 import { Shell, ShellFailure, ShellLoading } from "./shell/shell";
 import type { Uploads } from "./uploads/uploads";
-import { Viewer } from "./viewer/viewer";
+import { viewerOf } from "./viewer/viewer";
 
 const root = createRootRouteWithContext<{
   queryClient: QueryClient;
@@ -91,13 +92,79 @@ const timeline = createRoute({ getParentRoute: () => photos, path: "/" });
 const viewer = createRoute({
   getParentRoute: () => photos,
   path: "/photos/$assetId",
-  component: Viewer,
+  component: viewerOf("timeline"),
+});
+
+// The screens of the Library (design/frontend-screens.md).
+const library = createRoute({
+  getParentRoute: () => shell,
+  path: "/library",
+  component: Library,
+});
+
+// Each with its viewer nested under it, like the timeline's.
+const favorites = createRoute({
+  getParentRoute: () => shell,
+  path: "/favorites",
+  component: Favorites,
+});
+const favoritesGrid = createRoute({
+  getParentRoute: () => favorites,
+  path: "/",
+});
+const favoritesViewer = createRoute({
+  getParentRoute: () => favorites,
+  path: "/photos/$assetId",
+  component: viewerOf("favorites"),
+});
+
+const recent = createRoute({
+  getParentRoute: () => shell,
+  path: "/recent",
+  component: Recent,
+});
+const recentGrid = createRoute({ getParentRoute: () => recent, path: "/" });
+const recentViewer = createRoute({
+  getParentRoute: () => recent,
+  path: "/photos/$assetId",
+  component: viewerOf("recent"),
+});
+
+const archive = createRoute({
+  getParentRoute: () => shell,
+  path: "/archive",
+  component: Archive,
+});
+const archiveGrid = createRoute({ getParentRoute: () => archive, path: "/" });
+const archiveViewer = createRoute({
+  getParentRoute: () => archive,
+  path: "/photos/$assetId",
+  component: viewerOf("archive"),
+});
+
+const trash = createRoute({
+  getParentRoute: () => shell,
+  path: "/trash",
+  component: Trash,
+});
+const trashGrid = createRoute({ getParentRoute: () => trash, path: "/" });
+const trashViewer = createRoute({
+  getParentRoute: () => trash,
+  path: "/photos/$assetId",
+  component: viewerOf("trash"),
 });
 
 const routeTree = root.addChildren([
   login,
   setup,
-  shell.addChildren([photos.addChildren([timeline, viewer])]),
+  shell.addChildren([
+    photos.addChildren([timeline, viewer]),
+    library,
+    favorites.addChildren([favoritesGrid, favoritesViewer]),
+    recent.addChildren([recentGrid, recentViewer]),
+    archive.addChildren([archiveGrid, archiveViewer]),
+    trash.addChildren([trashGrid, trashViewer]),
+  ]),
 ]);
 
 function needsSetup(queryClient: QueryClient): Promise<boolean> {

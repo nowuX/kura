@@ -69,6 +69,9 @@ export async function mockLibrary(
       uploaded_at,
       file_name: "a.jpg",
       type: "photo",
+      favorite: false,
+      archived: false,
+      trashed: false,
     };
     await route.fulfill({ json: { ...json, preview_v: "p1" } });
   });
