@@ -24,6 +24,20 @@ export function shortDayLabel(day: string): string {
   });
 }
 
+/**
+ * The days of two capture date-times, as one range: "Jun 3 – Jul 9, 2024", or
+ * a single day when both fall on it.
+ */
+export function dayRangeLabel(first: string, last: string): string {
+  const day = (capturedAt: string) =>
+    new Date(`${capturedAt.slice(0, 10)}T00:00:00Z`);
+  return formatter({
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  }).formatRange(day(first), day(last));
+}
+
 /** The browser's local day of an instant, `YYYY-MM-DD`. */
 export function localDay(instant: string | number | Date): string {
   const date = new Date(instant);
@@ -45,6 +59,11 @@ export function momentLabel(capturedAt: string): string {
 const formats = new Map<string, Intl.DateTimeFormat>();
 
 function format(date: string, options: Intl.DateTimeFormatOptions): string {
+  return formatter(options).format(new Date(date));
+}
+
+/** A formatter in the UI language, in UTC, kept for the next time. */
+function formatter(options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
   const locale = currentFormatLocale();
   const key = JSON.stringify([locale, options]);
   let formatter = formats.get(key);
@@ -55,7 +74,7 @@ function format(date: string, options: Intl.DateTimeFormatOptions): string {
     });
     formats.set(key, formatter);
   }
-  return formatter.format(new Date(date));
+  return formatter;
 }
 
 /** A video's duration in milliseconds: "0:07", "12:34", "1:02:03". */

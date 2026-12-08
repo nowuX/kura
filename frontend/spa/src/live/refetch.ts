@@ -3,7 +3,10 @@ import {
   type QueryClient,
   type QueryKey,
 } from "@tanstack/react-query";
-import { detailQueryKey } from "@/api/@tanstack/react-query.gen";
+import {
+  detailQueryKey,
+  listAlbumsQueryKey,
+} from "@/api/@tanstack/react-query.gen";
 import {
   type GridView,
   LIBRARY_VIEWS,
@@ -42,8 +45,14 @@ export function createRefetch(queryClient: QueryClient) {
     /** Whatever may have been missed. */
     all: () => queryClient.invalidateQueries(),
     /**
+     * The albums of an `album.changed` event: the album list, which shows
+     * them all.
+     */
+    albums: () => refetch(listAlbumsQueryKey()),
+    /**
      * The assets of an `asset.*` event, and in every grid its month list and
-     * the months of those assets by its own grouping (design/events.md).
+     * the months of those assets by its own grouping (design/events.md); and
+     * the album list, whose counts, dates and covers they move.
      */
     assets(data: string) {
       const { assets } = JSON.parse(data) as AssetsChanged;
@@ -60,6 +69,7 @@ export function createRefetch(queryClient: QueryClient) {
           }
         }
       }
+      refetch(listAlbumsQueryKey());
     },
   };
 }

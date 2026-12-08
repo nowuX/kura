@@ -153,5 +153,26 @@
   ],
   "cannot_be_undone": "No se puede deshacer.",
   "cancel": "Cancelar",
-  "empty_trash": "Vaciar papelera"
+  "empty_trash": "Vaciar papelera",
+  "nav_albums": "Álbumes",
+  "create_album": "Crear álbum",
+  "album_name": "Nombre",
+  "create": "Crear",
+  "albums_empty": "Aún no hay álbumes",
+  "albums_hint": "o selecciona fotos en la línea de tiempo y elige {action}",
+  "add_to_album": "Añadir a un álbum",
+  "album_items": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{count} elemento",
+        "countPlural=*": "{count} elementos"
+      }
+    }
+  ],
+  "error.album.name_invalid": "El nombre del álbum está vacío o tiene caracteres no permitidos.",
+  "error.album.name_too_long": "El nombre del álbum es demasiado largo.",
+  "error.album.name_taken": "Ya tienes un álbum con ese nombre.",
+  "error.album.limit_reached": "Llegaste al máximo de álbumes, o de fotos en álbumes, que puedes tener."
 }

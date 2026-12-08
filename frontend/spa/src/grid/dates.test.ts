@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { dayLabel, durationLabel, momentLabel, monthLabel } from "./dates";
+import {
+  dayLabel,
+  dayRangeLabel,
+  durationLabel,
+  momentLabel,
+  monthLabel,
+} from "./dates";
 
 const locale = vi.hoisted(() => ({ current: "en" }));
 vi.mock("@/preferences/language", () => ({
@@ -49,4 +55,23 @@ test("a duration, to the second", () => {
   expect(durationLabel(59_600)).toBe("1:00");
   expect(durationLabel(754_000)).toBe("12:34");
   expect(durationLabel(3_723_000)).toBe("1:02:03");
+});
+
+test("a range of capture days, one day when both fall on it", () => {
+  // The spaces around the dash are thin.
+  const range = (first: string, last: string) =>
+    dayRangeLabel(first, last).replaceAll("\u2009", " ");
+  expect(range("2024-06-03T08:00:00.000", "2024-07-09T23:59:59.999")).toBe(
+    "Jun 3 – Jul 9, 2024",
+  );
+  expect(range("2024-06-03T00:00:00.000", "2024-06-03T23:59:59.999")).toBe(
+    "Jun 3, 2024",
+  );
+  expect(range("2023-12-30T12:00:00.000", "2024-01-02T12:00:00.000")).toBe(
+    "Dec 30, 2023 – Jan 2, 2024",
+  );
+  locale.current = "es";
+  expect(range("2024-06-03T08:00:00.000", "2024-07-09T08:00:00.000")).toBe(
+    "3 jun – 9 jul 2024",
+  );
 });

@@ -17,6 +17,7 @@ vi.mock("@/grid/timeline", () => ({
   ViewGrid: () => null,
 }));
 vi.mock("@/viewer/viewer", () => ({ viewerOf: () => () => null }));
+vi.mock("@/albums/album-list", () => ({ AlbumList: () => null }));
 // The sizes read the language from the browser.
 vi.mock("@/uploads/sizes", () => ({}));
 

@@ -4,6 +4,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { createContext, useContext, useEffect, useState } from "react";
+import { isDialogOpen } from "@/lib/shortcuts";
 import { createStore, type Store } from "@/lib/store";
 import { type GridView, monthOptions, monthsOptions } from "./month-query";
 
@@ -14,6 +15,8 @@ import { type GridView, monthOptions, monthsOptions } from "./month-query";
 export type Selected = ReadonlyMap<string, string>;
 
 const NONE: Selected = new Map();
+
+const NO_IDS: ReadonlySet<string> = new Set();
 
 /** Where the grid's focus is, which the arrows move. */
 export interface GridFocus {
@@ -43,6 +46,19 @@ export interface Selection {
    * is shown, and when the screen goes.
    */
   stopRange(): void;
+  /**
+   * The loaded assets a Shift + click on the asset under the mouse would
+   * select, while Shift is held and something is selected.
+   */
+  preview: Store<ReadonlySet<string>>;
+  /** The asset the mouse went over: where a preview runs to. */
+  pointAt(target: { id: string; month: string }): void;
+  /** The mouse left the asset, or it is no longer drawn. */
+  leave(id: string): void;
+  /** Shows or hides the preview of the range to the asset under the mouse. */
+  showRange(isShown: boolean): void;
+  /** Computes a preview being shown again, when months or pages change. */
+  refresh(): void;
 }
 
 export function createSelection(
@@ -50,8 +66,23 @@ export function createSelection(
   view: GridView,
 ): Selection {
   const store = createStore<Selected>(NONE);
+  const preview = createStore(NO_IDS);
   /** Counts the changes: a range still loading when another comes is dropped. */
   let changes = 0;
+  let pointed: { id: string; month: string } | undefined;
+  let isShown = false;
+
+  const setPreview = (ids: ReadonlySet<string>) => {
+    if (ids.size > 0 || preview.get().size > 0) {
+      preview.set(ids);
+    }
+  };
+  const hidePreview = () => {
+    isShown = false;
+    setPreview(NO_IDS);
+  };
+  // What a range would add changes with the selection; Shift shows it again.
+  store.subscribe(hidePreview);
 
   /** Adds `ids`, the last of them last. */
   const select = (ids: readonly string[], monthOf: (id: string) => string) => {
@@ -61,6 +92,42 @@ export function createSelection(
       next.set(id, monthOf(id));
     }
     store.set(next);
+  };
+
+  /**
+   * The loaded assets a range from the last one selected to `id` would
+   * select, as `selectRange` does.
+   */
+  const loadedRange = (id: string, month: string): ReadonlySet<string> => {
+    const anchor = [...store.get()].at(-1);
+    const months = queryClient
+      .getQueryData(monthsOptions(view).queryKey)
+      ?.items.map((bucket) => bucket.month);
+    const to = months?.indexOf(month) ?? -1;
+    if (!anchor || !months || to === -1) {
+      return NO_IDS;
+    }
+    const [anchorId, anchorMonth] = anchor;
+    const from = months.indexOf(anchorMonth);
+    if (from === -1) {
+      return new Set([id]);
+    }
+    const ordered = months
+      .slice(Math.min(from, to), Math.max(from, to) + 1)
+      .flatMap((each) => {
+        const pages = queryClient.getQueryData(
+          monthOptions(each, view).queryKey,
+        )?.pages;
+        const ids =
+          pages?.flatMap(({ items }) => items.map((item) => item.id)) ?? [];
+        // Pages load newest first: an anchor not loaded yet comes after them.
+        const isAnchorLater =
+          each === anchorMonth &&
+          !ids.includes(anchorId) &&
+          pages?.at(-1)?.next_cursor !== null;
+        return isAnchorLater ? [...ids, anchorId] : ids;
+      });
+    return new Set(rangeBetween(ordered, anchorId, id));
   };
 
   return {
@@ -146,6 +213,29 @@ export function createSelection(
     stopRange() {
       changes += 1;
     },
+    preview,
+    pointAt(target) {
+      pointed = target;
+    },
+    leave(id) {
+      if (pointed?.id === id) {
+        pointed = undefined;
+        hidePreview();
+      }
+    },
+    showRange(show) {
+      if (show && pointed) {
+        isShown = true;
+        setPreview(loadedRange(pointed.id, pointed.month));
+      } else {
+        hidePreview();
+      }
+    },
+    refresh() {
+      if (isShown && pointed) {
+        setPreview(loadedRange(pointed.id, pointed.month));
+      }
+    },
   };
 }
 
@@ -206,11 +296,50 @@ async function monthIds(
   }
 }
 
+/** The keys `isRangeKey` reads. */
+const MODIFIERS = new Set(["Shift", "Control", "Meta", "Alt"]);
+
+/** Shift alone, without the keys that make a click open a link elsewhere. */
+export function isRangeKey(event: {
+  shiftKey: boolean;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  altKey: boolean;
+}): boolean {
+  return event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey;
+}
+
 /** A new selection for a grid's screen, cleared when the screen goes. */
 export function useNewSelection(view: GridView): Selection {
   const queryClient = useQueryClient();
   const [selection] = useState(() => createSelection(queryClient, view));
   useEffect(() => () => selection.stopRange(), [selection]);
+  useEffect(() => {
+    // A modifier pressed or released over a thumbnail shows or hides its
+    // range; not under a dialog or the viewer.
+    const onKey = (event: KeyboardEvent) => {
+      if (MODIFIERS.has(event.key) && !event.repeat) {
+        selection.showRange(isRangeKey(event) && !isDialogOpen());
+      }
+    };
+    const hide = () => selection.showRange(false);
+    // Months and pages arriving or changing change the range.
+    const unsubscribe = queryClient.getQueryCache().subscribe(({ type }) => {
+      if (type === "added" || type === "updated" || type === "removed") {
+        selection.refresh();
+      }
+    });
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("keyup", onKey);
+    window.addEventListener("blur", hide);
+    return () => {
+      unsubscribe();
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keyup", onKey);
+      window.removeEventListener("blur", hide);
+      hide();
+    };
+  }, [selection, queryClient]);
   return selection;
 }
 

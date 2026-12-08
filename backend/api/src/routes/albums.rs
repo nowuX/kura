@@ -149,6 +149,7 @@ fn name_taken() -> ApiError {
 #[utoipa::path(
     get,
     path = "/api/v1/albums",
+    operation_id = "list_albums",
     responses(
         (status = 200, body = AlbumList),
         (status = 401, description = "No valid token"),
@@ -173,6 +174,7 @@ pub async fn list(State(state): State<AppState>, auth: Auth) -> Result<Json<Albu
 #[utoipa::path(
     post,
     path = "/api/v1/albums",
+    operation_id = "create_album",
     request_body = AlbumName,
     responses(
         (status = 201, body = AlbumItem),
@@ -228,6 +230,7 @@ pub async fn create(
 #[utoipa::path(
     get,
     path = "/api/v1/albums/{id}",
+    operation_id = "album_header",
     params(("id" = String, Path, description = "The album's id")),
     responses(
         (status = 200, body = AlbumHeader),
@@ -254,6 +257,7 @@ pub async fn header(
 #[utoipa::path(
     patch,
     path = "/api/v1/albums/{id}",
+    operation_id = "rename_album",
     params(("id" = String, Path, description = "The album's id")),
     request_body = AlbumName,
     responses(
@@ -292,6 +296,7 @@ pub async fn rename(
 #[utoipa::path(
     delete,
     path = "/api/v1/albums/{id}",
+    operation_id = "delete_album",
     params(("id" = String, Path, description = "The album's id")),
     responses(
         (status = 204, description = "Deleted"),

@@ -153,5 +153,26 @@
   ],
   "cannot_be_undone": "This cannot be undone.",
   "cancel": "Cancel",
-  "empty_trash": "Empty trash"
+  "empty_trash": "Empty trash",
+  "nav_albums": "Albums",
+  "create_album": "Create album",
+  "album_name": "Name",
+  "create": "Create",
+  "albums_empty": "No albums yet",
+  "albums_hint": "or select photos in the timeline and choose {action}",
+  "add_to_album": "Add to album",
+  "album_items": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{count} item",
+        "countPlural=*": "{count} items"
+      }
+    }
+  ],
+  "error.album.name_invalid": "The album name is empty or has characters that are not allowed.",
+  "error.album.name_too_long": "The album name is too long.",
+  "error.album.name_taken": "You already have an album with that name.",
+  "error.album.limit_reached": "You have reached the most albums, or photos in albums, you can have."
 }

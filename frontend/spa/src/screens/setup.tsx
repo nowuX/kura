@@ -7,7 +7,7 @@ import { EntryPage } from "@/components/entry-page";
 import { Field } from "@/components/field";
 import { Button } from "@/components/ui/button";
 import { ApiError } from "@/errors/api-error";
-import { entryMessage, errorMessage } from "@/errors/messages";
+import { errorMessage, fieldMessage } from "@/errors/messages";
 import { m } from "@/paraglide/messages";
 import { Failure } from "./failure";
 import { Loading } from "./loading";
@@ -111,13 +111,10 @@ export function Setup() {
 function fieldErrors(
   error: unknown,
 ): Partial<Record<(typeof FIELDS)[number], string>> {
-  if (!(error instanceof ApiError)) {
-    return {};
-  }
   return Object.fromEntries(
     FIELDS.flatMap((field) => {
-      const entry = error.entries.find((entry) => entry.field === field);
-      return entry ? [[field, entryMessage(entry)]] : [];
+      const message = fieldMessage(error, field);
+      return message === undefined ? [] : [[field, message]];
     }),
   );
 }

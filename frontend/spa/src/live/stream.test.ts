@@ -1,5 +1,6 @@
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { listAlbumsQueryKey } from "@/api/@tanstack/react-query.gen";
 import { client } from "@/api/client.gen";
 import { monthOptions, monthsOptions } from "@/grid/month-query";
 import { configureApi } from "@/query";
@@ -229,5 +230,21 @@ test("every asset event refetches what it names", async () => {
     const keys = refetchAll.mock.calls.map(([filters]) => filters?.queryKey);
     expect(keys).toContainEqual(monthsOptions("trash").queryKey);
     expect(keys).toContainEqual(monthOptions("2026-01", "trash").queryKey);
+  }
+});
+
+test("an album event refetches the album list, and so does an asset event", async () => {
+  follow();
+  stream().tell("open");
+  const albums = listAlbumsQueryKey();
+  for (const [type, data] of [
+    ["album.changed", { albums: [{ id: "0193" }] }],
+    ["asset.updated", { assets: [{ id: "0194", capture_month: "2025-12" }] }],
+  ] as const) {
+    await vi.advanceTimersByTimeAsync(0);
+    refetchAll.mockClear();
+    stream().tell(type, data);
+    const keys = refetchAll.mock.calls.map(([filters]) => filters?.queryKey);
+    expect(keys, type).toContainEqual(albums);
   }
 });

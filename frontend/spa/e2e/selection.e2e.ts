@@ -75,6 +75,55 @@ test("the check selects, the photo still opens, and the selection stays", async 
   await expect(selected(page)).toHaveCount(0);
 });
 
+test("holding Shift over a photo marks the range a click would select", async ({
+  page,
+  kura,
+}) => {
+  await mockLibrary(page, { months: [{ month: "2025-12", count: 6 }] });
+  await openTimeline(page, kura);
+  const marked = page.locator("main [data-in-range]");
+  const isMarked = (id: string) => cell(page, id).locator("..");
+
+  await cell(page, "2025-12-3").hover();
+  await page.keyboard.down("Shift");
+  await expect(marked, "nothing selected, no range").toHaveCount(0);
+  await page.keyboard.up("Shift");
+
+  await cell(page, "2025-12-1").hover();
+  await check(page, "2025-12-1").click();
+  await page.keyboard.down("Shift");
+  await cell(page, "2025-12-4").hover();
+  await expect(marked).toHaveCount(4);
+  for (const id of ["2025-12-1", "2025-12-4"]) {
+    await expect(isMarked(id)).toHaveAttribute("data-in-range");
+  }
+  for (const id of ["2025-12-0", "2025-12-5"]) {
+    await expect(isMarked(id)).not.toHaveAttribute("data-in-range");
+  }
+  await page.keyboard.up("Shift");
+  await expect(marked, "Shift released").toHaveCount(0);
+
+  // Pressed while over a photo, it marks too, and the mouse leaving clears it.
+  await cell(page, "2025-12-5").hover();
+  await page.keyboard.down("Shift");
+  await expect(marked).toHaveCount(5);
+  await page.mouse.move(0, 0);
+  await expect(marked).toHaveCount(0);
+
+  await cell(page, "2025-12-4").hover();
+  await expect(marked).toHaveCount(4);
+  // Another modifier makes the click open the link elsewhere: no range.
+  await page.keyboard.down("Control");
+  await expect(marked).toHaveCount(0);
+  await page.keyboard.up("Control");
+  await expect(marked).toHaveCount(4);
+  await page.mouse.down();
+  await page.mouse.up();
+  await expect(selected(page)).toHaveCount(4);
+  await expect(marked, "selected, no longer a preview").toHaveCount(0);
+  await page.keyboard.up("Shift");
+});
+
 test("a range across months loads the pages between first", async ({
   page,
   kura,

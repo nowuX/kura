@@ -17,7 +17,7 @@
         ],
         "summary": "The caller's albums, last changed first.",
         "description": "# Errors\n\n`500 server.internal` when the database fails.",
-        "operationId": "list",
+        "operationId": "list_albums",
         "responses": {
           "200": {
             "content": {
@@ -39,7 +39,7 @@
         ],
         "summary": "Creates an empty album.",
         "description": "# Errors\n\n`400 album.name_invalid` or `album.name_too_long`, `409 album.name_taken`,\n`409 album.limit_reached` past 1000 albums, `507 server.storage_full`\nbelow the free-space reserve, or `500 server.internal`.",
-        "operationId": "create",
+        "operationId": "create_album",
         "requestBody": {
           "content": {
             "application/json": {
@@ -123,7 +123,7 @@
         ],
         "summary": "An album page's header. Its assets come from the timeline endpoints with\n`?album=<id>`.",
         "description": "# Errors\n\n`404` when the caller may not see it, or `500 server.internal`.",
-        "operationId": "header",
+        "operationId": "album_header",
         "parameters": [
           {
             "name": "id",
@@ -159,7 +159,7 @@
         ],
         "summary": "Deletes an album; its assets stay.",
         "description": "# Errors\n\n`404` when the caller does not own it, or `500 server.internal`.",
-        "operationId": "delete",
+        "operationId": "delete_album",
         "parameters": [
           {
             "name": "id",
@@ -199,7 +199,7 @@
         ],
         "summary": "Renames an album. A variant of its own name (case, normalization) is\nallowed; the same name changes nothing.",
         "description": "# Errors\n\n`400 album.name_invalid` or `album.name_too_long`, `404` when the caller\ndoes not own it, `409 album.name_taken`, or `500 server.internal`.",
-        "operationId": "rename",
+        "operationId": "rename_album",
         "parameters": [
           {
             "name": "id",

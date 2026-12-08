@@ -30,6 +30,10 @@ const translations = new Map<string, (entry: ErrorEntry) => string>([
   ["asset.too_many_pixels", () => m["error.asset.too_many_pixels"]()],
   ["asset.too_many_uploads", () => m["error.asset.too_many_uploads"]()],
   ["asset.filename_too_long", () => m["error.asset.filename_too_long"]()],
+  ["album.name_invalid", () => m["error.album.name_invalid"]()],
+  ["album.name_too_long", () => m["error.album.name_too_long"]()],
+  ["album.name_taken", () => m["error.album.name_taken"]()],
+  ["album.limit_reached", () => m["error.album.limit_reached"]()],
 ]);
 
 /** One entry in the UI language; an unknown code shows the generic message. */
@@ -38,6 +42,18 @@ export function entryMessage(entry: ErrorEntry): string {
   return translate
     ? translate(entry)
     : m["error.unknown_code"]({ code: entry.code });
+}
+
+/** What `api` reported for one field of a form, in the UI language. */
+export function fieldMessage(
+  error: unknown,
+  field: string,
+): string | undefined {
+  if (!(error instanceof ApiError)) {
+    return undefined;
+  }
+  const entry = error.entries.find((entry) => entry.field === field);
+  return entry && entryMessage(entry);
 }
 
 /** What to show for anything thrown by a request or while drawing a screen. */

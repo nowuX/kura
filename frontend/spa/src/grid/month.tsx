@@ -27,7 +27,7 @@ import {
 } from "./layout";
 import { type GridView, monthOptions } from "./month-query";
 import { viewerRoutes } from "./routes";
-import { useSelection } from "./selection";
+import { isRangeKey, useSelection } from "./selection";
 import { assetLabel, Thumbnail } from "./thumbnail";
 
 /** Lines drawn beyond the window, so a scroll finds them ready. */
@@ -205,14 +205,9 @@ const LONG_PRESS_MS = 500;
 /** A touch that moves this far is a scroll, not a long press. */
 const LONG_PRESS_SLOP = 10;
 
-/** Shift + click, and not one that opens the link elsewhere. */
-function isRangeClick(event: MouseEvent | ReactMouseEvent): boolean {
-  return event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey;
-}
-
 /** Shift + mouse down would select the text up to there. */
 function keepTextUnselected(event: ReactMouseEvent) {
-  if (isRangeClick(event)) {
+  if (isRangeKey(event)) {
     event.preventDefault();
   }
 }
@@ -239,6 +234,7 @@ function Cell({
   // Only the cells whose part changes are drawn again.
   const isSelected = useStorePart(selection.store, (ids) => ids.has(asset.id));
   const isSelecting = useStorePart(selection.store, (ids) => ids.size > 0);
+  const isInRange = useStorePart(selection.preview, (ids) => ids.has(asset.id));
   /** How the click on its way started; none for a key. */
   const pointer = useRef<string>(undefined);
   const press = useRef<{
@@ -273,6 +269,9 @@ function Cell({
     [selection, asset.id],
   );
 
+  // A cell no longer drawn gets no pointer leave.
+  useEffect(() => () => selection.leave(asset.id), [selection, asset.id]);
+
   const onFocus = () => {
     selection.focus.current = asset.id;
     selection.focus.pending = undefined;
@@ -297,6 +296,18 @@ function Cell({
       className="group absolute select-none [-webkit-touch-callout:none]"
       style={style}
       data-asset-id={asset.id}
+      data-in-range={isInRange || undefined}
+      onPointerEnter={(event) => {
+        if (event.pointerType === "mouse") {
+          selection.pointAt({ id: asset.id, month });
+          selection.showRange(isRangeKey(event));
+        }
+      }}
+      onPointerLeave={(event) => {
+        if (event.pointerType === "mouse") {
+          selection.leave(asset.id);
+        }
+      }}
     >
       <Link
         ref={link}
@@ -318,7 +329,7 @@ function Cell({
           }
         }}
         data-selected={isSelected || undefined}
-        className="block size-full outline-offset-1 transition-transform focus-visible:outline-2 focus-visible:outline-ring data-selected:scale-[0.92] motion-reduce:transition-none"
+        className="relative block size-full outline-offset-1 transition-transform focus-visible:outline-2 focus-visible:outline-ring data-selected:scale-[0.92] motion-reduce:transition-none"
         onPointerDown={({
           pointerType,
           pointerId,
@@ -373,7 +384,7 @@ function Cell({
           if (by && wasLongPress.current) {
             wasLongPress.current = false;
             event.preventDefault();
-          } else if (isRangeClick(event)) {
+          } else if (isRangeKey(event)) {
             event.preventDefault();
             choose(true);
           } else if (by === "touch" && isSelecting) {
@@ -383,6 +394,10 @@ function Cell({
         }}
       >
         <Thumbnail asset={asset} />
+        {isInRange && !isSelected && (
+          // What a Shift + click here would add to the selection.
+          <span className="pointer-events-none absolute inset-0 bg-primary/30 ring-2 ring-primary ring-inset" />
+        )}
       </Link>
       <button
         type="button"
@@ -403,7 +418,7 @@ function Cell({
             wasLongPress.current = false;
             return;
           }
-          choose(isRangeClick(event));
+          choose(isRangeKey(event));
         }}
       >
         {isSelected ? (

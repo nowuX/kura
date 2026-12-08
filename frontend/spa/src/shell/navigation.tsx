@@ -1,5 +1,5 @@
 import { Link, useMatch, useMatchRoute } from "@tanstack/react-router";
-import { Images, Library, type LucideIcon } from "lucide-react";
+import { Album, Images, Library, type LucideIcon } from "lucide-react";
 import { useId } from "react";
 import { Logo } from "@/components/logo";
 import { cn } from "@/lib/utils";
@@ -36,6 +36,12 @@ export function Navigation() {
           Icon={Images}
           label={m.nav_photos()}
           isCurrent={!!photos}
+        />
+        <Item
+          to="/albums"
+          Icon={Album}
+          label={m.nav_albums()}
+          isCurrent={matchRoute({ to: "/albums", fuzzy: true }) !== false}
         />
         <Item
           to="/library"
@@ -75,7 +81,7 @@ function Item({
   isCurrent,
   className,
 }: {
-  to: "/" | "/library" | (typeof libraryItems)[number]["to"];
+  to: "/" | "/albums" | "/library" | (typeof libraryItems)[number]["to"];
   Icon: LucideIcon;
   label: string;
   isCurrent: boolean;

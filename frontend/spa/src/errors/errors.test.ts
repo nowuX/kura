@@ -46,6 +46,18 @@ test.each([
   }
 });
 
+test.each([
+  "album.name_invalid",
+  "album.name_too_long",
+  "album.name_taken",
+  "album.limit_reached",
+])("the album code %s is translated in every language", (code) => {
+  for (const locale of ["en", "es"] as const) {
+    overwriteGetLocale(() => locale);
+    expect(entryMessage({ code, message: "" })).not.toContain(code);
+  }
+});
+
 test("an internal error shows its reference", () => {
   const entry = { code: "server.internal", message: "", request_id: "0193" };
   expect(entryMessage(entry)).toContain("0193");

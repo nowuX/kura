@@ -7,6 +7,7 @@ import {
   redirect,
 } from "@tanstack/react-router";
 import { meOptions, statusOptions } from "@/api/@tanstack/react-query.gen";
+import { AlbumList } from "./albums/album-list";
 import { isUnauthorized } from "./errors/api-error";
 import { Failure } from "./screens/failure";
 import { Archive, Favorites, Library, Recent, Trash } from "./screens/library";
@@ -95,6 +96,13 @@ const viewer = createRoute({
   component: viewerOf("timeline"),
 });
 
+// The user's albums (design/frontend-screens.md).
+const albums = createRoute({
+  getParentRoute: () => shell,
+  path: "/albums",
+  component: AlbumList,
+});
+
 // The screens of the Library (design/frontend-screens.md).
 const library = createRoute({
   getParentRoute: () => shell,
@@ -159,6 +167,7 @@ const routeTree = root.addChildren([
   setup,
   shell.addChildren([
     photos.addChildren([timeline, viewer]),
+    albums,
     library,
     favorites.addChildren([favoritesGrid, favoritesViewer]),
     recent.addChildren([recentGrid, recentViewer]),

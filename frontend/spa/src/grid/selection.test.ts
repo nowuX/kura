@@ -1,7 +1,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import { beforeEach, expect, test } from "vitest";
 import { client } from "@/api/client.gen";
-import { monthsOptions } from "./month-query";
+import { monthOptions, monthsOptions } from "./month-query";
 import { createSelection, rangeBetween } from "./selection";
 
 /** Each month's ids, newest first. */
@@ -172,4 +172,92 @@ test("an action starting drops a range still loading", async () => {
   selection.stopRange();
   await range;
   expect(ids(selection)).toEqual(["d3"]);
+});
+
+/** Puts these pages of a month in the cache; the last has more after it. */
+function loaded(month: string, pages: string[][], hasMore = false) {
+  queryClient.setQueryData(monthOptions(month).queryKey, {
+    pages: pages.map((page, index) => ({
+      items: page.map((id) => ({ id })),
+      next_cursor: hasMore && index === pages.length - 1 ? "more" : null,
+    })),
+    pageParams: pages.map(() => ({})),
+  } as never);
+}
+
+function previewed(selection: ReturnType<typeof createSelection>): string[] {
+  return [...selection.preview.get()];
+}
+
+test("Shift over an asset previews the loaded part of its range", () => {
+  const selection = createSelection(queryClient, "timeline");
+  loaded("2025-12", [["d3", "d2", "d1"]]);
+  // November is not loaded; October only its first page.
+  loaded("2025-10", [["o3", "o2"]], true);
+
+  selection.pointAt({ id: "d1", month: "2025-12" });
+  selection.showRange(true);
+  expect(previewed(selection), "nothing selected, no range").toEqual([]);
+
+  selection.toggle("d3", "2025-12");
+  selection.showRange(true);
+  expect(previewed(selection)).toEqual(["d3", "d2", "d1"]);
+  selection.pointAt({ id: "o2", month: "2025-10" });
+  selection.showRange(true);
+  expect(previewed(selection), "only what is loaded").toEqual([
+    "d3",
+    "d2",
+    "d1",
+    "o3",
+    "o2",
+  ]);
+  selection.showRange(false);
+  expect(previewed(selection), "Shift released").toEqual([]);
+  selection.showRange(true);
+  selection.leave("d1");
+  expect(previewed(selection), "another asset left").toHaveLength(5);
+  selection.leave("o2");
+  expect(previewed(selection), "the mouse left").toEqual([]);
+  selection.showRange(true);
+  expect(previewed(selection), "over nothing").toEqual([]);
+
+  selection.pointAt({ id: "d1", month: "2025-12" });
+  selection.showRange(true);
+  selection.toggle("d1", "2025-12");
+  expect(previewed(selection), "the selection changed").toEqual([]);
+  selection.refresh();
+  expect(previewed(selection), "until Shift again").toEqual([]);
+});
+
+test("a preview runs upward, and past an anchor not loaded", () => {
+  const selection = createSelection(queryClient, "timeline");
+  loaded("2025-12", [["d3", "d2", "d1"]]);
+  loaded("2025-10", [["o3"]], true);
+  selection.toggle("o2", "2025-10");
+  selection.pointAt({ id: "d2", month: "2025-12" });
+  selection.showRange(true);
+  expect(
+    previewed(selection).filter((id) => id !== "o2"),
+    "up to the anchor on a page not loaded",
+  ).toEqual(["d2", "d1", "o3"]);
+
+  // November arrives while Shift is held.
+  loaded("2025-11", [["n2", "n1"]]);
+  selection.refresh();
+  expect(previewed(selection).filter((id) => id !== "o2")).toEqual([
+    "d2",
+    "d1",
+    "n2",
+    "n1",
+    "o3",
+  ]);
+});
+
+test("an anchor whose month is gone previews just the asset", () => {
+  const selection = createSelection(queryClient, "timeline");
+  loaded("2025-12", [["d3", "d2", "d1"]]);
+  selection.toggle("x1", "2024-01");
+  selection.pointAt({ id: "d2", month: "2025-12" });
+  selection.showRange(true);
+  expect(previewed(selection)).toEqual(["d2"]);
 });
