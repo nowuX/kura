@@ -6,10 +6,12 @@ import { serverOptions } from "@/api/@tanstack/react-query.gen";
 import type { ViewName } from "@/api/types.gen";
 import { ErrorNotice } from "@/components/error-notice";
 import { SelectionContext, useNewSelection } from "@/grid/selection";
+import { SelectionBar } from "@/grid/selection-bar";
 import { ViewGrid } from "@/grid/timeline";
 import { m } from "@/paraglide/messages";
 import { libraryItems } from "@/shell/library-items";
 import { DropTarget } from "@/uploads/drop-target";
+import { EmptyTrash } from "./empty-trash";
 
 const shell = getRouteApi("/shell");
 
@@ -75,6 +77,7 @@ export function Trash() {
       title={m.nav_trash()}
       empty={m.trash_empty()}
       retentionDays={retentionDays}
+      action={<EmptyTrash />}
       note={
         retentionDays !== undefined ? (
           <p className="text-muted-foreground text-sm">
@@ -98,12 +101,15 @@ function LibraryView({
   title,
   empty,
   retentionDays,
+  action,
   note,
 }: {
   view: ViewName;
   title: string;
   empty: string;
   retentionDays?: number;
+  /** The header's own action, at its right. */
+  action?: ReactNode;
   note?: ReactNode;
 }) {
   const { uploads } = shell.useRouteContext();
@@ -112,9 +118,13 @@ function LibraryView({
   return (
     <SelectionContext value={selection}>
       <div className="mb-2 flex flex-col gap-1">
-        <h1 className="font-medium text-lg">{title}</h1>
+        <div className="flex min-h-9 flex-wrap items-center justify-between gap-2">
+          <h1 className="font-medium text-lg">{title}</h1>
+          {action}
+        </div>
         {note}
       </div>
+      <SelectionBar view={view} />
       <ViewGrid view={view} empty={empty} retentionDays={retentionDays} />
       {view !== "trash" && <DropTarget uploads={uploads} />}
       {/* The viewer, over the grid, so "back" returns to the same place. */}

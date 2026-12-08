@@ -5,7 +5,9 @@ import {
   ChevronUp,
   CircleAlert,
   Clock,
+  RotateCcw,
   RotateCw,
+  Trash2,
   X,
 } from "lucide-react";
 import { useId, useRef, useState } from "react";
@@ -18,6 +20,7 @@ import { sizeLabel, speedLabel } from "./sizes";
 import type {
   FailedUpload,
   QueuedUpload,
+  TrashedUpload,
   Upload,
   Uploads,
   UploadsState,
@@ -45,6 +48,7 @@ export function UploadPanel({ uploads }: { uploads: Uploads }) {
     queued,
     sending,
     failed,
+    inTrash,
     uploaded,
     present,
     skipped,
@@ -57,6 +61,7 @@ export function UploadPanel({ uploads }: { uploads: Uploads }) {
       ["queued", queued, m.uploads_queued, "muted"],
       ["uploaded", uploaded, m.uploads_uploaded, "done"],
       ["present", present, m.uploads_present, "present"],
+      ["in-trash", inTrash.length, m.uploads_in_trash, "present"],
       ["unsupported", skipped.unsupported, m.uploads_unsupported, "muted"],
       ["too-large", skipped.tooLarge, m.uploads_too_large, "muted"],
       [
@@ -75,13 +80,14 @@ export function UploadPanel({ uploads }: { uploads: Uploads }) {
   const processed =
     uploaded +
     present +
+    inTrash.length +
     skipped.unsupported +
     skipped.tooLarge +
     skipped.tooManyPixels +
     failed.length;
   const total = remaining + processed;
   const inFlight = sending.reduce((sum, { progress }) => sum + progress, 0);
-  const hasRows = remaining + failed.length > 0;
+  const hasRows = remaining + failed.length + inTrash.length > 0;
   const status = isBusy
     ? m.uploading()
     : isStorageFull
@@ -171,11 +177,12 @@ export function UploadPanel({ uploads }: { uploads: Uploads }) {
 type Row =
   | { kind: "sending"; upload: Upload }
   | { kind: "failed"; upload: FailedUpload }
+  | { kind: "trashed"; upload: TrashedUpload }
   | { kind: "queued"; upload: QueuedUpload };
 
 /** Only the rows in view, since thousands can be queued or fail at once. */
 function UploadList({
-  state: { sending, failed, waiting },
+  state: { sending, failed, inTrash, waiting },
   uploads,
 }: {
   state: UploadsState;
@@ -185,6 +192,7 @@ function UploadList({
   const rows: Row[] = [
     ...sending.map((upload) => ({ kind: "sending", upload }) as const),
     ...failed.map((upload) => ({ kind: "failed", upload }) as const),
+    ...inTrash.map((upload) => ({ kind: "trashed", upload }) as const),
     ...waiting.map((upload) => ({ kind: "queued", upload }) as const),
   ];
   const virtualizer = useVirtualizer({
@@ -214,6 +222,11 @@ function UploadList({
                     <FailedRow
                       upload={row.upload}
                       onRetry={() => uploads.retry([row.upload.id])}
+                    />
+                  ) : row.kind === "trashed" ? (
+                    <TrashedRow
+                      upload={row.upload}
+                      onRestore={() => uploads.restore(row.upload.id)}
                     />
                   ) : row.kind === "sending" ? (
                     <SendingRow
@@ -331,6 +344,50 @@ function FailedRow({
         onClick={onRetry}
       >
         <RotateCw aria-hidden />
+      </Button>
+    </>
+  );
+}
+
+function TrashedRow({
+  upload: { file, isRestoring, error },
+  onRestore,
+}: {
+  upload: TrashedUpload;
+  onRestore: () => void;
+}) {
+  const reason = error === undefined ? undefined : errorMessage(error);
+  return (
+    <>
+      <Trash2 aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+      <div className="min-w-0 flex-1">
+        <p className="flex gap-2 text-sm">
+          <span className="truncate" title={file.name}>
+            {file.name}
+          </span>
+          <span className="ml-auto shrink-0 text-muted-foreground text-xs tabular-nums leading-5">
+            {sizeLabel(file.size)}
+          </span>
+        </p>
+        <p
+          aria-live="polite"
+          className={cn(
+            "truncate text-xs",
+            reason === undefined ? TONES.present : "text-destructive",
+          )}
+          title={reason}
+        >
+          {reason ?? m.upload_in_trash()}
+        </p>
+      </div>
+      <Button
+        variant="ghost"
+        size="icon"
+        aria-label={m.restore_upload({ name: file.name })}
+        disabled={isRestoring}
+        onClick={onRestore}
+      >
+        <RotateCcw aria-hidden />
       </Button>
     </>
   );

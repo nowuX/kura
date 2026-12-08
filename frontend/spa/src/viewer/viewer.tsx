@@ -22,12 +22,14 @@ import { Button } from "@/components/ui/button";
 import { isInView, monthIn } from "@/grid/grouping";
 import { type GridView, monthOptions, monthsOptions } from "@/grid/month-query";
 import { gridRoutes, viewerRoutes } from "@/grid/routes";
+import { useSelection } from "@/grid/selection";
 import { mediaUrl } from "@/lib/media";
 import { useStore } from "@/lib/store";
 import { connection } from "@/live/connection";
 import { m } from "@/paraglide/messages";
 import { Loading } from "@/screens/loading";
 import { NotFound } from "@/screens/not-found";
+import { ViewerActions } from "./actions";
 import { type Lightbox, openLightbox } from "./lightbox";
 import { findRun } from "./run";
 
@@ -54,6 +56,7 @@ export function Viewer({ view }: { view: GridView }) {
   const { opens } = useStore(connection);
   const router = useRouter();
   const queryClient = useQueryClient();
+  const selection = useSelection();
   const [, redraw] = useReducer((count: number) => count + 1, 0);
   // The address follows what is on screen: it only says what to open first.
   const [shown, setShown] = useState(() => ({
@@ -87,14 +90,34 @@ export function Viewer({ view }: { view: GridView }) {
   const assets = run?.assets;
 
   const lightbox = useRef<Lightbox<BucketItem>>(undefined);
-  const [isOpen, setIsOpen] = useState(false);
+  const [slots, setSlots] = useState<{
+    toolbar: HTMLElement;
+    element: HTMLElement;
+  }>();
+  const isOpen = slots !== undefined;
+  /** The last assets that had the one on screen. */
+  const seen = useRef<BucketItem[]>(undefined);
+  /** One that took the place of an asset that left the view. */
+  const replacing = useRef<string>(undefined);
+  /** One that its own action took out of the view. */
+  const removed = useRef<string>(undefined);
+  const isLeaving = useRef(false);
 
   useLayoutEffect(() => {
     if (!assets) {
       return;
     }
+    // Not from a month the list no longer has: what is around it is gone.
+    if (months.data?.items.some((bucket) => bucket.month === month)) {
+      seen.current = assets;
+    }
+    if (shown.month === undefined) {
+      // Found from the detail, which changes when the asset leaves the view.
+      setShown({ assetId: shown.assetId, month });
+    }
     if (lightbox.current) {
-      lightbox.current.update(assets);
+      lightbox.current.update(assets, replacing.current);
+      replacing.current = undefined;
       return;
     }
     const show = (asset: BucketItem) => {
@@ -121,7 +144,10 @@ export function Viewer({ view }: { view: GridView }) {
       onShow: show,
       onClose: () => leave(router, view),
     });
-    setIsOpen(true);
+    const { toolbar, element } = lightbox.current;
+    if (toolbar && element) {
+      setSlots({ toolbar, element });
+    }
   });
 
   useLayoutEffect(
@@ -155,6 +181,67 @@ export function Viewer({ view }: { view: GridView }) {
     (query) => query?.error && query.fetchStatus === "idle",
   )?.error;
 
+  // The asset on screen left the view (its own action, or an event): the next
+  // one takes its place, the previous when it was the last, or it closes.
+  // Once every month around it is fetched: an event refetches them one after
+  // the other. One moved to a page not loaded yet is still there, unless its
+  // own action took it out.
+  const listed = new Set(months.data?.items.map((bucket) => bucket.month));
+  const isFetched = (month: string) =>
+    !listed.has(month) ||
+    queryClient.getQueryState(monthOptions(month, view).queryKey)
+      ?.fetchStatus !== "fetching";
+  const aroundMonths = new Set(
+    (seen.current ?? []).flatMap((asset) => monthIn(view, asset) ?? []),
+  );
+  const isGone =
+    isOpen &&
+    assets === undefined &&
+    month !== undefined &&
+    page?.fetchStatus === "idle" &&
+    !months.isFetching &&
+    [...aroundMonths].every(isFetched) &&
+    (run?.wanted.length === 0 || removed.current === shown.assetId);
+  useLayoutEffect(() => {
+    const before = seen.current;
+    if (!isGone || !before || isLeaving.current) {
+      return;
+    }
+    selection.deselect([shown.assetId]);
+    const at = before.findIndex(({ id }) => id === shown.assetId);
+    const isThere = (asset: BucketItem) => {
+      const month = monthIn(view, asset);
+      return (
+        month !== undefined &&
+        listed.has(month) &&
+        pagesOf(month)?.some(({ items }) =>
+          items.some(({ id }) => id === asset.id),
+        )
+      );
+    };
+    const around =
+      at === -1
+        ? []
+        : [...before.slice(at + 1), ...before.slice(0, at).reverse()];
+    const next = around.find(isThere);
+    if (!next) {
+      isLeaving.current = true;
+      leave(router, view);
+      return;
+    }
+    replacing.current = next.id;
+    setShown({ assetId: next.id, month: monthIn(view, next) });
+    router.navigate({
+      to: viewerRoutes[view],
+      params: { assetId: next.id },
+      replace: true,
+      state: true,
+      resetScroll: false,
+    });
+  });
+
+  const current = assets?.find(({ id }) => id === shown.assetId);
+
   return (
     <>
       {run?.months.map((month) => (
@@ -168,6 +255,17 @@ export function Viewer({ view }: { view: GridView }) {
           onChange={redraw}
         />
       ))}
+      {slots && current && (
+        <ViewerActions
+          view={view}
+          asset={current}
+          toolbar={slots.toolbar}
+          container={slots.element}
+          onLeave={(id) => {
+            removed.current = id;
+          }}
+        />
+      )}
       {!isOpen && assets === undefined && (
         <Cover onClose={() => leave(router, view)}>
           {isMissing ? (

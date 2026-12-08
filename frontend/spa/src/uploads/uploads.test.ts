@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { client } from "@/api/client.gen";
 import { ApiError } from "@/errors/api-error";
 import { createUploads, type UploadLimits } from "./uploads";
 
@@ -28,6 +29,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  client.setConfig({ fetch: globalThis.fetch });
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -400,6 +402,7 @@ test("the end of the session aborts everything, and nothing starts", async () =>
     waiting: [],
     sending: [],
     failed: [],
+    inTrash: [],
     uploaded: 0,
     present: 0,
     skipped: { unsupported: 0, tooLarge: 0, tooManyPixels: 0 },
@@ -491,4 +494,72 @@ test("the speed is that of the last seconds, and falls when the sending stops", 
     speed: undefined,
     isBusy: false,
   });
+});
+
+test("a file found in the trash can be restored, and then is already present", async () => {
+  const restored: unknown[] = [];
+  let status = 500;
+  client.setConfig({
+    baseUrl: "https://photos.example.com",
+    fetch: async (request) => {
+      restored.push(await (request as Request).json());
+      return new Response(null, { status });
+    },
+  });
+  const uploads = create();
+  uploads.add(files(2));
+  await settle();
+  sent[0]?.reject(
+    new ApiError(409, [
+      { code: "asset.duplicate_in_trash", message: "", asset_id: "a1" },
+    ]),
+  );
+  // Without the asset there is nothing to restore.
+  sent[1]?.reject(refusal(409, "asset.duplicate_in_trash"));
+  await settle();
+  const [trashed] = uploads.store.get().inTrash;
+  expect(trashed).toMatchObject({ assetId: "a1", isRestoring: false });
+  expect(uploads.store.get().failed).toHaveLength(1);
+
+  uploads.restore(trashed?.id ?? 0);
+  expect(uploads.store.get().inTrash[0]?.isRestoring).toBe(true);
+  await settle();
+  expect(restored).toEqual([{ action: "restore", ids: ["a1"] }]);
+  expect(uploads.store.get().inTrash[0]?.error).toBeDefined();
+  expect(uploads.store.get().present).toBe(0);
+
+  status = 204;
+  uploads.restore(trashed?.id ?? 0);
+  await settle();
+  expect(uploads.store.get()).toMatchObject({ inTrash: [], present: 1 });
+});
+
+test("files of the same content in the trash are restored together", async () => {
+  const restored: unknown[] = [];
+  client.setConfig({
+    baseUrl: "https://photos.example.com",
+    fetch: async (request) => {
+      restored.push(await (request as Request).json());
+      return new Response(null, { status: 204 });
+    },
+  });
+  const uploads = create();
+  uploads.add(files(2));
+  await settle();
+  for (const each of sent) {
+    each.reject(
+      new ApiError(409, [
+        { code: "asset.duplicate_in_trash", message: "", asset_id: "a1" },
+      ]),
+    );
+  }
+  await settle();
+  expect(uploads.store.get().inTrash).toHaveLength(2);
+  uploads.restore(uploads.store.get().inTrash[1]?.id ?? 0);
+  expect(uploads.store.get().inTrash.every((each) => each.isRestoring)).toBe(
+    true,
+  );
+  await settle();
+  expect(restored).toHaveLength(1);
+  expect(uploads.store.get()).toMatchObject({ inTrash: [], present: 2 });
 });

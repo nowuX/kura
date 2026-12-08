@@ -80,6 +80,9 @@
   "uploads_uploaded": "Uploaded: {count}",
   "uploads_failed": "Failed: {count}",
   "uploads_present": "Already present: {count}",
+  "uploads_in_trash": "In the trash: {count}",
+  "upload_in_trash": "In the trash",
+  "restore_upload": "Restore {name}",
   "uploads_unsupported": "Unsupported: {count}",
   "uploads_too_large": "Too large: {count}",
   "uploads_too_many_pixels": "Resolution too large: {count}",
@@ -112,8 +115,43 @@
   "error.asset.too_large": "The file is larger than the server accepts.",
   "error.asset.upload_stalled": "The upload stopped moving.",
   "error.asset.duplicate": "This file is already in your library.",
+  "error.asset.duplicate_in_trash": "This file is in your trash.",
   "error.asset.unsupported_format": "Kura does not accept this format.",
   "error.asset.too_many_pixels": "The resolution is higher than the server accepts.",
   "error.asset.too_many_uploads": "Too many uploads at once, wait a moment.",
-  "error.asset.filename_too_long": "The file name is too long."
+  "error.asset.filename_too_long": "The file name is too long.",
+  "selection": "Selection",
+  "selected_count": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{count} selected",
+        "countPlural=*": "{count} selected"
+      }
+    }
+  ],
+  "clear_selection": "Clear selection",
+  "favorite": "Favorite",
+  "favorite_toggle": "Favorite",
+  "unfavorite": "Unfavorite",
+  "remove_from_favorites": "Remove from favorites",
+  "archive": "Archive",
+  "unarchive": "Unarchive",
+  "move_to_trash": "Move to trash",
+  "restore": "Restore",
+  "delete_permanently": "Delete permanently",
+  "purge_confirm": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{count} item will be deleted forever.",
+        "countPlural=*": "{count} items will be deleted forever."
+      }
+    }
+  ],
+  "cannot_be_undone": "This cannot be undone.",
+  "cancel": "Cancel",
+  "empty_trash": "Empty trash"
 }

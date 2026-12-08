@@ -1,4 +1,4 @@
-import { server } from "@/api/sdk.gen";
+import { bulk, server } from "@/api/sdk.gen";
 import { ApiError, isUnauthorized } from "@/errors/api-error";
 import { createStore, type Store } from "@/lib/store";
 import { type SendFile, sendFile } from "./send";
@@ -23,6 +23,17 @@ export interface FailedUpload {
   error: unknown;
 }
 
+/** A file whose content is in the trash, which can be restored. */
+export interface TrashedUpload {
+  id: number;
+  file: File;
+  /** The asset in the trash. */
+  assetId: string;
+  isRestoring: boolean;
+  /** Why the last restore failed. */
+  error?: unknown;
+}
+
 /** Files that were not uploaded and never will be, by why. */
 export interface Skipped {
   unsupported: number;
@@ -36,6 +47,7 @@ export interface UploadsState {
   waiting: readonly QueuedUpload[];
   sending: readonly Upload[];
   failed: readonly FailedUpload[];
+  inTrash: readonly TrashedUpload[];
   uploaded: number;
   /** Already in the library. */
   present: number;
@@ -52,6 +64,8 @@ export interface Uploads {
   store: Store<UploadsState>;
   add(files: readonly File[]): void;
   retry(ids: readonly number[]): void;
+  /** Takes out of the trash the asset a file found there. */
+  restore(id: number): void;
   /** Takes files out of the queue, or stops sending them: none is uploaded. */
   cancel(ids: readonly number[]): void;
   /** Forgets what has ended. */
@@ -105,6 +119,7 @@ export function createUploads(
   let isStopped = false;
   const sending = new Map<number, Upload>();
   const failed = new Map<number, FailedUpload>();
+  const inTrash = new Map<number, TrashedUpload>();
   const aborts = new Map<number, () => void>();
   let uploaded = 0;
   let present = 0;
@@ -149,6 +164,7 @@ export function createUploads(
     waiting: [...queue],
     sending: [...sending.values()],
     failed: [...failed.values()],
+    inTrash: [...inTrash.values()],
     uploaded,
     present,
     skipped,
@@ -221,6 +237,15 @@ export function createUploads(
       case "asset.duplicate":
         present += 1;
         break;
+      case "asset.duplicate_in_trash": {
+        const assetId = (error as ApiError).entries[0]?.asset_id;
+        if (assetId) {
+          inTrash.set(upload.id, { ...upload, assetId, isRestoring: false });
+        } else {
+          failed.set(upload.id, { ...upload, error });
+        }
+        break;
+      }
       case "asset.unsupported_format":
         skipped = { ...skipped, unsupported: skipped.unsupported + 1 };
         break;
@@ -358,6 +383,43 @@ export function createUploads(
       }
       pump();
     },
+    restore(id) {
+      const trashed = inTrash.get(id);
+      if (isStopped || !trashed || trashed.isRestoring) {
+        return;
+      }
+      const { assetId } = trashed;
+      // Files with the same content found the same asset: restored together.
+      const each = (change: (upload: TrashedUpload) => TrashedUpload) => {
+        for (const upload of inTrash.values()) {
+          if (upload.assetId === assetId) {
+            inTrash.set(upload.id, change(upload));
+          }
+        }
+      };
+      each((upload) => ({ ...upload, isRestoring: true, error: undefined }));
+      publish();
+      bulk({ body: { action: "restore", ids: [assetId] }, throwOnError: true })
+        .then(
+          () => {
+            // Gone if the panel was closed meanwhile.
+            for (const upload of [...inTrash.values()]) {
+              if (upload.assetId === assetId) {
+                inTrash.delete(upload.id);
+                present += 1;
+              }
+            }
+          },
+          // A refused session is told by the client.
+          (error: unknown) =>
+            each((upload) => ({ ...upload, isRestoring: false, error })),
+        )
+        .then(() => {
+          if (!isStopped) {
+            publish();
+          }
+        });
+    },
     cancel(ids) {
       if (isStopped) {
         return;
@@ -375,6 +437,7 @@ export function createUploads(
     },
     clear() {
       failed.clear();
+      inTrash.clear();
       uploaded = 0;
       present = 0;
       skipped = noneSkipped();
@@ -387,6 +450,7 @@ export function createUploads(
       queue = [];
       sending.clear();
       failed.clear();
+      inTrash.clear();
       for (const abort of aborts.values()) {
         abort();
       }

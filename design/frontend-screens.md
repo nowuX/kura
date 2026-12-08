@@ -50,7 +50,7 @@ Login and first-run setup, albums, sharing and shared links, search, library and
 
 - **Trash** (`/trash`):
   - Grouped by deletion day ("Deleted today", "Deleted on Nov 2"). A fixed note on top gives the retention ("Items are deleted forever after 30 days", from `trash_retention_days`) and each thumbnail shows the days it has left, from `trashed_at`, rounded up; at 0 or less (the daily purge can take up to a day past the retention) it shows "less than a day".
-  - Header action: "Empty trash". Restoring goes through the selection, like any bulk action.
+  - Header action: "Empty trash", shown while the trash has something. Restoring goes through the selection, like any bulk action.
   - Selection actions: only "Restore" and "Delete permanently". Favorite, album and download make no sense on something about to be deleted. The viewer opened from the trash offers the same two.
   - "Empty trash" and "Delete permanently" confirm with the count: "47 items will be deleted forever. This cannot be undone."
   - Empty state: "The trash is empty".

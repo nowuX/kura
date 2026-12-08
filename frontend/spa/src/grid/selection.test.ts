@@ -143,3 +143,33 @@ test("a page that fails leaves the selection as it was", async () => {
   await selection.selectRange("o1", "2025-10");
   expect(ids(selection)).toEqual(["d3"]);
 });
+
+test("an action's deselect and clear take what they name, and stop a range", async () => {
+  const selection = createSelection(queryClient, "timeline");
+  let changes = 0;
+  selection.store.subscribe(() => {
+    changes += 1;
+  });
+  selection.toggle("d3", "2025-12");
+  selection.toggle("d1", "2025-12");
+  selection.toggle("n5", "2025-11");
+  changes = 0;
+  selection.deselect(["gone"]);
+  expect(changes).toBe(0);
+  selection.deselect(["d3", "n5"]);
+  expect(ids(selection)).toEqual(["d1"]);
+
+  const range = selection.selectRange("o1", "2025-10");
+  selection.clear();
+  await range;
+  expect(ids(selection)).toEqual([]);
+});
+
+test("an action starting drops a range still loading", async () => {
+  const selection = createSelection(queryClient, "timeline");
+  selection.toggle("d3", "2025-12");
+  const range = selection.selectRange("o1", "2025-10");
+  selection.stopRange();
+  await range;
+  expect(ids(selection)).toEqual(["d3"]);
+});

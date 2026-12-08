@@ -42,8 +42,15 @@ const DOWNLOAD_ICON =
   '<path d="M20.5 14.3 17.1 18V10h-2.2v7.9l-3.4-3.6L10 16l6 6.1 6-6.1ZM23 23H9v2h14Z" id="pswp__icn-download"/>';
 
 export interface Lightbox<A extends Asset = Asset> {
-  /** The assets to go through, which include the one on screen or are ignored. */
-  update(assets: readonly A[]): void;
+  /**
+   * The assets to go through, which include the one on screen or are ignored;
+   * with `assetId`, the one to show instead, when the one on screen is gone.
+   */
+  update(assets: readonly A[], assetId?: string): void;
+  /** Where the actions go, in the top bar, at the left of the download. */
+  toolbar: HTMLElement | undefined;
+  /** The whole viewer, where its dialogs and notices go to stay over it. */
+  element: HTMLElement | undefined;
   /** Tries again the previews and the videos that failed. */
   retry(): void;
   /** Leaves nothing on screen at once; `onClose` is not called. */
@@ -71,6 +78,7 @@ export function openLightbox<A extends Asset>({
 }): Lightbox<A> {
   let assets = initial;
   let shownId = assetId;
+  let toolbar: HTMLElement | undefined;
   const placeholders = new Map<Content, Root>();
   const videos = new Map<Content, VideoSlide>();
   const focused = document.activeElement;
@@ -179,8 +187,18 @@ export function openLightbox<A extends Asset>({
       onShow(asset);
     }
   });
-  pswp.on("keydown", ({ originalEvent }) => {
+  pswp.on("keydown", (event) => {
+    const { originalEvent } = event;
     const { key, target } = originalEvent;
+    // A dialog over it takes its own keys, `Esc` included, which may have
+    // closed it already.
+    const dialog = '[role="alertdialog"]';
+    const isFromDialog =
+      target instanceof Element && target.closest(dialog) !== null;
+    if (isFromDialog || pswp.element?.querySelector(dialog)) {
+      event.preventDefault();
+      return;
+    }
     const isPress =
       key === " " &&
       (target instanceof HTMLButtonElement ||
@@ -222,6 +240,16 @@ export function openLightbox<A extends Asset>({
       onClick: "close",
       // At the left, the actions at the right.
       onInit: (element) => element.style.setProperty("margin-right", "auto"),
+    });
+    pswp.ui?.registerElement({
+      name: "actions",
+      order: 7,
+      isButton: false,
+      html: "",
+      onInit: (element) => {
+        element.classList.add("flex", "items-center");
+        toolbar = element;
+      },
     });
     if (!canDownload) {
       return;
@@ -265,17 +293,28 @@ export function openLightbox<A extends Asset>({
   pswp.init();
 
   return {
-    update(next) {
+    get toolbar() {
+      return toolbar;
+    },
+    get element() {
+      return pswp.element;
+    },
+    update(next, assetId) {
       const { contentLoader, mainScroll } = pswp;
       const indexes = new Map(next.map(({ id }, index) => [id, index]));
-      const index = indexes.get(shownId);
+      const index = indexes.get(assetId ?? shownId);
       if (index === undefined || pswp.isDestroying) {
         return;
       }
+      shownId = assetId ?? shownId;
       assets = next;
       // PhotoSwipe knows its slides by their place in the list.
       pswp.potentialIndex += index - pswp.currIndex;
       pswp.currIndex = index;
+      if (assetId !== undefined && pswp.potentialIndex !== index) {
+        // A swipe from the one that is gone stops on the one in its place.
+        mainScroll.moveIndexBy(index - pswp.potentialIndex, false);
+      }
       contentLoader._cachedItems = contentLoader._cachedItems.filter(
         (content) => {
           const asset = assetOf(content.data);
@@ -290,18 +329,34 @@ export function openLightbox<A extends Asset>({
           return true;
         },
       );
-      mainScroll.itemHolders.forEach((holder, position) => {
+      // The slides that change go first: one moving to another place would
+      // otherwise be taken off the screen by the slide it leaves.
+      const changed = mainScroll.itemHolders.map((holder, position) => {
         const { slide } = holder;
         const holderIndex = index - 1 + position;
         if (slide && looksSame(assetOf(slide.data), next[holderIndex])) {
           slide.index = holderIndex;
-        } else {
-          pswp.setContent(holder, holderIndex, true);
-          if (slide && !contentLoader._cachedItems.includes(slide.content)) {
+          return false;
+        }
+        if (slide) {
+          slide.destroy();
+          holder.slide = undefined;
+          if (!contentLoader._cachedItems.includes(slide.content)) {
             slide.content.destroy();
           }
         }
+        return true;
       });
+      mainScroll.itemHolders.forEach((holder, position) => {
+        if (changed[position]) {
+          pswp.setContent(holder, index - 1 + position, true);
+        }
+      });
+      const { activeElement, body } = document;
+      if (assetId !== undefined && activeElement === body) {
+        // Its button may have gone with it: the keys stay in the viewer.
+        pswp.element?.focus({ preventScroll: true });
+      }
       if (!next[pswp.potentialIndex]) {
         // What a swipe was going to is gone.
         mainScroll.moveIndexBy(0, true);

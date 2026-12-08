@@ -80,6 +80,9 @@
   "uploads_uploaded": "Subidas: {count}",
   "uploads_failed": "Con error: {count}",
   "uploads_present": "Ya estaban: {count}",
+  "uploads_in_trash": "En la papelera: {count}",
+  "upload_in_trash": "En la papelera",
+  "restore_upload": "Restaurar {name}",
   "uploads_unsupported": "No admitidas: {count}",
   "uploads_too_large": "Demasiado grandes: {count}",
   "uploads_too_many_pixels": "Resolución demasiado alta: {count}",
@@ -112,8 +115,43 @@
   "error.asset.too_large": "El archivo es más grande de lo que acepta el servidor.",
   "error.asset.upload_stalled": "La subida dejó de avanzar.",
   "error.asset.duplicate": "Este archivo ya está en tu biblioteca.",
+  "error.asset.duplicate_in_trash": "Este archivo está en tu papelera.",
   "error.asset.unsupported_format": "Kura no acepta este formato.",
   "error.asset.too_many_pixels": "La resolución es más alta de lo que acepta el servidor.",
   "error.asset.too_many_uploads": "Demasiadas subidas a la vez, espera un momento.",
-  "error.asset.filename_too_long": "El nombre del archivo es demasiado largo."
+  "error.asset.filename_too_long": "El nombre del archivo es demasiado largo.",
+  "selection": "Selección",
+  "selected_count": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{count} seleccionado",
+        "countPlural=*": "{count} seleccionados"
+      }
+    }
+  ],
+  "clear_selection": "Quitar la selección",
+  "favorite": "Añadir a favoritos",
+  "favorite_toggle": "Favorito",
+  "unfavorite": "Quitar de favoritos",
+  "remove_from_favorites": "Quitar de favoritos",
+  "archive": "Archivar",
+  "unarchive": "Desarchivar",
+  "move_to_trash": "Mover a la papelera",
+  "restore": "Restaurar",
+  "delete_permanently": "Eliminar definitivamente",
+  "purge_confirm": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{count} elemento se eliminará para siempre.",
+        "countPlural=*": "{count} elementos se eliminarán para siempre."
+      }
+    }
+  ],
+  "cannot_be_undone": "No se puede deshacer.",
+  "cancel": "Cancelar",
+  "empty_trash": "Vaciar papelera"
 }

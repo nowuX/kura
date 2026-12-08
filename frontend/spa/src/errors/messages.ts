@@ -25,6 +25,7 @@ const translations = new Map<string, (entry: ErrorEntry) => string>([
   ["asset.too_large", () => m["error.asset.too_large"]()],
   ["asset.upload_stalled", () => m["error.asset.upload_stalled"]()],
   ["asset.duplicate", () => m["error.asset.duplicate"]()],
+  ["asset.duplicate_in_trash", () => m["error.asset.duplicate_in_trash"]()],
   ["asset.unsupported_format", () => m["error.asset.unsupported_format"]()],
   ["asset.too_many_pixels", () => m["error.asset.too_many_pixels"]()],
   ["asset.too_many_uploads", () => m["error.asset.too_many_uploads"]()],

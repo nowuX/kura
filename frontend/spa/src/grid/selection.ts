@@ -25,8 +25,15 @@ export interface Selection {
    * the months and pages between them; just this one with none selected.
    */
   selectRange(id: string, month: string): Promise<void>;
-  /** Stops the range loading, when the screen goes. */
-  dispose(): void;
+  /** Deselects these, those an action took out of the view. */
+  deselect(ids: readonly string[]): void;
+  /** Deselects every asset. */
+  clear(): void;
+  /**
+   * Drops a range still loading: when an action starts, so it acts on what
+   * is shown, and when the screen goes.
+   */
+  stopRange(): void;
 }
 
 export function createSelection(
@@ -114,7 +121,19 @@ export function createSelection(
         (each) => monthOf.get(each) ?? month,
       );
     },
-    dispose() {
+    deselect(ids) {
+      changes += 1;
+      const next = new Map(store.get());
+      const removed = ids.filter((id) => next.delete(id));
+      if (removed.length > 0) {
+        store.set(next.size > 0 ? next : NONE);
+      }
+    },
+    clear() {
+      changes += 1;
+      store.set(NONE);
+    },
+    stopRange() {
       changes += 1;
     },
   };
@@ -181,7 +200,7 @@ async function monthIds(
 export function useNewSelection(view: GridView): Selection {
   const queryClient = useQueryClient();
   const [selection] = useState(() => createSelection(queryClient, view));
-  useEffect(() => () => selection.dispose(), [selection]);
+  useEffect(() => () => selection.stopRange(), [selection]);
   return selection;
 }
 
