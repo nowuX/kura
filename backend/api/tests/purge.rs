@@ -244,6 +244,43 @@ impl Instance {
             .expect("query")
     }
 
+    /// A new album of the owner holding `ids`.
+    async fn album_with(&self, ids: &[Id]) -> Id {
+        let album = Id::generate();
+        let mut database = self.database().await;
+        sqlx::query(
+            "INSERT INTO albums (id, user_id, name, name_key, created_at, changed_at)
+             VALUES (?, ?, ?, ?, 0, 0)",
+        )
+        .bind(album.as_bytes().as_slice())
+        .bind(self.owner.as_bytes().as_slice())
+        .bind(album.to_string())
+        .bind(album.to_string())
+        .execute(&mut database)
+        .await
+        .expect("insert an album");
+        for id in ids {
+            sqlx::query(
+                "INSERT INTO album_entries (album_id, asset_id, added_at) VALUES (?, ?, 0)",
+            )
+            .bind(album.as_bytes().as_slice())
+            .bind(id.as_bytes().as_slice())
+            .execute(&mut database)
+            .await
+            .expect("add to the album");
+        }
+        album
+    }
+
+    /// The album entries of an asset.
+    async fn entries(&self, id: Id) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM album_entries WHERE asset_id = ?")
+            .bind(id.as_bytes().as_slice())
+            .fetch_one(&mut self.database().await)
+            .await
+            .expect("count")
+    }
+
     async fn trash(&self, ids: &[Id]) {
         assert_eq!(
             self.bulk("trash", ids).await,
@@ -517,6 +554,59 @@ async fn the_daily_pass_purges_the_trash_past_its_retention() {
     let (status, body) = instance.send(&instance.session, "GET", &detail, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["trashed"], true, "still in the trash: {body}");
+}
+
+#[tokio::test]
+async fn every_purge_takes_the_asset_out_of_its_albums_when_it_marks_it() {
+    let instance = Instance::new().await;
+    let deleted = instance.upload(&instance.session, "plain.jpg").await;
+    let emptied = instance.upload(&instance.session, "plain.png").await;
+    let expired = instance.upload(&instance.session, "progressive.jpg").await;
+    let kept = instance.upload(&instance.session, "no-date.jpg").await;
+    let all = [deleted, emptied, expired, kept];
+    instance.album_with(&all).await;
+    instance.album_with(&all).await;
+    instance.trash(&[deleted, emptied]).await;
+    assert_eq!(instance.entries(deleted).await, 2, "the trash keeps them");
+
+    assert_eq!(
+        instance.bulk("purge", &[deleted]).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(instance.entries(deleted).await, 0, "Delete permanently");
+    assert!(
+        instance.exists(deleted).await,
+        "marked, its row still there"
+    );
+    let (status, _) = instance
+        .send(&instance.session, "POST", "/api/v1/trash/empty", None)
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(instance.entries(emptied).await, 0, "Empty trash");
+    assert!(
+        instance.exists(emptied).await,
+        "marked, its row still there"
+    );
+    sqlx::query("UPDATE assets SET trashed_at = ? WHERE id = ?")
+        .bind(days_ago(RETENTION_DAYS + 1, 0))
+        .bind(expired.as_bytes().as_slice())
+        .execute(&mut instance.database().await)
+        .await
+        .expect("trash it long ago");
+    // The daily pass's mark alone, without the deletion that follows it.
+    instance
+        .state
+        .repository()
+        .mark_expired_trash_for_purge(days_ago(RETENTION_DAYS, 0))
+        .await
+        .expect("mark");
+    assert_eq!(instance.entries(expired).await, 0, "the daily purge");
+    assert!(
+        instance.exists(expired).await,
+        "marked, its row still there"
+    );
+    assert_eq!(instance.entries(kept).await, 2);
+    assert_eq!(instance.count("SELECT COUNT(*) FROM albums").await, 2);
 }
 
 #[tokio::test]

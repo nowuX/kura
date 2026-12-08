@@ -13,10 +13,11 @@ use utoipa::ToSchema;
 
 use super::session::signed_in;
 use crate::{
-    accounts::{auth::check_origin, auth::now_ms, password, user_name::UserName},
+    accounts::{auth::check_origin, auth::now_ms, password},
     app::AppState,
     error::{ApiError, not_found},
     extract::Json,
+    names::{self, Name},
     repository::{CreateOwnerError, NewUser},
 };
 
@@ -139,7 +140,7 @@ pub async fn create_owner(
         .with_field("code")
         .into());
     }
-    let name = UserName::parse(&body.name, "name")?;
+    let name = Name::parse(&body.name, &names::USER, "name")?;
     password::check_new(&body.password, "password")?;
     let password_hash = state
         .hasher()

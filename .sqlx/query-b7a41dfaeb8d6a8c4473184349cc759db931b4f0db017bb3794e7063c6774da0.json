@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE albums SET name = ?, name_key = ?, changed_at = ? WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "b7a41dfaeb8d6a8c4473184349cc759db931b4f0db017bb3794e7063c6774da0"
+}

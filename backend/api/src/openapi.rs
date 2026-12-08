@@ -7,7 +7,7 @@ use utoipa::OpenApi;
 use crate::{
     error::{ErrorBody, ErrorEntry},
     health,
-    routes::{account, assets, events, media, session, setup, timeline},
+    routes::{account, albums, assets, events, media, session, setup, timeline},
 };
 
 /// Every route and schema of the public API.
@@ -27,6 +27,11 @@ use crate::{
         assets::detail,
         assets::bulk,
         assets::empty_trash,
+        albums::list,
+        albums::create,
+        albums::header,
+        albums::rename,
+        albums::delete,
         media::original,
         media::thumb,
         media::preview,

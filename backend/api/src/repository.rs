@@ -24,6 +24,7 @@ use common::id::Id;
 
 use crate::local_disk::{self, LocalDiskError};
 
+mod albums;
 mod assets;
 mod bulk;
 mod maintenance;
@@ -31,6 +32,7 @@ mod purge;
 mod queue;
 mod timeline;
 
+pub use albums::{Album, AlbumError, Cover, NewAlbum, Renamed};
 pub use assets::{
     AssetDetail, AssetMonths, AssetState, DerivedFile, ExistingAsset, InsertedAsset, JobSource,
     NewAsset, OriginalFile, OwnedAsset, Thumb,

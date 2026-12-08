@@ -1,0 +1,119 @@
+{
+  "db_name": "SQLite",
+  "query": "WITH visible AS (\n                   SELECT e.album_id, a.id, a.captured_at, c.thumb_key\n                   FROM albums al\n                   JOIN album_entries e ON e.album_id = al.id\n                   JOIN assets a ON a.id = e.asset_id\n                   JOIN contents c ON c.hash = a.content_hash\n                   WHERE al.user_id = ?1 AND (?2 IS NULL OR al.id = ?2)\n                     AND a.trashed_at IS NULL AND a.purging = 0\n               ),\n               counted AS (\n                   SELECT album_id, COUNT(*) AS item_count,\n                          MIN(captured_at) AS first_captured, MAX(captured_at) AS last_captured\n                   FROM visible GROUP BY album_id\n               ),\n               covers AS (\n                   SELECT album_id, id, thumb_key,\n                          ROW_NUMBER() OVER (PARTITION BY album_id ORDER BY captured_at DESC, id DESC)\n                              AS place\n                   FROM visible WHERE thumb_key IS NOT NULL\n               )\n               SELECT al.id AS \"id: Vec<u8>\", al.name, al.user_id AS \"owner_id: Vec<u8>\",\n                      u.name AS owner_name, al.changed_at,\n                      COALESCE(n.item_count, 0) AS \"item_count!: i64\",\n                      n.first_captured AS \"first_captured?: String\",\n                      n.last_captured AS \"last_captured?: String\",\n                      cv.id AS \"cover_id?: Vec<u8>\", cv.thumb_key AS \"cover_key?: String\"\n               FROM albums al\n               JOIN users u ON u.id = al.user_id\n               LEFT JOIN counted n ON n.album_id = al.id\n               LEFT JOIN covers cv ON cv.album_id = al.id AND cv.place = 1\n               WHERE al.user_id = ?1 AND (?2 IS NULL OR al.id = ?2)\n               ORDER BY al.changed_at DESC, al.id DESC",
+  "describe": {
+    "columns": [
+      {
+        "name": "id: Vec<u8>",
+        "ordinal": 0,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "name",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "owner_id: Vec<u8>",
+        "ordinal": 2,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "name": "owner_name",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "changed_at",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "changed_at"
+          }
+        }
+      },
+      {
+        "name": "item_count!: i64",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "first_captured?: String",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "name": "last_captured?: String",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "name": "cover_id?: Vec<u8>",
+        "ordinal": 8,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "cover_key?: String",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "contents",
+            "name": "thumb_key"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "013a0723464e400d61bf7b7584af9cb8b7510fa1427a5db77d5fa6197e70c7b1"
+}

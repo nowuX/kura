@@ -25,8 +25,6 @@ Each binary reads its own file once, at start, from `/etc/kura/kura.toml` or the
 
 | Key | Default | Range | What it bounds |
 |---|---|---|---|
-| `albums_per_user` | 1000 | 1–100,000 | Albums a user owns ([data model](data-model.md#albums)) |
-| `album_entries_per_user` | 100,000 | 1–10,000,000 | Entries across a user's own albums; an asset in two albums counts twice ([data model](data-model.md#albums)) |
 | `sessions_per_user` | 10 | 1–100 | Active sessions; a new sign-in ends the least recently used one ([accounts](accounts.md#tokens-and-sessions)) |
 | `session_lifetime_days` | 30 | 1–365 | Days without use before a session expires; every use restarts the count ([accounts](accounts.md#tokens-and-sessions)) |
 | `api_keys_per_user` | 50 | 1–1000 | API keys; one more answers `409 token.limit_reached` ([accounts](accounts.md#tokens-and-sessions)) |
@@ -41,7 +39,7 @@ Each binary reads its own file once, at start, from `/etc/kura/kura.toml` or the
 
 ```toml
 [limits]
-albums_per_user = 2000
+sessions_per_user = 5
 session_lifetime_days = 14
 job_deadline = "20m"
 ```
@@ -53,5 +51,6 @@ These values are documented where they apply and are not configurable:
 - **Security limits**: [failed sign-ins](accounts.md#failed-sign-ins) and [re-authentication](accounts.md#roles-and-re-authentication) waits and locks, password rules and the argon2id parameters, token and setup code sizes, OIDC call bounds ([oidc](oidc.md)), the worker claim limits and worker token rules ([pipeline](pipeline.md)), and the minimum progress of uploads and ZIP downloads. A setting to relax one of them would reopen what it closes.
 - **API contract**: the request body limit, ids and hashes per request and the length limits ([API conventions](api.md#conventions)). The web and the CLI rely on them.
 - **Derived images**: format, quality and size of thumbnails and previews ([derived-images](derived-images.md)). A release that improves them applies to new uploads, and "Reprocess everything" rebuilds the rest.
+- **Album caps**: 1000 albums and 100,000 album entries per user ([data model](data-model.md#albums)). They only keep one user from growing the DB without bound; no instance gains from another value.
 - **Internal behaviour**: the notification cap ([notifications](notifications.md)), the jobs panel list, migration snapshots, the daily DB copy, the SSE keepalive and the admin screens' polling. Nothing gains from tuning them.
 - A default still set by measuring becomes a fixed value of the release unless it is listed above.

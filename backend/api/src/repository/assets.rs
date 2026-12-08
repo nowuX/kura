@@ -115,7 +115,7 @@ pub struct DerivedFile {
 }
 
 impl DerivedFile {
-    fn parse(key: String) -> Result<Self, sqlx::Error> {
+    pub(super) fn parse(key: String) -> Result<Self, sqlx::Error> {
         let key = Key::parse(key).map_err(|error| sqlx::Error::Decode(error.into()))?;
         let name = key.derived_name().and_then(|(hash, extension)| {
             Some((hash.to_owned(), DerivedFormat::from_extension(extension)?))

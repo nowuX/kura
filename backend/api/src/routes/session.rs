@@ -17,11 +17,11 @@ use crate::{
         device,
         password::DUMMY_HASH,
         token::{Secret, clearing_cookie, session_cookie},
-        user_name,
     },
     app::AppState,
     error::ApiError,
     extract::Json,
+    names,
     repository::NewSession,
 };
 
@@ -85,7 +85,7 @@ pub async fn login(
     let LoginKind::Session = body.kind;
     // A session sets a cookie, so it passes the same check as cookie writes.
     check_origin(&headers, state.public_url())?;
-    let key = user_name::lookup_key(&body.user)
+    let key = names::lookup_key(&body.user)
         .ok_or_else(|| ApiError::invalid("The user name is empty", Some("user".to_owned())))?;
     let user = state
         .repository()

@@ -25,7 +25,7 @@ use crate::{
     events::Events,
     health, middleware,
     repository::Repository,
-    routes::{account, assets, events, media, session, setup, timeline},
+    routes::{account, albums, assets, events, media, session, setup, timeline},
     uploads::InProgress,
     web,
 };
@@ -222,6 +222,13 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/assets/bulk", post(assets::bulk))
         .route("/api/v1/trash/empty", post(assets::empty_trash))
         .route("/api/v1/assets/{id}", get(assets::detail))
+        .route("/api/v1/albums", get(albums::list).post(albums::create))
+        .route(
+            "/api/v1/albums/{id}",
+            get(albums::header)
+                .patch(albums::rename)
+                .delete(albums::delete),
+        )
         .route("/api/v1/me", get(account::me))
         .route("/api/v1/server", get(account::server))
         .route("/api/v1/timeline/buckets", get(timeline::buckets))

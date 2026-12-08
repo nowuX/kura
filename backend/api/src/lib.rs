@@ -3,6 +3,7 @@
 
 pub mod access;
 pub mod accounts;
+pub mod albums;
 pub mod app;
 pub mod background;
 pub mod cli;
@@ -15,6 +16,7 @@ pub mod ingest;
 pub mod jobs;
 pub mod local_disk;
 pub mod middleware;
+pub mod names;
 pub mod openapi;
 pub mod repository;
 pub mod routes;

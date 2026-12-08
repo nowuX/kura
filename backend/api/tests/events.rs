@@ -949,3 +949,98 @@ async fn a_batch_names_a_purged_asset_once_with_every_trash_month() {
         ("asset.removed".to_owned(), json!({ "assets": removed }))
     );
 }
+
+/// Sends an album request as the owner.
+async fn album_request(
+    instance: &Instance,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+) -> Response<Body> {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::ORIGIN, ORIGIN)
+        .header(header::COOKIE, &instance.session.cookie);
+    if body.is_some() {
+        request = request.header(header::CONTENT_TYPE, "application/json");
+    }
+    let request = request
+        .body(body.map_or_else(Body::empty, |body| Body::from(body.to_string())))
+        .expect("request");
+    instance.send(request).await
+}
+
+#[tokio::test]
+async fn creating_renaming_and_deleting_an_album_reach_only_its_owner() {
+    let instance = Instance::new().await;
+    let other = instance.other_user().await;
+    let mut events = instance.open_with(SHORT_BATCH).await;
+    let mut others = instance.open(&other).await;
+
+    let response = album_request(
+        &instance,
+        "POST",
+        "/api/v1/albums",
+        Some(json!({ "name": "trip" })),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let body = http_body_util::BodyExt::collect(response.into_body())
+        .await
+        .expect("body")
+        .to_bytes();
+    let body: Value = serde_json::from_slice(&body).expect("json");
+    let id = body["id"].as_str().expect("id").to_owned();
+    let changed = (
+        "album.changed".to_owned(),
+        json!({ "albums": [{ "id": id }] }),
+    );
+    assert_eq!(events.message().await, changed, "created");
+
+    let path = format!("/api/v1/albums/{id}");
+    let response = album_request(&instance, "PATCH", &path, Some(json!({ "name": "trip" }))).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    events.assert_silent().await;
+    let response = album_request(
+        &instance,
+        "POST",
+        "/api/v1/albums",
+        Some(json!({ "name": "TRIP" })),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    events.assert_silent().await;
+    let response = album_request(&instance, "PATCH", &path, Some(json!({ "name": "Trip" }))).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(events.message().await, changed, "renamed");
+    let response = album_request(&instance, "DELETE", &path, None).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(events.message().await, changed, "deleted");
+    let response = album_request(&instance, "DELETE", &path, None).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    events.assert_silent().await;
+    others.assert_silent().await;
+}
+
+#[tokio::test]
+async fn album_changes_are_sent_in_one_message() {
+    let instance = Instance::new().await;
+    let mut events = instance.open(&instance.session).await;
+    let (first, second) = (Id::generate(), Id::generate());
+    for id in [second, first, second] {
+        instance
+            .state
+            .events()
+            .publish(instance.owner, &Change::Album(id));
+    }
+    let mut ids = [first.to_string(), second.to_string()];
+    ids.sort();
+    assert_eq!(
+        events.message().await,
+        (
+            "album.changed".to_owned(),
+            json!({ "albums": [{ "id": ids[0] }, { "id": ids[1] }] })
+        )
+    );
+}

@@ -40,3 +40,4 @@ __pycache__/
 *.swp
 .claude/settings.local.json
 /tmp/
+/.dev/

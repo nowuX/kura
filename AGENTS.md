@@ -80,8 +80,8 @@ too and publishes the images (`.github/workflows/release.yml`).
   notices fail: a `clarify` in `backend/licenses/about.toml`, or `frontend/spa/licenses/<package>.txt`.
 
 ## Working on a phase
-- Each phase is split into sub-steps in `./tmp/phase-<version>-steps.md`, with the rules
-  every round follows. Do only the current sub-step and leave every test green.
+- Each phase is split into sub-steps in `./tmp/phase-<version>-steps.md`. Do only the
+  current sub-step and leave every test green.
 - Build what `design/` says for that phase and nothing from a later one.
 - If the code exposes a gap or a contradiction in the spec, stop and ask.
 - Agents never commit, push or tag; the owner does.

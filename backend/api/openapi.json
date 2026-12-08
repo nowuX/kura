@@ -10,6 +10,270 @@
     "version": "0.3.0"
   },
   "paths": {
+    "/api/v1/albums": {
+      "get": {
+        "tags": [
+          "albums"
+        ],
+        "summary": "The caller's albums, last changed first.",
+        "description": "# Errors\n\n`500 server.internal` when the database fails.",
+        "operationId": "list",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlbumList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid token"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "albums"
+        ],
+        "summary": "Creates an empty album.",
+        "description": "# Errors\n\n`400 album.name_invalid` or `album.name_too_long`, `409 album.name_taken`,\n`409 album.limit_reached` past 1000 albums, `507 server.storage_full`\nbelow the free-space reserve, or `500 server.internal`.",
+        "operationId": "create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AlbumName"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlbumItem"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "album.name_invalid, album.name_too_long, request.invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid token"
+          },
+          "403": {
+            "description": "request.origin_invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "album.name_taken, album.limit_reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "request.body_too_large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "507": {
+            "description": "server.storage_full",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/albums/{id}": {
+      "get": {
+        "tags": [
+          "albums"
+        ],
+        "summary": "An album page's header. Its assets come from the timeline endpoints with\n`?album=<id>`.",
+        "description": "# Errors\n\n`404` when the caller may not see it, or `500 server.internal`.",
+        "operationId": "header",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The album's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlbumHeader"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid token"
+          },
+          "404": {
+            "description": "No such album, or not the caller's to see"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "albums"
+        ],
+        "summary": "Deletes an album; its assets stay.",
+        "description": "# Errors\n\n`404` when the caller does not own it, or `500 server.internal`.",
+        "operationId": "delete",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The album's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "401": {
+            "description": "No valid token"
+          },
+          "403": {
+            "description": "request.origin_invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such album, or not the caller's"
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "albums"
+        ],
+        "summary": "Renames an album. A variant of its own name (case, normalization) is\nallowed; the same name changes nothing.",
+        "description": "# Errors\n\n`400 album.name_invalid` or `album.name_too_long`, `404` when the caller\ndoes not own it, `409 album.name_taken`, or `500 server.internal`.",
+        "operationId": "rename",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The album's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AlbumName"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Renamed, or it already had that name"
+          },
+          "400": {
+            "description": "album.name_invalid, album.name_too_long, request.invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid token"
+          },
+          "403": {
+            "description": "request.origin_invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such album, or not the caller's"
+          },
+          "409": {
+            "description": "album.name_taken",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "request.body_too_large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/assets": {
       "post": {
         "tags": [
@@ -906,6 +1170,151 @@
   },
   "components": {
     "schemas": {
+      "AlbumCover": {
+        "type": "object",
+        "description": "An album's cover: an asset and its thumbnail's `v`.",
+        "required": [
+          "asset_id",
+          "v"
+        ],
+        "properties": {
+          "asset_id": {
+            "type": "string"
+          },
+          "v": {
+            "type": "string"
+          }
+        }
+      },
+      "AlbumHeader": {
+        "type": "object",
+        "description": "An album page's header.",
+        "required": [
+          "id",
+          "name",
+          "owner",
+          "item_count",
+          "owned"
+        ],
+        "properties": {
+          "first_captured_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "item_count": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "last_captured_at": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owned": {
+            "type": "boolean"
+          },
+          "owner": {
+            "$ref": "#/components/schemas/AlbumOwner"
+          }
+        }
+      },
+      "AlbumItem": {
+        "type": "object",
+        "description": "An album as the list shows it. Its numbers count only assets that are not\nin the trash.",
+        "required": [
+          "id",
+          "name",
+          "owner",
+          "item_count",
+          "changed_at",
+          "owned"
+        ],
+        "properties": {
+          "changed_at": {
+            "type": "string",
+            "description": "The last change (assets added or removed, renamed), RFC 3339 in UTC."
+          },
+          "cover": {
+            "$ref": "#/components/schemas/AlbumCover",
+            "description": "The newest asset that has a thumbnail; absent when none has one yet."
+          },
+          "first_captured_at": {
+            "type": "string",
+            "description": "The oldest local capture date-time, `YYYY-MM-DDTHH:MM:SS.sss`; absent\nwhen the album shows no asset."
+          },
+          "id": {
+            "type": "string"
+          },
+          "item_count": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "last_captured_at": {
+            "type": "string",
+            "description": "The newest local capture date-time; absent like `first_captured_at`."
+          },
+          "name": {
+            "type": "string"
+          },
+          "owned": {
+            "type": "boolean",
+            "description": "Whether the caller owns it."
+          },
+          "owner": {
+            "$ref": "#/components/schemas/AlbumOwner"
+          }
+        }
+      },
+      "AlbumList": {
+        "type": "object",
+        "description": "The caller's albums.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AlbumItem"
+            },
+            "description": "Last changed first."
+          }
+        }
+      },
+      "AlbumName": {
+        "type": "object",
+        "description": "A name for an album.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Up to 200 characters, unique among the owner's albums ignoring case."
+          }
+        }
+      },
+      "AlbumOwner": {
+        "type": "object",
+        "description": "Who owns an album.",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
       "Asset": {
         "type": "object",
         "description": "An asset as a timeline shows it.",

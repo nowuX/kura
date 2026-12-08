@@ -54,7 +54,7 @@ Every error code the API returns, with its status. The format (`code`, `field`, 
 | `album.name_too_long` | 400 | Album name too long | [API](api.md#conventions) |
 | `album.name_invalid` | 400 | An album name empty, or with control or bidirectional override characters | [API](api.md#conventions) |
 | `album.not_owner` | 403 | A member renames, deletes, shares, adds to or removes from an album (1.0) | [API](api.md#albums) |
-| `album.limit_reached` | 409 | Past `albums_per_user` or `album_entries_per_user` | [data model](data-model.md#albums) |
+| `album.limit_reached` | 409 | Past the 1000 albums or the 100,000 album entries a user may have | [data model](data-model.md#albums) |
 | `link.limit_reached` | 409 | One public link past `public_links_per_user` (1.0) | [sharing](sharing.md#public-links-10) |
 | `oidc.already_linked` | 409 | The caller already has a link for that provider (1.0) | [API](api.md#account-and-tokens) |
 | `download.busy` | 429 | Another ZIP past `zip_downloads_per_user` (1.0) | [API](api.md#assets) |

@@ -32,7 +32,7 @@ use crate::{
 /// behind is closed: its client reconnects and refetches everything.
 const MAX_PENDING: usize = 10_000;
 
-/// What happened to an asset.
+/// What happened to an asset or an album.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Change {
     Created(Id),
@@ -52,6 +52,9 @@ pub enum Change {
     /// Marked for purge, with the months it was in: it can no longer be read,
     /// so it is published only to whoever could see it just before.
     Purged(PurgedAsset),
+    /// An album was created, renamed or deleted, or its assets changed. It is
+    /// published only to its owner, who saw it (a deleted one just before).
+    Album(Id),
 }
 
 /// The open streams, oldest first.
@@ -261,13 +264,15 @@ impl Feed {
         valid.then(|| vec![Event::default().comment("keepalive")])
     }
 
-    /// One message per kind of change, with the assets the user may see now.
+    /// One message per kind of change, with the assets the user may see now
+    /// and the albums that changed.
     async fn messages(&self, changes: &[Change]) -> Result<Vec<Event>, ApiError> {
         let Batch {
             created,
             updated,
             removed,
             purged,
+            albums,
         } = Batch::of(changes);
         let mut named: BTreeSet<Id> = created.clone();
         named.extend(updated.keys());
@@ -342,6 +347,15 @@ impl Feed {
                 messages.push(Event::default().event(name).data(data));
             }
         }
+        if !albums.is_empty() {
+            let albums = albums
+                .iter()
+                .map(|id| ChangedAlbum { id: id.to_string() })
+                .collect();
+            let data =
+                serde_json::to_string(&AlbumsChanged { albums }).map_err(ApiError::internal)?;
+            messages.push(Event::default().event("album.changed").data(data));
+        }
         Ok(messages)
     }
 }
@@ -357,6 +371,7 @@ struct Batch<'a> {
     removed: BTreeMap<Id, i64>,
     /// With the months it was in: it cannot be read any more.
     purged: BTreeMap<Id, &'a AssetMonths>,
+    albums: BTreeSet<Id>,
 }
 
 impl<'a> Batch<'a> {
@@ -387,6 +402,9 @@ impl<'a> Batch<'a> {
                     batch.removed.remove(&asset.id);
                     batch.purged.insert(asset.id, &asset.months);
                 }
+                Change::Album(id) => {
+                    batch.albums.insert(*id);
+                }
             }
         }
         batch
@@ -403,6 +421,17 @@ fn utc_month(millis: i64) -> Option<String> {
 #[derive(Debug, Serialize)]
 struct AssetsChanged<'a> {
     assets: Vec<ChangedAsset<'a>>,
+}
+
+/// The data of `album.changed`.
+#[derive(Debug, Serialize)]
+struct AlbumsChanged {
+    albums: Vec<ChangedAlbum>,
+}
+
+#[derive(Debug, Serialize)]
+struct ChangedAlbum {
+    id: String,
 }
 
 #[derive(Debug, Serialize)]

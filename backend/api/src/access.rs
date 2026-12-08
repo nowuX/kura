@@ -1,6 +1,6 @@
 //! Access control (design/sharing.md): the only place that decides who may see
-//! or change an asset. An asset is seen and changed by its owner; to anyone
-//! else it does not exist.
+//! or change an asset or an album. Each is seen and changed by its owner; to
+//! anyone else it does not exist.
 
 use std::collections::BTreeSet;
 
@@ -11,7 +11,8 @@ use common::id::Id;
 use crate::{
     accounts::auth::Auth,
     error::{ApiError, not_found},
-    repository::{BulkAction, BulkOutcome, BulkTarget, PurgedAsset, Repository},
+    names::Name,
+    repository::{Album, BulkAction, BulkOutcome, BulkTarget, PurgedAsset, Renamed, Repository},
 };
 
 /// An asset the caller may see. Only [`readable_asset`] makes one, and reading
@@ -134,6 +135,78 @@ pub async fn empty_trash(
         .mark_trash_for_purge(auth.user_id)
         .await
         .map_err(ApiError::internal)
+}
+
+/// The albums the caller may see: their own (albums shared with them arrive
+/// in 1.0).
+///
+/// # Errors
+///
+/// `500 server.internal` when the database fails.
+pub async fn albums(repository: &Repository, auth: Auth) -> Result<Vec<Album>, ApiError> {
+    repository
+        .albums_of(auth.user_id)
+        .await
+        .map_err(ApiError::internal)
+}
+
+/// The album, if the caller may see it.
+///
+/// # Errors
+///
+/// [`Refused::NotFound`] when it does not exist or is someone else's, or
+/// `500 server.internal` when the database fails.
+pub async fn readable_album(
+    repository: &Repository,
+    auth: Auth,
+    album_id: Id,
+) -> Result<Album, Refused> {
+    repository
+        .album_of(auth.user_id, album_id)
+        .await
+        .map_err(ApiError::internal)?
+        .ok_or(Refused::NotFound)
+}
+
+/// Renames the album, if the caller owns it. `None` when it does not exist
+/// or is someone else's.
+///
+/// # Errors
+///
+/// `500 server.internal` when the database fails.
+pub async fn rename_album(
+    repository: &Repository,
+    auth: Auth,
+    album_id: Id,
+    name: &Name,
+    now: i64,
+) -> Result<Option<Renamed>, ApiError> {
+    repository
+        .rename_album(auth.user_id, album_id, &name.display, &name.key, now)
+        .await
+        .map_err(ApiError::internal)
+}
+
+/// Deletes the album, if the caller owns it; its assets stay.
+///
+/// # Errors
+///
+/// [`Refused::NotFound`] when it does not exist or is someone else's, or
+/// `500 server.internal` when the database fails.
+pub async fn delete_album(
+    repository: &Repository,
+    auth: Auth,
+    album_id: Id,
+) -> Result<(), Refused> {
+    let deleted = repository
+        .delete_album(auth.user_id, album_id)
+        .await
+        .map_err(ApiError::internal)?;
+    if deleted {
+        Ok(())
+    } else {
+        Err(Refused::NotFound)
+    }
 }
 
 /// Whether the caller may change an asset of `owner`: favorite, archive,

@@ -161,6 +161,40 @@ pub async fn admit(state: &AppState, user_id: Id, declared: u64) -> Result<Reser
         })
 }
 
+/// The free-space reserve for a user write that adds rows other than an
+/// upload (creating an album, adding to one): the data disk's actual free
+/// space against `min_free_space`, without subtracting the uploads in
+/// progress (design/ingest.md#upload-gates).
+///
+/// # Errors
+///
+/// `507 server.storage_full` below the reserve, or `500 server.internal` when
+/// the free space cannot be measured.
+pub async fn above_reserve(state: &AppState) -> Result<(), ApiError> {
+    let measure = {
+        let state = state.clone();
+        tokio::task::spawn_blocking(move || state.store().free_space())
+    };
+    let free_space = measure
+        .await
+        .map_err(ApiError::internal)?
+        .map_err(ApiError::internal)?;
+    let min_free_space = state.upload_limits().min_free_space;
+    if free_space < min_free_space {
+        tracing::warn!(
+            free_space,
+            min_free_space,
+            "a write was refused: the data disk is below the free-space reserve"
+        );
+        return Err(ApiError::new(
+            StatusCode::INSUFFICIENT_STORAGE,
+            "server.storage_full",
+            "The server is out of storage",
+        ));
+    }
+    Ok(())
+}
+
 /// Streams `body` into `staging/` while computing its BLAKE3. If the body
 /// fails, is not `declared_length` long or stalls (less than 256 KiB in any
 /// 60 s window), or this future is dropped (the client went away), nothing is
