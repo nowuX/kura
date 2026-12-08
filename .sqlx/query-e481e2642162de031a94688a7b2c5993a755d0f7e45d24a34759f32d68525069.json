@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT a.user_id AS \"user_id: Vec<u8>\", a.trashed_at\n               FROM json_each(?) ids JOIN assets a ON a.id = unhex(ids.value, '-')\n               WHERE a.purging = 0",
+  "describe": {
+    "columns": [
+      {
+        "name": "user_id: Vec<u8>",
+        "ordinal": 0,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "name": "trashed_at",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "trashed_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "e481e2642162de031a94688a7b2c5993a755d0f7e45d24a34759f32d68525069"
+}

@@ -18,13 +18,17 @@ use utoipa::ToSchema;
 use crate::{
     access,
     accounts::auth::{Auth, now_ms, unauthorized},
+    albums::ENTRIES_PER_USER,
     app::AppState,
     error::{ApiError, REQUEST_ID, request_id},
     events::Change,
     extract::{Json, Path},
     ingest::{self, Refused, Stored, Upload, UploadBench, UploadStage},
     jobs::Priority,
-    repository::{self, PurgedAsset, TimelineItem, TokenKind, Trashed},
+    repository::{
+        self, EntriesChange, EntriesOutcome, Membership, PurgedAsset, TimelineItem, TokenKind,
+        Trashed,
+    },
 };
 
 /// Longest decoded file name, in bytes of UTF-8 (design/api.md, conventions).
@@ -208,6 +212,10 @@ pub struct BulkRequest {
     #[schema(value_type = Vec<String>, max_items = 1000)]
     pub ids: Vec<Id>,
     pub action: BulkAction,
+    /// The album, for `album_add` and `album_remove` only.
+    #[serde(default)]
+    #[schema(value_type = Option<String>, nullable = false)]
+    pub album: Option<Id>,
 }
 
 /// What a bulk request does to each asset.
@@ -221,18 +229,39 @@ pub enum BulkAction {
     Trash,
     Restore,
     Purge,
+    AlbumAdd,
+    AlbumRemove,
 }
 
-impl From<BulkAction> for repository::BulkAction {
-    fn from(action: BulkAction) -> Self {
+/// A bulk request, once its action and `album` agree.
+enum BulkChange {
+    Assets(repository::BulkAction),
+    Album { album: Id, membership: Membership },
+}
+
+impl BulkChange {
+    /// `album` goes with `album_add` and `album_remove`, and only with them.
+    fn new(action: BulkAction, album: Option<Id>) -> Result<Self, ApiError> {
+        let invalid = |message: &str| ApiError::invalid(message, Some("album".to_owned()));
+        let assets = |action| match album {
+            None => Ok(Self::Assets(action)),
+            Some(_) => Err(invalid("Only album_add and album_remove take an album")),
+        };
+        let in_album = |membership| {
+            album
+                .map(|album| Self::Album { album, membership })
+                .ok_or_else(|| invalid("album_add and album_remove need an album"))
+        };
         match action {
-            BulkAction::Favorite => Self::Favorite,
-            BulkAction::Unfavorite => Self::Unfavorite,
-            BulkAction::Archive => Self::Archive,
-            BulkAction::Unarchive => Self::Unarchive,
-            BulkAction::Trash => Self::Trash,
-            BulkAction::Restore => Self::Restore,
-            BulkAction::Purge => Self::Purge,
+            BulkAction::Favorite => assets(repository::BulkAction::Favorite),
+            BulkAction::Unfavorite => assets(repository::BulkAction::Unfavorite),
+            BulkAction::Archive => assets(repository::BulkAction::Archive),
+            BulkAction::Unarchive => assets(repository::BulkAction::Unarchive),
+            BulkAction::Trash => assets(repository::BulkAction::Trash),
+            BulkAction::Restore => assets(repository::BulkAction::Restore),
+            BulkAction::Purge => assets(repository::BulkAction::Purge),
+            BulkAction::AlbumAdd => in_album(Membership::Add),
+            BulkAction::AlbumRemove => in_album(Membership::Remove),
         }
     }
 }
@@ -240,13 +269,17 @@ impl From<BulkAction> for repository::BulkAction {
 /// Applies one action to every asset of `ids`, all or nothing: a trashed
 /// asset allows only `restore` and `purge`, and only a trashed one allows
 /// them. Setting a state an asset already has changes nothing. A purged asset
-/// disappears at once and is deleted in the background.
+/// disappears at once and is deleted in the background. `album_add` and
+/// `album_remove` put the caller's assets in one of their albums or take them
+/// out, never past 100,000 entries across their albums.
 ///
 /// # Errors
 ///
-/// `400 request.invalid` for more than 1000 ids or a malformed request, `404`
-/// when any asset does not exist, is not the caller's or does not allow the
-/// action, or `500 server.internal` when the database fails.
+/// `400 request.invalid` for more than 1000 ids, an `album` missing or out of
+/// place, or a malformed request; `404` when the album or any asset does not
+/// exist, is not the caller's or does not allow the action; `409
+/// album.limit_reached`; `507 server.storage_full` for `album_add` below the
+/// free-space reserve; or `500 server.internal` when the database fails.
 #[utoipa::path(
     post,
     path = "/api/v1/assets/bulk",
@@ -256,15 +289,18 @@ impl From<BulkAction> for repository::BulkAction {
         (status = 400, body = crate::error::ErrorBody, description = "request.invalid"),
         (status = 401, description = "No valid token"),
         (status = 403, body = crate::error::ErrorBody, description = "request.origin_invalid"),
-        (status = 404, description = "An asset that does not exist, is not the caller's, or does not allow the action"),
+        (status = 404, description = "An album or asset that does not exist, is not the caller's, or does not allow the action"),
+        (status = 409, body = crate::error::ErrorBody, description = "album.limit_reached"),
         (status = 413, body = crate::error::ErrorBody, description = "request.body_too_large"),
+        (status = 507, body = crate::error::ErrorBody, description = "server.storage_full"),
     ),
 )]
 pub async fn bulk(
     State(state): State<AppState>,
     auth: Auth,
-    Json(BulkRequest { ids, action }): Json<BulkRequest>,
+    Json(BulkRequest { ids, action, album }): Json<BulkRequest>,
 ) -> Result<StatusCode, access::Refused> {
+    let change = BulkChange::new(action, album)?;
     if ids.len() > MAX_BULK_IDS {
         return Err(ApiError::invalid(
             format!("At most {MAX_BULK_IDS} ids"),
@@ -277,32 +313,87 @@ pub async fn bulk(
         return Ok(StatusCode::NO_CONTENT);
     }
     let now = now_ms();
-    let changed = access::bulk_change(state.repository(), auth, &ids, action.into(), now).await?;
+    match change {
+        BulkChange::Assets(action) => change_assets(&state, auth, &ids, action, now).await?,
+        BulkChange::Album { album, membership } => {
+            change_album(&state, auth, &ids, album, membership, now).await?;
+        }
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Favorite, archive, trash, restore or purge, with their asset events.
+async fn change_assets(
+    state: &AppState,
+    auth: Auth,
+    ids: &BTreeSet<Id>,
+    action: repository::BulkAction,
+    now: i64,
+) -> Result<(), access::Refused> {
+    let changed = access::bulk_change(state.repository(), auth, ids, action, now).await?;
     for target in changed {
         let id = target.id;
         let user_id = target.user_id;
         let change = match action {
-            BulkAction::Trash => Change::Trashed {
+            repository::BulkAction::Trash => Change::Trashed {
                 id,
                 trashed_at: now,
             },
-            BulkAction::Restore => Change::Restored {
+            repository::BulkAction::Restore => Change::Restored {
                 id,
                 // Only a trashed asset is restored.
                 trashed_at: target.trashed_at.unwrap_or(now),
             },
-            BulkAction::Purge => Change::Purged(PurgedAsset {
+            repository::BulkAction::Purge => Change::Purged(PurgedAsset {
                 id,
                 months: target.months,
             }),
-            BulkAction::Favorite
-            | BulkAction::Unfavorite
-            | BulkAction::Archive
-            | BulkAction::Unarchive => Change::Updated(id),
+            repository::BulkAction::Favorite
+            | repository::BulkAction::Unfavorite
+            | repository::BulkAction::Archive
+            | repository::BulkAction::Unarchive => Change::Updated(id),
         };
         state.events().publish(user_id, &change);
     }
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
+}
+
+/// `album_add` or `album_remove`, with `album.changed` when an asset went in
+/// or out.
+async fn change_album(
+    state: &AppState,
+    auth: Auth,
+    ids: &BTreeSet<Id>,
+    album: Id,
+    membership: Membership,
+    now: i64,
+) -> Result<(), access::Refused> {
+    if membership == Membership::Add {
+        ingest::above_reserve(state).await?;
+    }
+    let change = EntriesChange {
+        album_id: album,
+        ids,
+        membership,
+        now,
+    };
+    let outcome =
+        access::change_album_entries(state.repository(), auth, change, ENTRIES_PER_USER).await?;
+    match outcome {
+        EntriesOutcome::Done { changed } => {
+            if changed {
+                state.events().publish(auth.user_id, &Change::Album(album));
+            }
+            Ok(())
+        }
+        EntriesOutcome::Refused => Err(access::Refused::NotFound),
+        EntriesOutcome::LimitReached => Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "album.limit_reached",
+            format!("At most {ENTRIES_PER_USER} album entries"),
+        )
+        .into()),
+    }
 }
 
 /// Marks every asset of the caller's trash for purge, however many: they

@@ -1,5 +1,6 @@
 //! The album routes (design/api.md#albums) through the real router: the list,
-//! an album's header, creating, renaming and deleting.
+//! an album's header, creating, renaming and deleting, and adding and
+//! removing assets with the bulk actions.
 
 use std::path::{Path, PathBuf};
 
@@ -132,8 +133,18 @@ impl Instance {
 
     /// Creates an album, returning its id.
     async fn create(&self, name: &str) -> Id {
+        self.create_as(&self.session, name).await
+    }
+
+    /// Creates an album as `session`'s user, returning its id.
+    async fn create_as(&self, session: &Secret, name: &str) -> Id {
         let (status, body) = self
-            .send("POST", "/api/v1/albums", Some(json!({ "name": name })))
+            .send_as(
+                session,
+                "POST",
+                "/api/v1/albums",
+                Some(json!({ "name": name })),
+            )
             .await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
         body["id"].as_str().expect("id").parse().expect("an id")
@@ -156,6 +167,11 @@ impl Instance {
 
     /// Uploads a fixture, returning the new asset.
     async fn upload(&self, file: &str) -> Id {
+        self.upload_as(&self.session, file).await
+    }
+
+    /// Uploads a fixture as `session`'s user, returning the new asset.
+    async fn upload_as(&self, session: &Secret, file: &str) -> Id {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../common/tests/fixtures")
             .join(file);
@@ -164,7 +180,7 @@ impl Instance {
             .header(header::ORIGIN, ORIGIN)
             .header(
                 header::COOKIE,
-                format!("__Host-kura_session={}", self.session.expose()),
+                format!("__Host-kura_session={}", session.expose()),
             )
             .header(header::CONTENT_LENGTH, bytes.len())
             .body(Body::from(bytes))
@@ -267,6 +283,44 @@ impl Instance {
             )
             .await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{action}");
+    }
+
+    /// `album_add` or `album_remove` as `session`'s user.
+    async fn album_bulk_as(
+        &self,
+        session: &Secret,
+        action: &str,
+        album: Id,
+        ids: &[Id],
+    ) -> (StatusCode, Value) {
+        let ids: Vec<String> = ids.iter().map(Id::to_string).collect();
+        self.send_as(
+            session,
+            "POST",
+            "/api/v1/assets/bulk",
+            Some(json!({ "ids": ids, "action": action, "album": album.to_string() })),
+        )
+        .await
+    }
+
+    async fn album_bulk(&self, action: &str, album: Id, ids: &[Id]) -> StatusCode {
+        self.album_bulk_as(&self.session, action, album, ids)
+            .await
+            .0
+    }
+
+    /// The assets of an album, in no order.
+    async fn entries(&self, album: Id) -> Vec<Id> {
+        let rows: Vec<Vec<u8>> = sqlx::query_scalar(
+            "SELECT asset_id FROM album_entries WHERE album_id = ? ORDER BY asset_id",
+        )
+        .bind(album.as_bytes().as_slice())
+        .fetch_all(&mut self.database().await)
+        .await
+        .expect("entries");
+        rows.iter()
+            .map(|id| Id::from_bytes(id.as_slice().try_into().expect("16 bytes")))
+            .collect()
     }
 
     async fn count(&self, sql: &'static str) -> i64 {
@@ -721,4 +775,365 @@ async fn archived_assets_count_and_trashed_ones_never_do() {
     assert_eq!(waiting["item_count"], 1);
     assert_eq!(waiting["first_captured_at"], "2023-03-03T00:00:00.000");
     assert_eq!(waiting.get("cover"), None, "no thumbnail yet");
+}
+
+fn sorted(mut ids: Vec<Id>) -> Vec<Id> {
+    ids.sort();
+    ids
+}
+
+#[tokio::test]
+async fn album_add_and_album_remove_change_only_what_they_must() {
+    let instance = Instance::new().await;
+    let album = instance.create("trip").await;
+    let first = instance.upload("plain.jpg").await;
+    let second = instance.upload("plain.png").await;
+    let archived = instance.upload("progressive.jpg").await;
+    instance.bulk("archive", &[archived]).await;
+    instance.set_changed_at(album, 1000).await;
+
+    assert_eq!(
+        instance
+            .album_bulk("album_add", album, &[first, archived, first])
+            .await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(instance.entries(album).await, sorted(vec![first, archived]));
+    let added = instance.changed_at(album).await;
+    assert!(added > 1000, "the last change moved");
+    instance.set_changed_at(album, 2000).await;
+    assert_eq!(
+        instance.album_bulk("album_add", album, &[first]).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        instance.changed_at(album).await,
+        2000,
+        "already in: no change"
+    );
+    assert_eq!(
+        instance.album_bulk("album_remove", album, &[second]).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(instance.changed_at(album).await, 2000, "not in: no change");
+    assert_eq!(
+        instance
+            .album_bulk("album_remove", album, &[first, second])
+            .await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(instance.entries(album).await, [archived]);
+    assert!(instance.changed_at(album).await > 2000, "removed: a change");
+    let (_, header) = instance
+        .send("GET", &format!("/api/v1/albums/{album}"), None)
+        .await;
+    assert_eq!(header["item_count"], 1, "archived assets count: {header}");
+    let (status, _) = instance
+        .send("GET", &format!("/api/v1/assets/{first}"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "removing never deletes the asset");
+}
+
+#[tokio::test]
+async fn album_goes_with_the_album_actions_only() {
+    let instance = Instance::new().await;
+    let album = instance.create("trip").await;
+    let asset = instance.upload("plain.jpg").await;
+    for body in [
+        json!({ "ids": [asset.to_string()], "action": "album_add" }),
+        json!({ "ids": [asset.to_string()], "action": "album_remove" }),
+        json!({ "ids": [asset.to_string()], "action": "favorite", "album": album.to_string() }),
+        json!({ "ids": [], "action": "album_add" }),
+    ] {
+        let (status, response) = instance
+            .send("POST", "/api/v1/assets/bulk", Some(body.clone()))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(
+            code(&response),
+            ("request.invalid", Some("album")),
+            "{body}"
+        );
+    }
+    let (status, _) = instance
+        .send(
+            "POST",
+            "/api/v1/assets/bulk",
+            Some(
+                json!({ "ids": [asset.to_string()], "action": "album_add", "album": "not-an-id" }),
+            ),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "a malformed album");
+    assert_eq!(
+        instance.album_bulk("album_add", Id::generate(), &[]).await,
+        StatusCode::NO_CONTENT,
+        "empty ids: nothing checked"
+    );
+    assert_eq!(instance.entries(album).await.len(), 0, "empty");
+}
+
+#[tokio::test]
+async fn an_album_holds_only_its_owners_assets_outside_the_trash() {
+    let instance = Instance::new().await;
+    let album = instance.create("trip").await;
+    let mine = instance.upload("plain.jpg").await;
+    let trashed = instance.upload("plain.png").await;
+    let other = instance.other_user().await;
+    let theirs_album = instance.create_as(&other, "theirs").await;
+    let theirs = instance.upload_as(&other, "no-date.jpg").await;
+    let member = instance.upload("progressive.jpg").await;
+    let purging = instance.upload("full-exif.jpg").await;
+    assert_eq!(
+        instance
+            .album_bulk("album_add", album, &[trashed, member])
+            .await,
+        StatusCode::NO_CONTENT
+    );
+    instance.bulk("trash", &[trashed]).await;
+    sqlx::query("UPDATE assets SET trashed_at = 1, purging = 1 WHERE id = ?")
+        .bind(purging.as_bytes().as_slice())
+        .execute(&mut instance.database().await)
+        .await
+        .expect("mark it for purge");
+
+    for (action, album, ids, why) in [
+        ("album_add", Id::generate(), vec![mine], "no such album"),
+        (
+            "album_add",
+            theirs_album,
+            vec![mine],
+            "someone else's album",
+        ),
+        (
+            "album_remove",
+            theirs_album,
+            vec![theirs],
+            "someone else's album",
+        ),
+        (
+            "album_add",
+            album,
+            vec![mine, theirs],
+            "someone else's asset",
+        ),
+        (
+            "album_add",
+            album,
+            vec![mine, Id::generate()],
+            "no such asset",
+        ),
+        ("album_add", album, vec![mine, trashed], "a trashed asset"),
+        (
+            "album_add",
+            album,
+            vec![mine, purging],
+            "an asset being purged",
+        ),
+        (
+            "album_remove",
+            album,
+            vec![member, trashed],
+            "a trashed asset",
+        ),
+        (
+            "album_remove",
+            album,
+            vec![member, theirs],
+            "someone else's asset",
+        ),
+        (
+            "album_remove",
+            album,
+            vec![member, Id::generate()],
+            "no such asset",
+        ),
+        (
+            "album_remove",
+            album,
+            vec![member, purging],
+            "an asset being purged",
+        ),
+    ] {
+        let (status, body) = instance
+            .album_bulk_as(&instance.session, action, album, &ids)
+            .await;
+        assert_eq!(
+            (status, body),
+            (StatusCode::NOT_FOUND, Value::Null),
+            "{action}: {why}"
+        );
+    }
+    assert_eq!(
+        instance.entries(album).await,
+        sorted(vec![trashed, member]),
+        "all or nothing"
+    );
+    assert_eq!(instance.entries(theirs_album).await.len(), 0, "empty");
+}
+
+/// Fills the owner's albums with `count` entries of assets made in SQL.
+async fn fill_entries(instance: &Instance, album: Id, count: u32) {
+    let mut database = instance.database().await;
+    let mut transaction = sqlx::Connection::begin(&mut database).await.expect("begin");
+    sqlx::query(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+         INSERT INTO contents (hash, format) SELECT unhex(printf('%064x', i)), 'jpeg' FROM n",
+    )
+    .bind(count)
+    .execute(&mut *transaction)
+    .await
+    .expect("contents");
+    sqlx::query(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+         INSERT INTO assets (id, user_id, content_hash, key, file_name, search_text, size,
+                             width, height, uploaded_at, captured_at, captured_at_file)
+         SELECT unhex(printf('%032x', i)), ?, unhex(printf('%064x', i)), 'library/f' || i,
+                'a.jpg', 'a.jpg', 1, 1, 1, 0,
+                '2024-06-15T12:00:00.000', '2024-06-15T12:00:00.000'
+         FROM n",
+    )
+    .bind(count)
+    .bind(instance.owner.as_bytes().as_slice())
+    .execute(&mut *transaction)
+    .await
+    .expect("assets");
+    sqlx::query(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+         INSERT INTO album_entries (album_id, asset_id, added_at)
+         SELECT ?, unhex(printf('%032x', i)), 0 FROM n",
+    )
+    .bind(count)
+    .bind(album.as_bytes().as_slice())
+    .execute(&mut *transaction)
+    .await
+    .expect("entries");
+    transaction.commit().await.expect("commit");
+}
+
+#[tokio::test]
+async fn a_user_has_at_most_a_hundred_thousand_album_entries() {
+    let instance = Instance::new().await;
+    let full = instance.create("full").await;
+    let album = instance.create("trip").await;
+    fill_entries(&instance, full, 99_998).await;
+    let first = instance.upload("plain.jpg").await;
+    let second = instance.upload("plain.png").await;
+    let third = instance.upload("progressive.jpg").await;
+    assert_eq!(
+        instance
+            .album_bulk("album_add", album, &[first, first])
+            .await,
+        StatusCode::NO_CONTENT,
+        "99,999: a repeated id counts once"
+    );
+    instance.set_changed_at(album, 1000).await;
+    let (status, body) = instance
+        .album_bulk_as(&instance.session, "album_add", album, &[second, third])
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "100,001");
+    assert_eq!(code(&body).0, "album.limit_reached");
+    assert_eq!(
+        instance.entries(album).await,
+        [first],
+        "the request fails whole"
+    );
+    assert_eq!(instance.changed_at(album).await, 1000);
+    assert_eq!(
+        instance
+            .album_bulk("album_add", album, &[first, second])
+            .await,
+        StatusCode::NO_CONTENT,
+        "100,000, the asset already in counting once"
+    );
+    assert_eq!(
+        instance.album_bulk("album_add", full, &[first]).await,
+        StatusCode::CONFLICT,
+        "an asset in two albums counts twice"
+    );
+    assert_eq!(
+        instance.album_bulk("album_add", album, &[second]).await,
+        StatusCode::NO_CONTENT,
+        "at the cap, an asset already in changes nothing"
+    );
+    assert_eq!(
+        instance
+            .album_bulk("album_add", album, &[third, Id::generate()])
+            .await,
+        StatusCode::NOT_FOUND,
+        "a refused asset answers 404 before the cap"
+    );
+    let other = instance.other_user().await;
+    let (status, body) = instance
+        .send_as(
+            &other,
+            "POST",
+            "/api/v1/albums",
+            Some(json!({ "name": "theirs" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let theirs: Id = body["id"].as_str().expect("id").parse().expect("an id");
+    let (status, _) = instance
+        .album_bulk_as(&other, "album_add", theirs, &[])
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        instance.album_bulk("album_remove", album, &[second]).await,
+        StatusCode::NO_CONTENT,
+        "removing is never capped"
+    );
+    assert_eq!(
+        instance.album_bulk("album_add", album, &[third]).await,
+        StatusCode::NO_CONTENT
+    );
+}
+
+#[tokio::test]
+async fn below_the_free_space_reserve_assets_are_removed_but_not_added() {
+    let full = Instance::with_upload_limits(UploadLimits {
+        min_free_space: u64::MAX,
+        ..UploadLimits::default()
+    })
+    .await;
+    let album = Id::generate();
+    let mut database = full.database().await;
+    sqlx::query(
+        "INSERT INTO albums (id, user_id, name, name_key, created_at, changed_at)
+         VALUES (?, ?, 'trip', 'trip', 0, 0)",
+    )
+    .bind(album.as_bytes().as_slice())
+    .bind(full.owner.as_bytes().as_slice())
+    .execute(&mut database)
+    .await
+    .expect("insert an album");
+    fill_entries(&full, album, 1).await;
+    let asset = Id::from_bytes([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+    let (status, body) = full
+        .album_bulk_as(&full.session, "album_add", album, &[asset])
+        .await;
+    assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE);
+    assert_eq!(code(&body).0, "server.storage_full");
+    assert_eq!(
+        full.album_bulk("album_add", album, &[]).await,
+        StatusCode::NO_CONTENT,
+        "empty ids: no reserve check"
+    );
+    let (status, body) = full
+        .send(
+            "POST",
+            "/api/v1/assets/bulk",
+            Some(json!({ "ids": [asset.to_string()], "action": "album_add" })),
+        )
+        .await;
+    assert_eq!(
+        (status, code(&body).0),
+        (StatusCode::BAD_REQUEST, "request.invalid"),
+        "the request's shape first"
+    );
+    assert_eq!(
+        full.album_bulk("album_remove", album, &[asset]).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(full.entries(album).await.len(), 0, "empty");
 }

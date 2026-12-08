@@ -406,7 +406,7 @@ async fn malformed_requests_are_invalid() {
     let instance = Instance::new().await;
     let id = instance.asset(instance.owner).await.to_string();
     for body in [
-        json!({ "ids": [id], "action": "album_add" }),
+        json!({ "ids": [id], "action": "album_move" }),
         json!({ "ids": [id] }),
         json!({ "ids": ["not an id"], "action": "favorite" }),
         json!({ "action": "favorite" }),

@@ -1,9 +1,15 @@
 //! Albums (design/data-model.md#albums, design/api.md#albums): a user's own
 //! albums, with what the album list and an album's header show.
 
+use std::collections::BTreeSet;
+
 use common::id::Id;
 
-use super::{Repository, assets::DerivedFile, id_from};
+use super::{
+    Repository,
+    assets::{DerivedFile, json_ids},
+    id_from,
+};
 
 /// An album as the list and its header show it. Its numbers count only the
 /// assets that are not trashed or being purged.
@@ -66,6 +72,35 @@ pub enum Renamed {
     Unchanged,
     /// Another album of the owner has that name; nothing changed.
     NameTaken,
+}
+
+/// Whether a bulk request puts assets in an album or takes them out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Membership {
+    Add,
+    Remove,
+}
+
+/// Assets to add to an album or remove from it.
+#[derive(Debug, Clone, Copy)]
+pub struct EntriesChange<'a> {
+    pub album_id: Id,
+    pub ids: &'a BTreeSet<Id>,
+    pub membership: Membership,
+    pub now: i64,
+}
+
+/// What became of adding assets to an album or removing them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntriesOutcome {
+    /// Done; `true` when an asset actually went in or out.
+    Done { changed: bool },
+    /// The album or an asset does not exist, is not the caller's, is
+    /// someone else's than the album's owner, or is in the trash; nothing
+    /// changed.
+    Refused,
+    /// The owner's entries would pass the cap; nothing changed.
+    LimitReached,
 }
 
 impl Repository {
@@ -299,5 +334,114 @@ impl Repository {
         .rows_affected();
         transaction.commit().await?;
         Ok(deleted > 0)
+    }
+
+    /// Adds the assets of `change` to its album or removes them, all or nothing,
+    /// once `may_change_album` accepts the album's owner, every asset is the
+    /// album owner's and `may_change_asset` accepts it, and none is in the
+    /// trash or being purged. Adding never passes `max_entries` across the
+    /// owner's albums. Assets already in (or not in) the album change nothing;
+    /// the last change moves only when one does.
+    ///
+    /// Only [`crate::access::change_album_entries`] calls it.
+    ///
+    /// # Errors
+    ///
+    /// Any SQLite error.
+    pub(crate) async fn change_album_entries(
+        &self,
+        change: EntriesChange<'_>,
+        max_entries: u32,
+        may_change_album: impl Fn(Id) -> bool,
+        may_change_asset: impl Fn(Id) -> bool,
+    ) -> Result<EntriesOutcome, sqlx::Error> {
+        let EntriesChange {
+            album_id,
+            ids,
+            membership,
+            now,
+        } = change;
+        let album = album_id.as_bytes().as_slice();
+        let json = json_ids(ids.iter().copied())?;
+        let mut transaction = self.begin_write().await?;
+        let owner = sqlx::query_scalar!(
+            r#"SELECT user_id AS "user_id: Vec<u8>" FROM albums WHERE id = ?"#,
+            album
+        )
+        .fetch_optional(&mut *transaction)
+        .await?
+        .map(|owner| id_from(&owner))
+        .transpose()?;
+        let Some(owner) = owner.filter(|owner| may_change_album(*owner)) else {
+            return Ok(EntriesOutcome::Refused);
+        };
+        let assets = sqlx::query!(
+            r#"SELECT a.user_id AS "user_id: Vec<u8>", a.trashed_at
+               FROM json_each(?) ids JOIN assets a ON a.id = unhex(ids.value, '-')
+               WHERE a.purging = 0"#,
+            json,
+        )
+        .fetch_all(&mut *transaction)
+        .await?;
+        let mut allowed = assets.len() == ids.len();
+        for asset in &assets {
+            let user_id = id_from(&asset.user_id)?;
+            allowed &= asset.trashed_at.is_none() && user_id == owner && may_change_asset(user_id);
+        }
+        if !allowed {
+            return Ok(EntriesOutcome::Refused);
+        }
+        let changed = match membership {
+            Membership::Add => {
+                let owner = owner.as_bytes().as_slice();
+                let counts = sqlx::query!(
+                    r#"SELECT
+                           (SELECT COUNT(*) FROM json_each(?1) ids
+                            WHERE NOT EXISTS (SELECT 1 FROM album_entries
+                                              WHERE album_id = ?2
+                                                AND asset_id = unhex(ids.value, '-')))
+                               AS "new!: i64",
+                           (SELECT COUNT(*) FROM album_entries e
+                            JOIN albums al ON al.id = e.album_id WHERE al.user_id = ?3)
+                               AS "entries!: i64""#,
+                    json,
+                    album,
+                    owner,
+                )
+                .fetch_one(&mut *transaction)
+                .await?;
+                if counts.entries + counts.new > i64::from(max_entries) {
+                    return Ok(EntriesOutcome::LimitReached);
+                }
+                sqlx::query!(
+                    "INSERT OR IGNORE INTO album_entries (album_id, asset_id, added_at)
+                     SELECT ?, unhex(value, '-'), ? FROM json_each(?)",
+                    album,
+                    now,
+                    json,
+                )
+                .execute(&mut *transaction)
+                .await?
+                .rows_affected()
+            }
+            Membership::Remove => sqlx::query!(
+                "DELETE FROM album_entries
+                 WHERE album_id = ? AND asset_id IN (SELECT unhex(value, '-') FROM json_each(?))",
+                album,
+                json,
+            )
+            .execute(&mut *transaction)
+            .await?
+            .rows_affected(),
+        };
+        if changed > 0 {
+            sqlx::query!("UPDATE albums SET changed_at = ? WHERE id = ?", now, album)
+                .execute(&mut *transaction)
+                .await?;
+        }
+        transaction.commit().await?;
+        Ok(EntriesOutcome::Done {
+            changed: changed > 0,
+        })
     }
 }

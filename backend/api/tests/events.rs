@@ -1044,3 +1044,51 @@ async fn album_changes_are_sent_in_one_message() {
         )
     );
 }
+
+#[tokio::test]
+async fn adding_and_removing_assets_tell_the_owner_only_when_the_album_changes() {
+    let instance = Instance::new().await;
+    let asset = instance.upload(&instance.session, "plain.jpg").await;
+    let response = album_request(
+        &instance,
+        "POST",
+        "/api/v1/albums",
+        Some(json!({ "name": "trip" })),
+    )
+    .await;
+    let body = http_body_util::BodyExt::collect(response.into_body())
+        .await
+        .expect("body")
+        .to_bytes();
+    let body: Value = serde_json::from_slice(&body).expect("json");
+    let album = body["id"].as_str().expect("id").to_owned();
+    let mut events = instance.open_with(SHORT_BATCH).await;
+    let other = instance.other_user().await;
+    let mut others = instance.open(&other).await;
+    let changed = (
+        "album.changed".to_owned(),
+        json!({ "albums": [{ "id": album }] }),
+    );
+    let refused =
+        json!({ "ids": [Id::generate().to_string()], "action": "album_add", "album": album });
+    let response = album_request(&instance, "POST", "/api/v1/assets/bulk", Some(refused)).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    events.assert_silent().await;
+    let bulk = |action: &'static str| json!({ "ids": [asset.to_string()], "action": action, "album": album });
+    for (action, sends) in [
+        ("album_add", true),
+        ("album_add", false),
+        ("album_remove", true),
+        ("album_remove", false),
+    ] {
+        let response =
+            album_request(&instance, "POST", "/api/v1/assets/bulk", Some(bulk(action))).await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT, "{action}");
+        if sends {
+            assert_eq!(events.message().await, changed, "{action}");
+        } else {
+            events.assert_silent().await;
+        }
+    }
+    others.assert_silent().await;
+}

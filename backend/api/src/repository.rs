@@ -32,7 +32,9 @@ mod purge;
 mod queue;
 mod timeline;
 
-pub use albums::{Album, AlbumError, Cover, NewAlbum, Renamed};
+pub use albums::{
+    Album, AlbumError, Cover, EntriesChange, EntriesOutcome, Membership, NewAlbum, Renamed,
+};
 pub use assets::{
     AssetDetail, AssetMonths, AssetState, DerivedFile, ExistingAsset, InsertedAsset, JobSource,
     NewAsset, OriginalFile, OwnedAsset, Thumb,

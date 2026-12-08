@@ -433,8 +433,8 @@
         "tags": [
           "assets"
         ],
-        "summary": "Applies one action to every asset of `ids`, all or nothing: a trashed\nasset allows only `restore` and `purge`, and only a trashed one allows\nthem. Setting a state an asset already has changes nothing. A purged asset\ndisappears at once and is deleted in the background.",
-        "description": "# Errors\n\n`400 request.invalid` for more than 1000 ids or a malformed request, `404`\nwhen any asset does not exist, is not the caller's or does not allow the\naction, or `500 server.internal` when the database fails.",
+        "summary": "Applies one action to every asset of `ids`, all or nothing: a trashed\nasset allows only `restore` and `purge`, and only a trashed one allows\nthem. Setting a state an asset already has changes nothing. A purged asset\ndisappears at once and is deleted in the background. `album_add` and\n`album_remove` put the caller's assets in one of their albums or take them\nout, never past 100,000 entries across their albums.",
+        "description": "# Errors\n\n`400 request.invalid` for more than 1000 ids, an `album` missing or out of\nplace, or a malformed request; `404` when the album or any asset does not\nexist, is not the caller's or does not allow the action; `409\nalbum.limit_reached`; `507 server.storage_full` for `album_add` below the\nfree-space reserve; or `500 server.internal` when the database fails.",
         "operationId": "bulk",
         "requestBody": {
           "content": {
@@ -474,10 +474,30 @@
             }
           },
           "404": {
-            "description": "An asset that does not exist, is not the caller's, or does not allow the action"
+            "description": "An album or asset that does not exist, is not the caller's, or does not allow the action"
+          },
+          "409": {
+            "description": "album.limit_reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "413": {
             "description": "request.body_too_large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "507": {
+            "description": "server.storage_full",
             "content": {
               "application/json": {
                 "schema": {
@@ -1530,7 +1550,9 @@
           "unarchive",
           "trash",
           "restore",
-          "purge"
+          "purge",
+          "album_add",
+          "album_remove"
         ]
       },
       "BulkRequest": {
@@ -1543,6 +1565,10 @@
         "properties": {
           "action": {
             "$ref": "#/components/schemas/BulkAction"
+          },
+          "album": {
+            "type": "string",
+            "description": "The album, for `album_add` and `album_remove` only."
           },
           "ids": {
             "type": "array",

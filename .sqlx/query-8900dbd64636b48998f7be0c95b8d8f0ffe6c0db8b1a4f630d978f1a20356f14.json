@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM album_entries\n                 WHERE album_id = ? AND asset_id IN (SELECT unhex(value, '-') FROM json_each(?))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "8900dbd64636b48998f7be0c95b8d8f0ffe6c0db8b1a4f630d978f1a20356f14"
+}

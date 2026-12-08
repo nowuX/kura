@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT user_id AS \"user_id: Vec<u8>\" FROM albums WHERE id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "user_id: Vec<u8>",
+        "ordinal": 0,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "user_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "dbe7e04ec32efdf2b5d6d3560348e0d3870a6d2f9ff0efaebec6a6171b6b3bb8"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT OR IGNORE INTO album_entries (album_id, asset_id, added_at)\n                     SELECT ?, unhex(value, '-'), ? FROM json_each(?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "02ece5036630522b53288f8c1ab270ff5aa920329150452208466b4c43a3e15a"
+}

@@ -12,7 +12,10 @@ use crate::{
     accounts::auth::Auth,
     error::{ApiError, not_found},
     names::Name,
-    repository::{Album, BulkAction, BulkOutcome, BulkTarget, PurgedAsset, Renamed, Repository},
+    repository::{
+        Album, BulkAction, BulkOutcome, BulkTarget, EntriesChange, EntriesOutcome, PurgedAsset,
+        Renamed, Repository,
+    },
 };
 
 /// An asset the caller may see. Only [`readable_asset`] makes one, and reading
@@ -207,6 +210,30 @@ pub async fn delete_album(
     } else {
         Err(Refused::NotFound)
     }
+}
+
+/// Adds assets to an album or removes them, all or nothing: only the album's
+/// owner changes it, and it holds only their own assets, which `album_add`
+/// and `album_remove` change like favorite and archive.
+///
+/// # Errors
+///
+/// `500 server.internal` when the database fails.
+pub async fn change_album_entries(
+    repository: &Repository,
+    auth: Auth,
+    change: EntriesChange<'_>,
+    max_entries: u32,
+) -> Result<EntriesOutcome, ApiError> {
+    repository
+        .change_album_entries(
+            change,
+            max_entries,
+            |owner| owner == auth.user_id,
+            |owner| may_change(auth, owner),
+        )
+        .await
+        .map_err(ApiError::internal)
 }
 
 /// Whether the caller may change an asset of `owner`: favorite, archive,

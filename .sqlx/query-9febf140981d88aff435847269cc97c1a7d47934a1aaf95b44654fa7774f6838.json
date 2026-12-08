@@ -1,0 +1,28 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT\n                           (SELECT COUNT(*) FROM json_each(?1) ids\n                            WHERE NOT EXISTS (SELECT 1 FROM album_entries\n                                              WHERE album_id = ?2\n                                                AND asset_id = unhex(ids.value, '-')))\n                               AS \"new!: i64\",\n                           (SELECT COUNT(*) FROM album_entries e\n                            JOIN albums al ON al.id = e.album_id WHERE al.user_id = ?3)\n                               AS \"entries!: i64\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "new!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "entries!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "9febf140981d88aff435847269cc97c1a7d47934a1aaf95b44654fa7774f6838"
+}
