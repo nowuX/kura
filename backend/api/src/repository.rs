@@ -26,6 +26,7 @@ use crate::local_disk::{self, LocalDiskError};
 
 mod assets;
 mod bulk;
+mod maintenance;
 mod purge;
 mod queue;
 mod timeline;
@@ -35,6 +36,7 @@ pub use assets::{
     NewAsset, OriginalFile, OwnedAsset, Thumb,
 };
 pub use bulk::{BulkAction, BulkOutcome, BulkTarget, Trashed};
+pub use maintenance::Checkpoint;
 pub use purge::{ExpiredAsset, FreedFiles, MarkedAsset, PurgedAsset};
 pub use queue::{Claim, ClaimedJob, CodecOutcome, Enqueued, FailedJob, LeasedJob, NewJob, Swept};
 pub use timeline::{Month, MonthCount, Position, SortValue, TimelineItem, View, ViewItem};
@@ -59,6 +61,8 @@ pub struct Repository {
     job_queued: Arc<Notify>,
     /// Wakes the background loop's purge.
     purge_marked: Arc<Notify>,
+    /// `db/backups/`: migration snapshots and the daily copy.
+    backups: PathBuf,
 }
 
 /// Why the database could not be opened.
@@ -76,6 +80,21 @@ pub enum OpenError {
     Sqlx(#[from] sqlx::Error),
     #[error("cannot migrate the database: {0}")]
     Migrate(#[from] MigrateError),
+    #[error("cannot take the snapshot before migrating: {0}")]
+    Snapshot(#[from] CopyError),
+}
+
+/// Why a copy of the database (`VACUUM INTO`) could not be written.
+#[derive(Debug, thiserror::Error)]
+pub enum CopyError {
+    #[error("cannot write {path}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error(transparent)]
+    Sqlx(#[from] sqlx::Error),
 }
 
 impl Repository {
@@ -109,7 +128,8 @@ impl Repository {
                     .synchronous(SqliteSynchronous::Normal),
             )
             .await?;
-        migrate(&writer, migrations, &folder.join("backups")).await?;
+        let backups = folder.join("backups");
+        migrate(&writer, migrations, &backups).await?;
         let reader = SqlitePoolOptions::new()
             .max_connections(READERS)
             .connect_with(base.read_only(true))
@@ -119,6 +139,7 @@ impl Repository {
             reader,
             job_queued: Arc::default(),
             purge_marked: Arc::default(),
+            backups,
         })
     }
 
@@ -140,6 +161,7 @@ impl Repository {
             writer,
             job_queued: Arc::default(),
             purge_marked: Arc::default(),
+            backups: data_dir.join("db/backups"),
         })
     }
 
@@ -537,6 +559,9 @@ fn connect_options(file: &Path) -> SqliteConnectOptions {
         .busy_timeout(BUSY_TIMEOUT)
         // The container has nowhere to write temporary files.
         .pragma("temp_store", "memory")
+        // Deleted content is overwritten as part of the delete; the setting
+        // is not stored in the file (design/maintenance.md).
+        .pragma("secure_delete", "on")
 }
 
 async fn create_folder(path: &Path) -> Result<(), OpenError> {
@@ -568,22 +593,45 @@ async fn migrate(
                 .any(|&(version, _)| version == migration.version)
     });
     if let (Some(version), true, true) = (current, pending, clean) {
-        snapshot(writer, backups, version).await?;
+        let name = format!("kura-{version}.sqlite");
+        tracing::info!(path = %backups.join(&name).display(), "snapshot before migrating");
+        vacuum_into(writer, backups, &name).await?;
         prune_snapshots(backups).await?;
     }
     migrations.run(writer).await?;
     Ok(())
 }
 
-/// `VACUUM INTO` a temporary file, fsynced and renamed over
-/// `kura-<version>.sqlite`, so an earlier snapshot of that version is only
-/// replaced by a complete one.
-async fn snapshot(writer: &SqlitePool, backups: &Path, version: i64) -> Result<(), OpenError> {
-    create_folder(backups).await?;
-    let target = backups.join(format!("kura-{version}.sqlite"));
-    let temporary = backups.join(format!("kura-{version}.sqlite.tmp"));
-    remove_if_present(&temporary).await?;
-    let io_error = |source| OpenError::Io {
+/// `VACUUM INTO` a temporary file in `backups`, fsynced and renamed over
+/// `name`, so an earlier file of that name is only replaced by a complete
+/// copy. A temporary file left by a crash is deleted first, and so is the
+/// temporary file of a copy that fails.
+async fn vacuum_into(pool: &SqlitePool, backups: &Path, name: &str) -> Result<(), CopyError> {
+    tokio::fs::create_dir_all(backups)
+        .await
+        .map_err(|source| CopyError::Io {
+            path: backups.to_owned(),
+            source,
+        })?;
+    let target = backups.join(name);
+    remove_temporary_copy(&target).await?;
+    let written = copy_and_rename(pool, backups, &target).await;
+    if written.is_err() {
+        // A failed copy must not hold its disk space until the next one.
+        if let Err(error) = remove_temporary_copy(&target).await {
+            tracing::warn!(%error, "could not delete the temporary file of a failed DB copy");
+        }
+    }
+    written
+}
+
+async fn copy_and_rename(
+    pool: &SqlitePool,
+    backups: &Path,
+    target: &Path,
+) -> Result<(), CopyError> {
+    let temporary = temporary_copy(target);
+    let io_error = |source| CopyError::Io {
         path: temporary.clone(),
         source,
     };
@@ -593,18 +641,42 @@ async fn snapshot(writer: &SqlitePool, backups: &Path, version: i64) -> Result<(
             "the data folder path is not UTF-8",
         ))
     })?;
-    tracing::info!(path = %target.display(), "snapshot before migrating");
     sqlx::query("VACUUM INTO ?")
         .bind(temporary_text.to_owned())
-        .execute(writer)
+        .execute(pool)
         .await?;
     let file = tokio::fs::File::open(&temporary).await.map_err(io_error)?;
     file.sync_all().await.map_err(io_error)?;
-    tokio::fs::rename(&temporary, &target)
+    tokio::fs::rename(&temporary, target)
         .await
         .map_err(io_error)?;
-    let folder = tokio::fs::File::open(backups).await.map_err(io_error)?;
-    folder.sync_all().await.map_err(io_error)
+    let folder_error = |source| CopyError::Io {
+        path: backups.to_owned(),
+        source,
+    };
+    let folder = tokio::fs::File::open(backups).await.map_err(folder_error)?;
+    folder.sync_all().await.map_err(folder_error)
+}
+
+/// Where [`vacuum_into`] writes `target` before renaming it.
+fn temporary_copy(target: &Path) -> PathBuf {
+    let mut name = target.as_os_str().to_owned();
+    name.push(".tmp");
+    PathBuf::from(name)
+}
+
+/// Deletes the temporary file of a copy to `target` and the rollback journal
+/// SQLite writes next to it, either left by a crash or a failed copy.
+async fn remove_temporary_copy(target: &Path) -> Result<(), CopyError> {
+    let temporary = temporary_copy(target);
+    let mut journal = temporary.as_os_str().to_owned();
+    journal.push("-journal");
+    for path in [temporary, PathBuf::from(journal)] {
+        if let Err(source) = remove_if_present(&path).await {
+            return Err(CopyError::Io { path, source });
+        }
+    }
+    Ok(())
 }
 
 /// Every recorded migration with whether it succeeded; none on a new database.
@@ -643,17 +715,17 @@ async fn prune_snapshots(backups: &Path) -> Result<(), OpenError> {
     }
     snapshots.sort_unstable_by_key(|(version, _)| std::cmp::Reverse(*version));
     for (_, path) in snapshots.into_iter().skip(SNAPSHOTS_KEPT) {
-        remove_if_present(&path).await?;
+        remove_if_present(&path)
+            .await
+            .map_err(|source| OpenError::Io { path, source })?;
     }
     Ok(())
 }
 
-async fn remove_if_present(path: &Path) -> Result<(), OpenError> {
+/// Deletes `path`; one already gone is fine.
+async fn remove_if_present(path: &Path) -> io::Result<()> {
     match tokio::fs::remove_file(path).await {
-        Err(source) if source.kind() != io::ErrorKind::NotFound => Err(OpenError::Io {
-            path: path.to_owned(),
-            source,
-        }),
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }
 }
@@ -664,7 +736,7 @@ mod tests {
 
     use sqlx::{Connection, SqliteConnection};
 
-    use super::*;
+    use super::{maintenance::VACUUM_STEP_PAGES, *};
     use common::id::Id;
 
     /// A temporary data folder, removed on drop.
@@ -747,14 +819,20 @@ mod tests {
         );
         assert_eq!(pragma(&repository, "busy_timeout", "timeout").await, "5000");
         assert_eq!(pragma(&repository, "temp_store", "temp_store").await, "2");
-        let (reader_timeout, reader_temp): (i64, i64) = sqlx::query_as(
-            "SELECT timeout, temp_store FROM pragma_busy_timeout, pragma_temp_store",
+        assert_eq!(
+            pragma(&repository, "secure_delete", "secure_delete").await,
+            "1"
+        );
+        let (reader_timeout, reader_temp, reader_secure_delete): (i64, i64, i64) = sqlx::query_as(
+            "SELECT timeout, temp_store, secure_delete
+             FROM pragma_busy_timeout, pragma_temp_store, pragma_secure_delete",
         )
         .fetch_one(&repository.reader)
         .await
         .expect("reader pragmas");
         assert_eq!(reader_timeout, 5000, "every connection waits for locks");
         assert_eq!(reader_temp, 2, "no connection writes temporary files");
+        assert_eq!(reader_secure_delete, 1, "every connection zeroes deletes");
         repository.ping().await.expect("ping");
         assert!(
             data.backups().is_empty(),
@@ -933,5 +1011,169 @@ mod tests {
             .await;
         let older = Repository::open_with(&data.0, &migrations(&data, 2).await).await;
         assert!(matches!(older, Err(OpenError::Migrate(_))), "{older:?}");
+    }
+
+    /// A database with `rows` rows of 4,000 random bytes in table `t1`, each
+    /// about a page.
+    async fn filled(data: &Data, rows: u32) -> Repository {
+        let repository = Repository::open_with(&data.0, &migrations(data, 1).await)
+            .await
+            .expect("open");
+        let mut transaction = repository.begin_write().await.expect("begin");
+        sqlx::query("ALTER TABLE t1 ADD COLUMN bytes BLOB")
+            .execute(&mut *transaction)
+            .await
+            .expect("add a column");
+        sqlx::query(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+             INSERT INTO t1 (id, bytes) SELECT i, randomblob(4000) FROM n",
+        )
+        .bind(rows)
+        .execute(&mut *transaction)
+        .await
+        .expect("fill");
+        transaction.commit().await.expect("commit");
+        repository
+    }
+
+    async fn scalar(repository: &Repository, query: &'static str) -> i64 {
+        sqlx::query_scalar(query)
+            .fetch_one(&repository.writer)
+            .await
+            .expect(query)
+    }
+
+    #[tokio::test]
+    async fn the_checkpoint_empties_the_wal() {
+        let data = Data::new();
+        let repository = filled(&data, 10).await;
+        let wal = data.0.join("db/kura.sqlite-wal");
+        assert!(std::fs::metadata(&wal).expect("wal").len() > 0);
+        assert_eq!(
+            repository.checkpoint().await.expect("checkpoint"),
+            Checkpoint::Done
+        );
+        assert_eq!(std::fs::metadata(&wal).expect("wal").len(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_checkpoint_blocked_by_a_reader_says_so() {
+        let data = Data::new();
+        let repository = filled(&data, 10).await;
+        let mut reader = repository.reader.acquire().await.expect("reader");
+        sqlx::query("BEGIN")
+            .execute(&mut *reader)
+            .await
+            .expect("begin");
+        let _: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM t1")
+            .fetch_one(&mut *reader)
+            .await
+            .expect("read a snapshot");
+        let mut transaction = repository.begin_write().await.expect("begin");
+        sqlx::query("DELETE FROM t1")
+            .execute(&mut *transaction)
+            .await
+            .expect("write past the snapshot");
+        transaction.commit().await.expect("commit");
+        assert_eq!(
+            repository.checkpoint().await.expect("checkpoint"),
+            Checkpoint::Blocked
+        );
+        sqlx::query("COMMIT")
+            .execute(&mut *reader)
+            .await
+            .expect("end the read");
+        assert_eq!(
+            repository.checkpoint().await.expect("checkpoint"),
+            Checkpoint::Done,
+            "the next pass finishes it"
+        );
+        let wal = data.0.join("db/kura.sqlite-wal");
+        assert_eq!(std::fs::metadata(&wal).expect("wal").len(), 0);
+    }
+
+    #[tokio::test]
+    async fn vacuum_steps_give_back_the_free_pages_a_bounded_number_at_a_time() {
+        let data = Data::new();
+        let repository = filled(&data, VACUUM_STEP_PAGES * 2).await;
+        let before = scalar(&repository, "PRAGMA page_count").await;
+        sqlx::query("DELETE FROM t1")
+            .execute(&repository.writer)
+            .await
+            .expect("delete");
+        let free = scalar(&repository, "PRAGMA freelist_count").await;
+        assert!(free > i64::from(VACUUM_STEP_PAGES) * 2, "{free} free pages");
+        let step = i64::from(VACUUM_STEP_PAGES);
+        assert_eq!(
+            repository.vacuum_step().await.expect("a step"),
+            free - step,
+            "one step's pages"
+        );
+        let mut steps = 1;
+        while repository.vacuum_step().await.expect("a step") > 0 {
+            steps += 1;
+        }
+        assert_eq!(
+            steps + 1,
+            (free + step - 1) / step,
+            "the rest in later steps"
+        );
+        assert!(scalar(&repository, "PRAGMA page_count").await < before / 10);
+        repository.optimize().await.expect("optimize");
+    }
+
+    #[tokio::test]
+    async fn the_daily_copy_replaces_the_previous_one_whole() {
+        let data = Data::new();
+        let repository = filled(&data, 10).await;
+        let backups = data.0.join("db/backups");
+        std::fs::create_dir_all(&backups).expect("backups");
+        std::fs::write(backups.join("kura-latest.sqlite"), b"previous").expect("previous");
+        std::fs::write(backups.join("kura-latest.sqlite.tmp"), b"crash").expect("leftover");
+        std::fs::write(backups.join("kura-latest.sqlite.tmp-journal"), b"crash").expect("journal");
+        let size = repository.prepare_daily_copy().await.expect("prepare");
+        assert_eq!(
+            data.backups(),
+            ["kura-latest.sqlite"],
+            "a leftover and its journal are deleted first"
+        );
+        assert!(size >= 10 * 4000, "{size} bytes");
+        let path = repository.write_daily_copy().await.expect("copy");
+        assert_eq!(path, backups.join("kura-latest.sqlite"));
+        assert_eq!(data.backups(), ["kura-latest.sqlite"]);
+        let options = SqliteConnectOptions::new().filename(&path).read_only(true);
+        let mut copy = SqliteConnection::connect_with(&options)
+            .await
+            .expect("open the copy");
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM t1")
+            .fetch_one(&mut copy)
+            .await
+            .expect("count");
+        assert_eq!(rows, 10, "a whole copy");
+    }
+
+    #[tokio::test]
+    async fn the_daily_copy_goes_on_while_a_write_holds_the_writer() {
+        let data = Data::new();
+        let repository = filled(&data, 10).await;
+        let mut transaction = repository.begin_write().await.expect("begin");
+        sqlx::query("DELETE FROM t1")
+            .execute(&mut *transaction)
+            .await
+            .expect("an uncommitted write");
+        let path = tokio::time::timeout(Duration::from_secs(2), repository.write_daily_copy())
+            .await
+            .expect("not waiting for the writer")
+            .expect("copy");
+        transaction.commit().await.expect("commit");
+        let options = SqliteConnectOptions::new().filename(&path).read_only(true);
+        let mut copy = SqliteConnection::connect_with(&options)
+            .await
+            .expect("open the copy");
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM t1")
+            .fetch_one(&mut copy)
+            .await
+            .expect("count");
+        assert_eq!(rows, 10, "the snapshot before the write");
     }
 }

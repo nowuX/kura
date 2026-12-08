@@ -15,7 +15,7 @@ use crate::{
     accounts::auth::now_ms,
     app::AppState,
     events::{self, Change},
-    repository::ExpiredAsset,
+    repository::{Checkpoint, ExpiredAsset},
 };
 
 /// How often expired leases are swept, a fraction of the lease length so a
@@ -52,10 +52,27 @@ pub async fn run(state: AppState) {
     tokio::join!(sweeps, daily_passes, purges(state));
 }
 
-/// The daily pass: marks for purge every trashed asset past the trash
-/// retention, of every user, for the batches of [`purge`] to delete; an asset
-/// can stay up to a day past it. A failure waits for the next pass.
+/// The daily pass (design/maintenance.md): purges the trash past its
+/// retention, then checkpoints, vacuums and optimizes the database and writes
+/// the daily copy. A step that fails is logged and tried again on the next
+/// pass; the steps after it still run.
 pub async fn daily(state: AppState) {
+    let stop = state.stopping();
+    purge_expired_trash(&state).await;
+    purge(state.clone()).await;
+    if *stop.borrow() {
+        return;
+    }
+    tidy_database(&state).await;
+    if *stop.borrow() {
+        return;
+    }
+    write_daily_copy(&state).await;
+}
+
+/// Marks for purge every trashed asset past the trash retention, of every
+/// user; an asset can stay up to a day past it.
+async fn purge_expired_trash(state: &AppState) {
     let retention = i64::from(state.trash_retention_days()) * DAY_MS;
     let marked = state
         .repository()
@@ -75,6 +92,89 @@ pub async fn daily(state: AppState) {
         }
         Err(error) => {
             tracing::error!(%error, "daily purge failed; tried again on the next pass");
+        }
+    }
+}
+
+/// The checkpoint, the incremental vacuum steps until no free page is left
+/// (or the instance is stopping), and `PRAGMA optimize`.
+async fn tidy_database(state: &AppState) {
+    let repository = state.repository();
+    match repository.checkpoint().await {
+        Ok(Checkpoint::Done) => {}
+        Ok(Checkpoint::Blocked) => {
+            tracing::warn!(
+                "daily checkpoint blocked by open readers; tried again on the next pass"
+            );
+        }
+        Err(error) => {
+            tracing::error!(%error, "daily checkpoint failed; tried again on the next pass");
+        }
+    }
+    let stop = state.stopping();
+    let mut free_pages = None;
+    while !*stop.borrow() {
+        match repository.vacuum_step().await {
+            // A database without incremental auto-vacuum frees nothing.
+            Ok(left) if left == 0 || free_pages.is_some_and(|before| left >= before) => break,
+            Ok(left) => free_pages = Some(left),
+            Err(error) => {
+                tracing::error!(%error, "an incremental vacuum step failed; tried again on the next pass");
+                break;
+            }
+        }
+    }
+    if *stop.borrow() {
+        return;
+    }
+    if let Err(error) = repository.optimize().await {
+        tracing::error!(%error, "PRAGMA optimize failed; tried again on the next pass");
+    }
+}
+
+/// Writes `db/backups/kura-latest.sqlite`, unless it would leave less than
+/// `min_free_space` free on the data disk; the previous copy stays then.
+async fn write_daily_copy(state: &AppState) {
+    let repository = state.repository();
+    let size = match repository.prepare_daily_copy().await {
+        Ok(size) => size,
+        Err(error) => {
+            tracing::error!(%error, "the daily DB copy failed; tried again on the next pass");
+            return;
+        }
+    };
+    let measure = {
+        let state = state.clone();
+        tokio::task::spawn_blocking(move || state.store().free_space())
+    };
+    let free_space = match measure.await {
+        Ok(Ok(free_space)) => free_space,
+        Ok(Err(error)) => {
+            tracing::error!(%error, "the daily DB copy failed: no free space reading; tried again on the next pass");
+            return;
+        }
+        Err(error) => {
+            tracing::error!(%error, "the daily DB copy failed; tried again on the next pass");
+            return;
+        }
+    };
+    let min_free_space = state.upload_limits().min_free_space;
+    if free_space
+        .checked_sub(size)
+        .is_none_or(|left| left < min_free_space)
+    {
+        tracing::warn!(
+            free_space,
+            size,
+            min_free_space,
+            "daily DB copy skipped: it would leave less than min_free_space; the previous copy stays"
+        );
+        return;
+    }
+    match repository.write_daily_copy().await {
+        Ok(path) => tracing::info!(path = %path.display(), size, "daily DB copy written"),
+        Err(error) => {
+            tracing::error!(%error, "the daily DB copy failed; the previous copy stays");
         }
     }
 }
@@ -104,6 +204,7 @@ async fn purges(state: AppState) {
 /// holding back those after it. Ends when every marked asset was tried, a
 /// batch fails or the instance is stopping.
 pub async fn purge(state: AppState) {
+    let _one_at_a_time = state.purging().await;
     let stop = state.stopping();
     let mut after = None;
     loop {

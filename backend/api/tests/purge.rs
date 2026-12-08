@@ -41,6 +41,10 @@ struct Instance {
 
 impl Instance {
     async fn new() -> Self {
+        Self::with_upload_limits(UploadLimits::default()).await
+    }
+
+    async fn with_upload_limits(upload_limits: UploadLimits) -> Self {
         let data = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("purge-{}", Id::generate()));
         let repository = Repository::open(&data).await.expect("open the database");
         let owner = Id::generate();
@@ -57,7 +61,7 @@ impl Instance {
         let settings = Settings {
             public_url: PublicUrl::parse(ORIGIN).expect("public_url"),
             trusted_proxies: vec![],
-            upload_limits: UploadLimits::default(),
+            upload_limits,
             limits: Limits::default(),
             trash_retention_days: RETENTION_DAYS,
             web_dir: "no SPA build".into(),
@@ -502,19 +506,11 @@ async fn the_daily_pass_purges_the_trash_past_its_retention() {
     }
 
     background::daily(instance.state.clone()).await;
-    let detail = format!("/api/v1/assets/{expired}");
-    let (status, _) = instance.send(&instance.session, "GET", &detail, None).await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "marked at once");
-    assert_eq!(
-        instance
-            .count("SELECT COUNT(*) FROM assets WHERE purging = 1")
-            .await,
-        2,
-        "past the retention, of every user"
+    assert!(
+        !instance.exists(expired).await,
+        "deleted by the pass itself"
     );
-    background::purge(instance.state.clone()).await;
-    assert!(!instance.exists(expired).await);
-    assert!(!instance.exists(theirs).await);
+    assert!(!instance.exists(theirs).await, "of every user");
     assert!(instance.exists(recent).await, "not past it yet");
     assert!(instance.exists(kept).await, "not in the trash");
     let detail = format!("/api/v1/assets/{recent}");
@@ -703,5 +699,66 @@ async fn emptying_the_trash_needs_a_token_and_the_site_origin() {
             .await,
         0,
         "nothing is marked"
+    );
+}
+
+/// The daily copy in the instance's `db/backups/`.
+fn daily_copy(instance: &Instance) -> PathBuf {
+    instance.data.join("db/backups/kura-latest.sqlite")
+}
+
+#[tokio::test]
+async fn the_daily_pass_copies_the_database_after_the_purge() {
+    let instance = Instance::new().await;
+    let kept = instance.upload(&instance.session, "plain.jpg").await;
+    let expired = instance.upload(&instance.session, "plain.png").await;
+    sqlx::query("UPDATE assets SET trashed_at = 1 WHERE id = ?")
+        .bind(expired.as_bytes().as_slice())
+        .execute(&mut instance.database().await)
+        .await
+        .expect("trash it long ago");
+    background::daily(instance.state.clone()).await;
+    let options = SqliteConnectOptions::new()
+        .filename(daily_copy(&instance))
+        .read_only(true);
+    let mut copy = SqliteConnection::connect_with(&options)
+        .await
+        .expect("open the copy");
+    let ids: Vec<Vec<u8>> = sqlx::query_scalar("SELECT id FROM assets")
+        .fetch_all(&mut copy)
+        .await
+        .expect("the copy's assets");
+    assert_eq!(
+        ids,
+        [kept.as_bytes().to_vec()],
+        "a consistent copy, without what the pass purged"
+    );
+    let free: i64 = sqlx::query_scalar("PRAGMA freelist_count")
+        .fetch_one(&mut copy)
+        .await
+        .expect("free pages");
+    assert_eq!(free, 0, "the copy is compact");
+}
+
+#[tokio::test]
+async fn the_daily_copy_waits_for_free_space() {
+    let instance = Instance::with_upload_limits(UploadLimits {
+        min_free_space: u64::MAX,
+        ..UploadLimits::default()
+    })
+    .await;
+    let backups = instance.data.join("db/backups");
+    std::fs::create_dir_all(&backups).expect("backups");
+    std::fs::write(daily_copy(&instance), b"previous").expect("previous copy");
+    std::fs::write(backups.join("kura-latest.sqlite.tmp"), b"crash").expect("leftover");
+    background::daily(instance.state.clone()).await;
+    assert_eq!(
+        std::fs::read(daily_copy(&instance)).expect("the copy"),
+        b"previous",
+        "the previous copy stays"
+    );
+    assert!(
+        !backups.join("kura-latest.sqlite.tmp").exists(),
+        "a leftover is deleted even then"
     );
 }

@@ -12,7 +12,7 @@ use axum::{
     routing::{get, post},
 };
 use http::{HeaderValue, header};
-use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard, watch};
+use tokio::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard, watch};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use common::{
@@ -48,6 +48,8 @@ struct Inner {
     events: Events,
     /// Read-held by each upload being finalized; write-held to stop them.
     finalizing: RwLock<()>,
+    /// Held by the purge that runs.
+    purging: Mutex<()>,
     /// Uploads past their gates and not yet recorded.
     uploads: InProgress,
 }
@@ -85,6 +87,7 @@ impl AppState {
             setup_code,
             events: Events::default(),
             finalizing: RwLock::new(()),
+            purging: Mutex::new(()),
             uploads: InProgress::default(),
         }))
     }
@@ -165,6 +168,13 @@ impl AppState {
     /// taking one of the freed library keys in between.
     pub(crate) async fn pause_uploads(&self) -> RwLockWriteGuard<'_, ()> {
         self.0.finalizing.write().await
+    }
+
+    /// One purge at a time: two would read the same marked assets, and the
+    /// later one could delete an original uploaded again at a key the earlier
+    /// one freed.
+    pub(crate) async fn purging(&self) -> MutexGuard<'_, ()> {
+        self.0.purging.lock().await
     }
 
     /// Whether `/health` answers `200`.

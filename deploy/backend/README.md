@@ -47,8 +47,26 @@ are never changed after their release: security fixes come with the next one.
 
 ## Back up
 
-All of `data/`, with Kura stopped: `docker compose stop`, copy it with `sudo`, `docker compose start`.
-A copy of the database taken while `api` runs can be corrupt.
+Back up all of `data/`, copied with `sudo`. It can be copied while Kura runs: originals never
+change once written, and every day `api` writes a whole, consistent copy of the database to
+`data/db/backups/kura-latest.sqlite`. The log warns when a day's copy is skipped because it would
+leave less than `min_free_space` free; the previous copy stays. The database itself
+(`data/db/kura.sqlite` and its `-wal` file) can be corrupt in a copy taken while `api` writes,
+so a backup taken that way restores from `kura-latest.sqlite` and loses what changed after it.
+A backup taken with Kura stopped (`docker compose stop`, then `docker compose start`) holds the
+current database as well.
+
+To restore a backup taken while Kura ran, put `data/` back, then put the daily copy in place of
+the database with `api` stopped:
+
+```sh
+docker compose stop api
+sudo cp -p data/db/backups/kura-latest.sqlite data/db/kura.sqlite
+sudo rm -f data/db/kura.sqlite-wal data/db/kura.sqlite-shm
+docker compose start api
+```
+
+Originals uploaded after that copy have no row in it, and Kura does not show them.
 
 ## Reverse proxy
 

@@ -90,7 +90,8 @@ impl Repository {
     }
 
     /// Marks for purge every trashed asset moved to the trash at or before
-    /// `trashed_until` (Unix milliseconds), of every user.
+    /// `trashed_until` (Unix milliseconds), of every user. Wakes nobody: the
+    /// daily pass that marks them deletes them itself.
     ///
     /// # Errors
     ///
@@ -115,9 +116,6 @@ impl Repository {
         .fetch_all(&mut *transaction)
         .await?;
         transaction.commit().await?;
-        if !rows.is_empty() {
-            self.purge_marked.notify_one();
-        }
         rows.into_iter()
             .map(|row| {
                 Ok(ExpiredAsset {
