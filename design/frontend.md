@@ -36,6 +36,7 @@ The base every screen shares: technologies, navigation and routes, session, pref
 | `/login`, `/setup` | Login, and the first-run setup that creates the owner ([accounts](accounts.md#owner-and-setup)) | MVP |
 | `/` | Photos (timeline) | MVP |
 | `/albums`, `/albums/<id>` | Album list and album. Albums shared with the user (1.0) appear in the same list, marked with their owner | MVP |
+| `/albums/<id>/add` | "Add photos" to an album: the timeline in selection mode ([frontend-screens](frontend-screens.md)) | MVP |
 | `/library` | On phones, the list of Library and Utilities screens | MVP |
 | `/favorites`, `/recent`, `/archive`, `/trash` | Grids with their filter ([API](api.md#timeline)) | MVP |
 | `…/photos/<assetId>` | Viewer, nested under the grid it was opened from (for example `/albums/<id>/photos/<assetId>`), so arrows follow that grid's order and "back" returns to the same place | MVP |

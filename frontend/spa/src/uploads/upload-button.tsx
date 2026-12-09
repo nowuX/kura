@@ -1,3 +1,4 @@
+import { useMatch } from "@tanstack/react-router";
 import { Upload } from "lucide-react";
 import { useRef } from "react";
 import { Button } from "@/components/ui/button";
@@ -22,8 +23,13 @@ const ACCEPT = [
   ".mov",
 ].join(",");
 
+/** On an album's page its files also go into the album (design/frontend-grid.md). */
 export function UploadButton({ uploads }: { uploads: Uploads }) {
   const input = useRef<HTMLInputElement>(null);
+  const album = useMatch({
+    from: "/shell/albums/$albumId/page",
+    shouldThrow: false,
+  })?.params.albumId;
   return (
     <>
       <Button onClick={() => input.current?.click()}>
@@ -37,7 +43,7 @@ export function UploadButton({ uploads }: { uploads: Uploads }) {
         accept={ACCEPT}
         hidden
         onChange={({ currentTarget }) => {
-          uploads.add([...(currentTarget.files ?? [])]);
+          uploads.add([...(currentTarget.files ?? [])], album);
           // So the same files can be chosen again.
           currentTarget.value = "";
         }}

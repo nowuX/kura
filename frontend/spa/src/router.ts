@@ -7,7 +7,9 @@ import {
   redirect,
 } from "@tanstack/react-router";
 import { meOptions, statusOptions } from "@/api/@tanstack/react-query.gen";
+import { AddPhotos } from "./albums/add-photos";
 import { AlbumList } from "./albums/album-list";
+import { AlbumPage, AlbumViewer, loadAlbum } from "./albums/album-page";
 import { isUnauthorized } from "./errors/api-error";
 import { Failure } from "./screens/failure";
 import { Archive, Favorites, Library, Recent, Trash } from "./screens/library";
@@ -97,10 +99,38 @@ const viewer = createRoute({
 });
 
 // The user's albums (design/frontend-screens.md).
-const albums = createRoute({
-  getParentRoute: () => shell,
-  path: "/albums",
+const albums = createRoute({ getParentRoute: () => shell, path: "/albums" });
+const albumList = createRoute({
+  getParentRoute: () => albums,
+  path: "/",
   component: AlbumList,
+});
+
+// An album and its "Add photos". Whether the album exists decides both
+// screens, so its route answers for them.
+const album = createRoute({
+  getParentRoute: () => albums,
+  path: "$albumId",
+  notFoundComponent: NotFound,
+  loader: ({ context: { queryClient }, params: { albumId } }) =>
+    loadAlbum(queryClient, albumId),
+});
+// The album's page, with its viewer nested under it like the timeline's.
+const albumPage = createRoute({
+  getParentRoute: () => album,
+  id: "page",
+  component: AlbumPage,
+});
+const albumGrid = createRoute({ getParentRoute: () => albumPage, path: "/" });
+const albumViewer = createRoute({
+  getParentRoute: () => albumPage,
+  path: "/photos/$assetId",
+  component: AlbumViewer,
+});
+const addPhotos = createRoute({
+  getParentRoute: () => album,
+  path: "/add",
+  component: AddPhotos,
 });
 
 // The screens of the Library (design/frontend-screens.md).
@@ -167,7 +197,13 @@ const routeTree = root.addChildren([
   setup,
   shell.addChildren([
     photos.addChildren([timeline, viewer]),
-    albums,
+    albums.addChildren([
+      albumList,
+      album.addChildren([
+        albumPage.addChildren([albumGrid, albumViewer]),
+        addPhotos,
+      ]),
+    ]),
     library,
     favorites.addChildren([favoritesGrid, favoritesViewer]),
     recent.addChildren([recentGrid, recentViewer]),

@@ -4,10 +4,14 @@ import {
   type QueryKey,
 } from "@tanstack/react-query";
 import {
+  albumHeaderQueryKey,
   detailQueryKey,
   listAlbumsQueryKey,
 } from "@/api/@tanstack/react-query.gen";
 import {
+  albumView,
+  cachedAlbumMonths,
+  cachedAlbumViews,
   type GridView,
   LIBRARY_VIEWS,
   monthOptions,
@@ -45,14 +49,27 @@ export function createRefetch(queryClient: QueryClient) {
     /** Whatever may have been missed. */
     all: () => queryClient.invalidateQueries(),
     /**
-     * The albums of an `album.changed` event: the album list, which shows
-     * them all.
+     * The albums of an `album.changed` event: the album list, and of each
+     * album its header and, in its grid, the month list and every month
+     * loaded, since the event does not say which ones changed.
      */
-    albums: () => refetch(listAlbumsQueryKey()),
+    albums(data: string) {
+      const { albums } = JSON.parse(data) as AlbumsChanged;
+      refetch(listAlbumsQueryKey());
+      for (const { id } of albums) {
+        refetch(albumHeaderQueryKey({ path: { id } }));
+        const view = albumView(id);
+        refetch(monthsOptions(view).queryKey);
+        for (const month of cachedAlbumMonths(queryClient, view)) {
+          refetch(monthOptions(month, view).queryKey);
+        }
+      }
+    },
     /**
      * The assets of an `asset.*` event, and in every grid its month list and
-     * the months of those assets by its own grouping (design/events.md); and
-     * the album list, whose counts, dates and covers they move.
+     * the months of those assets by its own grouping (design/events.md),
+     * albums seen included; and the album list and the headers of the albums
+     * seen, whose counts, dates and covers they move.
      */
     assets(data: string) {
       const { assets } = JSON.parse(data) as AssetsChanged;
@@ -60,7 +77,8 @@ export function createRefetch(queryClient: QueryClient) {
         const queryKey = detailQueryKey({ path: { id } });
         queryClient.invalidateQueries({ queryKey, exact: true });
       }
-      for (const view of GRIDS) {
+      const albums = cachedAlbumViews(queryClient);
+      for (const view of [...GRIDS, ...albums]) {
         refetch(monthsOptions(view).queryKey);
         const months = assets.map((asset) => monthIn(view, asset));
         for (const month of new Set(months)) {
@@ -70,8 +88,18 @@ export function createRefetch(queryClient: QueryClient) {
         }
       }
       refetch(listAlbumsQueryKey());
+      const [{ _id }] = albumHeaderQueryKey({ path: { id: "" } });
+      for (const { queryKey } of queryClient
+        .getQueryCache()
+        .findAll({ queryKey: [{ _id }] })) {
+        refetch(queryKey);
+      }
     },
   };
+}
+
+interface AlbumsChanged {
+  albums: { id: string }[];
 }
 
 interface ChangedAsset {

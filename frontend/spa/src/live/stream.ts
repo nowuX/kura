@@ -42,7 +42,9 @@ export function followEvents(
     for (const event of EVENTS) {
       opening.addEventListener(event, ({ data }) => refetch.assets(data));
     }
-    opening.addEventListener("album.changed", () => refetch.albums());
+    opening.addEventListener("album.changed", ({ data }) =>
+      refetch.albums(data),
+    );
     opening.addEventListener("error", () => {
       // It retries some failures by itself, and never says which they were.
       opening.close();

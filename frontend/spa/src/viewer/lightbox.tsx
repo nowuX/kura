@@ -8,7 +8,7 @@ import { createRoot, type Root } from "react-dom/client";
 import type { Asset } from "@/api/types.gen";
 import { assetLabel, Placeholder } from "@/grid/thumbnail";
 import { mediaUrl, originalUrl } from "@/lib/media";
-import { shortcutKey } from "@/lib/shortcuts";
+import { DIALOG, shortcutKey } from "@/lib/shortcuts";
 import { m } from "@/paraglide/messages";
 import { soundPreference } from "@/preferences/sound";
 import { createVideoSlide, type VideoSlide } from "./video";
@@ -198,10 +198,10 @@ export function openLightbox<A extends Asset>({
     const { key, target } = originalEvent;
     // A dialog over it takes its own keys, `Esc` included, which may have
     // closed it already.
-    const dialog = '[role="alertdialog"]';
-    const isFromDialog =
-      target instanceof Element && target.closest(dialog) !== null;
-    if (isFromDialog || pswp.element?.querySelector(dialog)) {
+    const from = target instanceof Element ? target.closest(DIALOG) : null;
+    // The viewer is itself a modal dialog: one over it is inside it.
+    const isFromDialog = from !== null && from !== pswp.element;
+    if (isFromDialog || pswp.element?.querySelector(DIALOG)) {
       return;
     }
     switch (shortcutKey(originalEvent)) {

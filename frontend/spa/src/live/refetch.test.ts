@@ -4,9 +4,12 @@ import {
   QueryObserver,
 } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { detailQueryKey } from "@/api/@tanstack/react-query.gen";
+import {
+  albumHeaderQueryKey,
+  detailQueryKey,
+} from "@/api/@tanstack/react-query.gen";
 import { client } from "@/api/client.gen";
-import { monthOptions, monthsOptions } from "@/grid/month-query";
+import { albumView, monthOptions, monthsOptions } from "@/grid/month-query";
 import { createRefetch } from "./refetch";
 
 let answers: {
@@ -173,4 +176,47 @@ test("each view refetches the month of its own grouping and its month list", asy
     "buckets?view=recent",
     "buckets?view=trash",
   ]);
+});
+
+/** The keys of what `act` asked to refetch. */
+function refetched(act: () => void) {
+  const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+  act();
+  const keys = invalidate.mock.calls.map(([filters]) => filters?.queryKey);
+  invalidate.mockRestore();
+  return keys;
+}
+
+const NO_PAGES = { pages: [], pageParams: [] } as never;
+
+test("an album event refetches its header, its month list and its months loaded", () => {
+  const album = albumView("0193");
+  const other = albumView("0194");
+  for (const view of [album, other, "timeline" as const]) {
+    queryClient.setQueryData(monthOptions("2025-12", view).queryKey, NO_PAGES);
+  }
+  const keys = refetched(() =>
+    createRefetch(queryClient).albums(
+      JSON.stringify({ albums: [{ id: "0193" }] }),
+    ),
+  );
+  expect(keys).toContainEqual(albumHeaderQueryKey({ path: { id: "0193" } }));
+  expect(keys).toContainEqual(monthsOptions(album).queryKey);
+  expect(keys).toContainEqual(monthOptions("2025-12", album).queryKey);
+  expect(keys).not.toContainEqual(monthOptions("2025-12", other).queryKey);
+  expect(keys).not.toContainEqual(monthOptions("2025-12").queryKey);
+});
+
+test("an asset event refetches the albums seen: headers, month lists, months", () => {
+  const album = albumView("0193");
+  queryClient.setQueryData(monthsOptions(album).queryKey, { items: [] });
+  queryClient.setQueryData(albumHeaderQueryKey({ path: { id: "0193" } }), {
+    name: "Trip",
+  } as never);
+  const keys = refetched(() =>
+    createRefetch(queryClient).assets(event("2025-12")),
+  );
+  expect(keys).toContainEqual(albumHeaderQueryKey({ path: { id: "0193" } }));
+  expect(keys).toContainEqual(monthsOptions(album).queryKey);
+  expect(keys).toContainEqual(monthOptions("2025-12", album).queryKey);
 });

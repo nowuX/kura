@@ -1,7 +1,9 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import { Plus } from "lucide-react";
 import { useState } from "react";
 import {
+  albumHeaderQueryKey,
   createAlbumMutation,
   listAlbumsQueryKey,
 } from "@/api/@tanstack/react-query.gen";
@@ -19,19 +21,25 @@ import { errorMessage, fieldMessage } from "@/errors/messages";
 import { m } from "@/paraglide/messages";
 
 /**
- * The button that creates an album, and its dialog asking for the name
- * (design/frontend-screens.md). `api` checks the name; its errors for the
- * field are marked on it.
+ * The button that creates an album, and its dialog asking for the name,
+ * which then opens the new album (design/frontend-screens.md). `api` checks
+ * the name; its errors for the field are marked on it.
  */
 export function CreateAlbum() {
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
   const [isOpen, setIsOpen] = useState(false);
   const create = useMutation({
     ...createAlbumMutation(),
-    onSuccess: () => {
-      setIsOpen(false);
+    onSuccess: (album) => {
+      // The answer is its header too, so the page needs no request.
+      queryClient.setQueryData(
+        albumHeaderQueryKey({ path: { id: album.id } }),
+        album,
+      );
       // The event follows, but this screen asked for it.
       queryClient.invalidateQueries({ queryKey: listAlbumsQueryKey() });
+      navigate({ to: "/albums/$albumId", params: { albumId: album.id } });
     },
   });
   const nameError = fieldMessage(create.error, "name");

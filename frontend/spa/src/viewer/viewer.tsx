@@ -22,7 +22,7 @@ import { Button } from "@/components/ui/button";
 import { isInView, monthIn } from "@/grid/grouping";
 import { cellLink } from "@/grid/keyboard";
 import { type GridView, monthOptions, monthsOptions } from "@/grid/month-query";
-import { gridRoutes, viewerRoutes } from "@/grid/routes";
+import { gridLocation, viewerLocation } from "@/grid/routes";
 import { useSelection } from "@/grid/selection";
 import { mediaUrl } from "@/lib/media";
 import { useStore } from "@/lib/store";
@@ -126,8 +126,7 @@ export function Viewer({ view }: { view: GridView }) {
     const show = (asset: BucketItem) => {
       setShown({ assetId: asset.id, month: monthIn(view, asset) });
       router.navigate({
-        to: viewerRoutes[view],
-        params: { assetId: asset.id },
+        ...viewerLocation(view, asset.id),
         replace: true,
         state: true,
         resetScroll: false,
@@ -241,8 +240,7 @@ export function Viewer({ view }: { view: GridView }) {
     replacing.current = next.id;
     setShown({ assetId: next.id, month: monthIn(view, next) });
     router.navigate({
-      to: viewerRoutes[view],
-      params: { assetId: next.id },
+      ...viewerLocation(view, next.id),
       replace: true,
       state: true,
       resetScroll: false,
@@ -306,7 +304,7 @@ function leave(router: ReturnType<typeof useRouter>, view: GridView) {
     router.history.back();
   } else {
     router.navigate({
-      to: gridRoutes[view],
+      ...gridLocation(view),
       replace: true,
       resetScroll: false,
     });

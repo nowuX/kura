@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { Images } from "lucide-react";
 import { useState } from "react";
 import { listAlbumsOptions } from "@/api/@tanstack/react-query.gen";
@@ -68,10 +69,15 @@ function Albums() {
   );
 }
 
+/** Opens its album. */
 function AlbumCard({ album }: { album: AlbumItem }) {
-  const { name, item_count, first_captured_at, last_captured_at } = album;
+  const { id, name, item_count, first_captured_at, last_captured_at } = album;
   return (
-    <article className="grid min-w-0 gap-1.5">
+    <Link
+      to="/albums/$albumId"
+      params={{ albumId: id }}
+      className="grid min-w-0 gap-1.5 rounded-lg outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+    >
       <Cover album={album} />
       <div className="min-w-0">
         <h2 className="truncate font-medium text-sm" title={name}>
@@ -84,7 +90,7 @@ function AlbumCard({ album }: { album: AlbumItem }) {
             ` · ${dayRangeLabel(first_captured_at, last_captured_at)}`}
         </p>
       </div>
-    </article>
+    </Link>
   );
 }
 
@@ -92,7 +98,7 @@ function AlbumCard({ album }: { album: AlbumItem }) {
  * The cover cropped to a square, the one exception to "never cropped"; a
  * placeholder without one, or while it cannot be loaded.
  */
-function Cover({ album: { cover } }: { album: AlbumItem }) {
+export function Cover({ album: { cover } }: { album: AlbumItem }) {
   const { opens } = useStore(connection);
   const [failedAt, setFailedAt] = useState<string>();
   const src = cover && mediaUrl(cover.asset_id, "thumb", cover.v);

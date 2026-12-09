@@ -1,6 +1,8 @@
 import {
   Archive,
   ArchiveRestore,
+  BookMinus,
+  BookPlus,
   Heart,
   type LucideIcon,
   RotateCcw,
@@ -13,20 +15,26 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import {
+  AddedNotice,
+  AddToAlbum,
+  type ChosenAlbum,
+} from "@/albums/add-to-album";
 import type { BucketItem, BulkAction } from "@/api/types.gen";
 import { ConfirmForever } from "@/components/confirm-forever";
 import { Button } from "@/components/ui/button";
 import { errorMessage } from "@/errors/messages";
 import { leavesView, runBulk } from "@/grid/bulk";
-import type { GridView } from "@/grid/month-query";
-import { shortcutKey } from "@/lib/shortcuts";
+import { albumOf, type GridView } from "@/grid/month-query";
+import { DIALOG, shortcutKey } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages";
 
 /**
  * The open asset's actions, in the viewer's top bar (design/frontend-grid.md):
- * from the trash only restore and delete permanently. An asset they take out
- * of the view leaves the viewer as any other does, with the event.
+ * from the trash only restore and delete permanently, and in an album also
+ * removing from it. An asset they take out of the view leaves the viewer as
+ * any other does, with the event.
  */
 export function ViewerActions({
   view,
@@ -48,19 +56,39 @@ export function ViewerActions({
   const [leaving, setLeaving] = useState<string>();
   /** Shown while its asset is the open one. */
   const [failure, setFailure] = useState<{ error: unknown; id: string }>();
+  /** Shown while the asset added is the open one. */
+  const [added, setAdded] = useState<{ album: ChosenAlbum; id: string }>();
+  const [isChoosingAlbum, setIsChoosingAlbum] = useState(false);
+  const album = albumOf(view);
 
-  const run = async (action: BulkAction, id = asset.id) => {
+  /**
+   * Acts on `id`, in `inAlbum` for the album actions; tells whether it was
+   * done.
+   */
+  const run = async (
+    action: BulkAction,
+    id = asset.id,
+    inAlbum?: string,
+  ): Promise<boolean> => {
     setIsBusy(true);
     setFailure(undefined);
+    setAdded(undefined);
     try {
-      await runBulk([id], action, () => {
-        if (leavesView(view, action)) {
-          setLeaving(id);
-          onLeave(id);
-        }
-      });
+      await runBulk(
+        [id],
+        action,
+        () => {
+          if (leavesView(view, action)) {
+            setLeaving(id);
+            onLeave(id);
+          }
+        },
+        inAlbum,
+      );
+      return true;
     } catch (error) {
       setFailure({ error, id });
+      return false;
     } finally {
       setIsBusy(false);
     }
@@ -82,7 +110,7 @@ export function ViewerActions({
   // `Delete` does what the trash button does, and from the trash what the
   // delete one does, asking first.
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
-    const isDialog = container.querySelector('[role="alertdialog"]');
+    const isDialog = container.querySelector(DIALOG);
     if (shortcutKey(event) !== "delete" || isDialog || isDisabled) {
       return;
     }
@@ -131,6 +159,15 @@ export function ViewerActions({
       </>
     ) : (
       <>
+        {/* Apart from moving to the trash, so the two are never confused. */}
+        {album !== undefined && (
+          <ActionButton
+            Icon={BookMinus}
+            label={m.remove_from_album()}
+            disabled={isDisabled}
+            onClick={() => run("album_remove", asset.id, album)}
+          />
+        )}
         <ActionButton
           Icon={Heart}
           label={m.favorite_toggle()}
@@ -155,10 +192,28 @@ export function ViewerActions({
           />
         )}
         <ActionButton
+          Icon={BookPlus}
+          label={m.add_to_album()}
+          disabled={isDisabled}
+          onClick={() => setIsChoosingAlbum(true)}
+        />
+        <ActionButton
           Icon={Trash2}
           label={m.move_to_trash()}
           disabled={isDisabled}
           onClick={() => run("trash")}
+        />
+        <AddToAlbum
+          open={isChoosingAlbum}
+          onOpenChange={setIsChoosingAlbum}
+          container={container}
+          onChoose={async (chosen) => {
+            setIsChoosingAlbum(false);
+            const id = asset.id;
+            if (await run("album_add", id, chosen.id)) {
+              setAdded({ album: chosen, id });
+            }
+          }}
         />
       </>
     );
@@ -176,6 +231,12 @@ export function ViewerActions({
             <p className="rounded-full border bg-popover px-4 py-2 text-popover-foreground text-sm shadow-md">
               {errorMessage(failure.error)}
             </p>
+          )}
+          {added?.id === asset.id && (
+            <AddedNotice
+              album={added.album}
+              onGone={() => setAdded(undefined)}
+            />
           )}
         </div>,
         container,

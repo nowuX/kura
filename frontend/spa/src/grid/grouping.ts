@@ -1,7 +1,7 @@
 import type { AssetDetail, BucketItem } from "@/api/types.gen";
 import { m } from "@/paraglide/messages";
 import { dayLabel, localDay, shortDayLabel } from "./dates";
-import type { GridView } from "./month-query";
+import { type GridView, isAlbumView } from "./month-query";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -56,11 +56,17 @@ export function monthIn(
   }
 }
 
-/** Whether an asset, from its detail, is in `view` (design/api.md). */
+/**
+ * Whether an asset, from its detail, can be in `view` (design/api.md); in an
+ * album, whether it is there only its months tell.
+ */
 export function isInView(
   view: GridView,
   { favorite, archived, trashed }: AssetDetail,
 ): boolean {
+  if (isAlbumView(view)) {
+    return !trashed;
+  }
   switch (view) {
     case "favorites":
       return favorite && !archived && !trashed;

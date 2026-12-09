@@ -40,7 +40,13 @@ test("the file is the body, and its name and date go in the address", async () =
     "/api/v1/assets?filename=caf%C3%A9%20%2B%20t%C3%A9%261.jpg&mtime=1766224800000&tz=",
   );
   expect(request.send).toHaveBeenCalledExactlyOnceWith(sent);
-  request.answer(201, "{}");
+  request.answer(201, '{"id":"0193","state":"processing"}');
+  await expect(done).resolves.toBe("0193");
+});
+
+test("an answer that does not tell the asset gives none", async () => {
+  const { done } = sendFile(file(), () => {});
+  request.answer(201, "<html>A proxy</html>");
   await expect(done).resolves.toBeUndefined();
 });
 

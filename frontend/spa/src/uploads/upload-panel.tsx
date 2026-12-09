@@ -51,6 +51,8 @@ export function UploadPanel({ uploads }: { uploads: Uploads }) {
     inTrash,
     uploaded,
     present,
+    presentAdded,
+    notAdded,
     skipped,
     isStorageFull,
     isBusy,
@@ -61,6 +63,7 @@ export function UploadPanel({ uploads }: { uploads: Uploads }) {
       ["queued", queued, m.uploads_queued, "muted"],
       ["uploaded", uploaded, m.uploads_uploaded, "done"],
       ["present", present, m.uploads_present, "present"],
+      ["present-added", presentAdded, m.uploads_present_added, "present"],
       ["in-trash", inTrash.length, m.uploads_in_trash, "present"],
       ["unsupported", skipped.unsupported, m.uploads_unsupported, "muted"],
       ["too-large", skipped.tooLarge, m.uploads_too_large, "muted"],
@@ -71,6 +74,8 @@ export function UploadPanel({ uploads }: { uploads: Uploads }) {
         "muted",
       ],
       ["failed", failed.length, m.uploads_failed, "failed"],
+      // Counted already as uploaded or present.
+      ["not-added", notAdded, m.uploads_not_added, "failed"],
     ] as const
   ).filter(([, count]) => count > 0);
   if (!isBusy && counts.length === 0) {
@@ -80,6 +85,7 @@ export function UploadPanel({ uploads }: { uploads: Uploads }) {
   const processed =
     uploaded +
     present +
+    presentAdded +
     inTrash.length +
     skipped.unsupported +
     skipped.tooLarge +

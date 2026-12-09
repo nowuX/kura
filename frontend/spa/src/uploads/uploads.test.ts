@@ -6,7 +6,8 @@ import { createUploads, type UploadLimits } from "./uploads";
 interface Sent {
   name: string;
   progress: (progress: number) => void;
-  resolve: () => void;
+  /** Answers `201`, with the id of the new asset. */
+  resolve: (assetId?: string) => void;
   reject: (error: unknown) => void;
   abort: () => void;
 }
@@ -39,7 +40,7 @@ function create() {
     onUnauthorized,
     (file, progress) => {
       const abort = vi.fn();
-      const done = new Promise<void>((resolve, reject) => {
+      const done = new Promise<string | undefined>((resolve, reject) => {
         sent.push({ name: file.name, progress, resolve, reject, abort });
       });
       return { done, abort };
@@ -405,6 +406,8 @@ test("the end of the session aborts everything, and nothing starts", async () =>
     inTrash: [],
     uploaded: 0,
     present: 0,
+    presentAdded: 0,
+    notAdded: 0,
     skipped: { unsupported: 0, tooLarge: 0, tooManyPixels: 0 },
     isStorageFull: false,
     isBusy: false,
@@ -562,4 +565,169 @@ test("files of the same content in the trash are restored together", async () =>
   await settle();
   expect(restored).toHaveLength(1);
   expect(uploads.store.get()).toMatchObject({ inTrash: [], present: 2 });
+});
+
+/** The `album_add` requests, each answered when `answer` is called. */
+function albumServer() {
+  const requests: {
+    body: { ids: string[]; album: string };
+    answer: (status?: number) => void;
+  }[] = [];
+  client.setConfig({
+    baseUrl: "https://photos.example.com",
+    fetch: async (request) => {
+      const body = await (request as Request).json();
+      return new Promise<Response>((resolve) => {
+        requests.push({
+          body,
+          answer: (status = 204) => resolve(new Response(null, { status })),
+        });
+      });
+    },
+  });
+  return requests;
+}
+
+function duplicate(assetId: string, code = "asset.duplicate"): ApiError {
+  return new ApiError(409, [{ code, message: "", asset_id: assetId }]);
+}
+
+test("files queued for an album go into it as they finish, those meanwhile together", async () => {
+  const requests = albumServer();
+  const uploads = create();
+  uploads.add(files(3), "al1");
+  uploads.add(files(1));
+  await settle();
+  sent[0]?.resolve("n1");
+  await settle();
+  expect(requests.map(({ body }) => body)).toEqual([
+    { action: "album_add", ids: ["n1"], album: "al1" },
+  ]);
+  sent[1]?.resolve("n2");
+  sent[2]?.reject(duplicate("p1"));
+  // Without an album, nothing to add.
+  sent[3]?.resolve("n3");
+  await settle();
+  expect(requests).toHaveLength(1);
+  expect(uploads.store.get()).toMatchObject({
+    uploaded: 3,
+    present: 0,
+    presentAdded: 1,
+    isBusy: true,
+  });
+
+  requests[0]?.answer();
+  await settle();
+  expect(requests[1]?.body).toEqual({
+    action: "album_add",
+    ids: ["n2", "p1"],
+    album: "al1",
+  });
+  expect(uploads.store.get().isBusy).toBe(true);
+  expect(asksBeforeLeaving()).toBe(true);
+  requests[1]?.answer();
+  await settle();
+  expect(uploads.store.get()).toMatchObject({
+    uploaded: 3,
+    presentAdded: 1,
+    notAdded: 0,
+    isBusy: false,
+  });
+});
+
+test("an album refused counts its files as not added, and its duplicates as merely present", async () => {
+  const requests = albumServer();
+  const uploads = create();
+  uploads.add(files(2), "gone");
+  await settle();
+  sent[0]?.reject(duplicate("p1"));
+  await settle();
+  sent[1]?.resolve("n1");
+  requests[0]?.answer(404);
+  await settle();
+  requests[1]?.answer(409);
+  await settle();
+  expect(uploads.store.get()).toMatchObject({
+    uploaded: 1,
+    present: 1,
+    presentAdded: 0,
+    notAdded: 2,
+    isBusy: false,
+  });
+  // An answer without the asset cannot be added either.
+  uploads.add(files(1), "al1");
+  await settle();
+  sent[2]?.resolve(undefined);
+  await settle();
+  expect(requests).toHaveLength(2);
+  expect(uploads.store.get().notAdded).toBe(3);
+});
+
+test("each file keeps the album it was queued for, one album per request", async () => {
+  const requests = albumServer();
+  const uploads = create();
+  uploads.add(files(1), "al1");
+  uploads.add(files(2), "al2");
+  await settle();
+  sent[1]?.resolve("b1");
+  await settle();
+  sent[0]?.resolve("a1");
+  sent[2]?.resolve("b2");
+  await settle();
+  requests[0]?.answer();
+  await settle();
+  requests[1]?.answer();
+  await settle();
+  expect(requests.map(({ body }) => [body.album, body.ids])).toEqual([
+    ["al2", ["b1"]],
+    ["al1", ["a1"]],
+    ["al2", ["b2"]],
+  ]);
+});
+
+test("the adds go 1000 at a time", async () => {
+  const requests = albumServer();
+  const uploads = create();
+  uploads.add(files(1002), "al1");
+  await settle();
+  // The first one goes alone; the rest finish while it is on its way.
+  for (let index = 0; index < sent.length; index += 1) {
+    sent[index]?.resolve(`n${index}`);
+    await settle();
+  }
+  expect(sent).toHaveLength(1002);
+  requests[0]?.answer();
+  await settle();
+  requests[1]?.answer();
+  await settle();
+  expect(requests.map(({ body }) => body.ids.length)).toEqual([1, 1000, 1]);
+});
+
+test("a duplicate in the trash goes into the album once restored from the panel", async () => {
+  const requests = albumServer();
+  const uploads = create();
+  uploads.add(files(1), "al1");
+  await settle();
+  sent[0]?.reject(duplicate("t1", "asset.duplicate_in_trash"));
+  await settle();
+  // Not while in the trash.
+  expect(requests).toHaveLength(0);
+  uploads.restore(uploads.store.get().inTrash[0]?.id ?? 0);
+  await settle();
+  expect(requests[0]?.body).toEqual({ action: "restore", ids: ["t1"] });
+  requests[0]?.answer();
+  await settle();
+  expect(requests[1]?.body).toEqual({
+    action: "album_add",
+    ids: ["t1"],
+    album: "al1",
+  });
+  requests[1]?.answer();
+  await settle();
+  expect(uploads.store.get()).toMatchObject({
+    inTrash: [],
+    present: 0,
+    presentAdded: 1,
+    isBusy: false,
+  });
 });

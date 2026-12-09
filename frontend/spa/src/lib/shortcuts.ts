@@ -48,11 +48,10 @@ export function shortcutKey(event: KeyboardEvent): string | undefined {
   return key === "backspace" ? "delete" : key;
 }
 
+/** A dialog: it takes the keys while it is open, `Esc` included. */
+export const DIALOG = '[aria-modal="true"], [role="alertdialog"]';
+
 /** A dialog or a menu takes the keys while it is open, `Esc` included. */
 export function isDialogOpen(): boolean {
-  return (
-    document.querySelector(
-      '[aria-modal="true"], [role="alertdialog"], [role="menu"]',
-    ) !== null
-  );
+  return document.querySelector(`${DIALOG}, [role="menu"]`) !== null;
 }

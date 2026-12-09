@@ -5,8 +5,17 @@ import type { Uploads } from "./uploads";
 /** Longer than browsers wait to repeat `dragover`. */
 const OVER_MS = 600;
 
-/** Takes the files dropped on the window while a grid is shown. */
-export function DropTarget({ uploads }: { uploads: Uploads }) {
+/**
+ * Takes the files dropped on the window while a grid is shown, into `album`
+ * too on an album's page.
+ */
+export function DropTarget({
+  uploads,
+  album,
+}: {
+  uploads: Uploads;
+  album?: string;
+}) {
   const [isOver, setIsOver] = useState(false);
 
   useEffect(() => {
@@ -42,7 +51,7 @@ export function DropTarget({ uploads }: { uploads: Uploads }) {
       hide();
       if (takes(event) && event.dataTransfer) {
         event.preventDefault();
-        uploads.add(droppedFiles(event.dataTransfer));
+        uploads.add(droppedFiles(event.dataTransfer), album);
       }
     };
 
@@ -61,7 +70,7 @@ export function DropTarget({ uploads }: { uploads: Uploads }) {
       window.removeEventListener("dragover", onDragOver);
       window.removeEventListener("drop", onDrop);
     };
-  }, [uploads]);
+  }, [uploads, album]);
 
   return (
     isOver && (

@@ -18,6 +18,12 @@ vi.mock("@/grid/timeline", () => ({
 }));
 vi.mock("@/viewer/viewer", () => ({ viewerOf: () => () => null }));
 vi.mock("@/albums/album-list", () => ({ AlbumList: () => null }));
+vi.mock("@/albums/add-photos", () => ({ AddPhotos: () => null }));
+vi.mock("@/albums/album-page", () => ({
+  AlbumPage: () => null,
+  AlbumViewer: () => null,
+  loadAlbum: async () => {},
+}));
 // The sizes read the language from the browser.
 vi.mock("@/uploads/sizes", () => ({}));
 

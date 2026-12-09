@@ -26,8 +26,15 @@ export interface GridFocus {
   pending?: string;
 }
 
+/**
+ * What a click on a photo does: open the viewer, or in selection mode, as in
+ * "Add photos", select it (design/frontend-screens.md).
+ */
+export type SelectionMode = "browse" | "pick";
+
 /** The selection of one grid, which lives as long as its screen. */
 export interface Selection {
+  mode: SelectionMode;
   store: Store<Selected>;
   focus: GridFocus;
   /** Selects or deselects one asset. */
@@ -64,6 +71,7 @@ export interface Selection {
 export function createSelection(
   queryClient: QueryClient,
   view: GridView,
+  mode: SelectionMode = "browse",
 ): Selection {
   const store = createStore<Selected>(NONE);
   const preview = createStore(NO_IDS);
@@ -131,6 +139,7 @@ export function createSelection(
   };
 
   return {
+    mode,
     store,
     focus: {},
     toggle(id, month) {
@@ -310,9 +319,12 @@ export function isRangeKey(event: {
 }
 
 /** A new selection for a grid's screen, cleared when the screen goes. */
-export function useNewSelection(view: GridView): Selection {
+export function useNewSelection(
+  view: GridView,
+  mode: SelectionMode = "browse",
+): Selection {
   const queryClient = useQueryClient();
-  const [selection] = useState(() => createSelection(queryClient, view));
+  const [selection] = useState(() => createSelection(queryClient, view, mode));
   useEffect(() => () => selection.stopRange(), [selection]);
   useEffect(() => {
     // A modifier pressed or released over a thumbnail shows or hides its

@@ -26,7 +26,7 @@ import {
   type MonthLayout,
 } from "./layout";
 import { type GridView, monthOptions } from "./month-query";
-import { viewerRoutes } from "./routes";
+import { viewerLocation } from "./routes";
 import { isRangeKey, useSelection } from "./selection";
 import { assetLabel, Thumbnail } from "./thumbnail";
 
@@ -215,7 +215,8 @@ function keepTextUnselected(event: ReactMouseEvent) {
 /**
  * An asset of the grid: its link to the viewer and its check. With a mouse
  * the check selects and the photo opens; on touch a long press selects, and
- * then taps select or deselect. Shift + click selects a range.
+ * then taps select or deselect; in selection mode the photo selects too, by
+ * click, tap or `Enter`. Shift + click selects a range.
  */
 function Cell({
   asset,
@@ -233,7 +234,9 @@ function Cell({
   const selection = useSelection();
   // Only the cells whose part changes are drawn again.
   const isSelected = useStorePart(selection.store, (ids) => ids.has(asset.id));
-  const isSelecting = useStorePart(selection.store, (ids) => ids.size > 0);
+  const isPicking = selection.mode === "pick";
+  const isSelecting =
+    useStorePart(selection.store, (ids) => ids.size > 0) || isPicking;
   const isInRange = useStorePart(selection.preview, (ids) => ids.has(asset.id));
   /** How the click on its way started; none for a key. */
   const pointer = useRef<string>(undefined);
@@ -311,15 +314,14 @@ function Cell({
     >
       <Link
         ref={link}
-        to={viewerRoutes[view]}
-        params={{ assetId: asset.id }}
+        {...viewerLocation(view, asset.id)}
         state={{ isOverGrid: true }}
         resetScroll={false}
         draggable={false}
         onMouseDown={keepTextUnselected}
         onFocus={onFocus}
         onKeyDown={(event) => {
-          // `Enter` is the link's own: it opens the viewer.
+          // `Enter` is the link's own: it opens the viewer, or selects.
           if (shortcutKey(event.nativeEvent) === " " && !event.shiftKey) {
             event.preventDefault();
             // Held, it would turn on and off.
@@ -378,7 +380,8 @@ function Cell({
           }
         }}
         onClick={(event) => {
-          // A key opens the viewer, whatever pointer came before.
+          // A key opens the viewer, whatever pointer came before, unless
+          // in selection mode.
           const by = event.detail === 0 ? undefined : pointer.current;
           pointer.current = undefined;
           if (by && wasLongPress.current) {
@@ -387,7 +390,7 @@ function Cell({
           } else if (isRangeKey(event)) {
             event.preventDefault();
             choose(true);
-          } else if (by === "touch" && isSelecting) {
+          } else if (isPicking || (by === "touch" && isSelecting)) {
             event.preventDefault();
             choose(false);
           }

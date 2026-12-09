@@ -52,7 +52,7 @@ beforeEach(() => {
     () => {},
     () => ({
       done: new Promise((resolve) => {
-        endUpload = resolve;
+        endUpload = () => resolve(undefined);
       }),
       abort: () => {},
     }),

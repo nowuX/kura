@@ -2,6 +2,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import {
   Archive,
   ArchiveRestore,
+  BookMinus,
+  BookPlus,
   Download,
   Heart,
   HeartOff,
@@ -22,6 +24,11 @@ import {
   useSyncExternalStore,
 } from "react";
 import { createPortal } from "react-dom";
+import {
+  AddedNotice,
+  AddToAlbum,
+  type ChosenAlbum,
+} from "@/albums/add-to-album";
 import type { BulkAction } from "@/api/types.gen";
 import { ConfirmForever } from "@/components/confirm-forever";
 import { Button } from "@/components/ui/button";
@@ -34,12 +41,12 @@ import { HeaderSlot } from "@/shell/header-slot";
 import {
   type BarAction,
   barActionsOf,
-  isAllFavorite,
+  isAllFlagged,
   leavesView,
   runBulk,
 } from "./bulk";
 import { cellAfter, cellLink, focusedCell } from "./keyboard";
-import type { GridView } from "./month-query";
+import { albumOf, type GridView } from "./month-query";
 import { type Selected, useSelection } from "./selection";
 
 /**
@@ -55,46 +62,64 @@ export function SelectionBar({ view }: { view: GridView }) {
   const [isBusy, setIsBusy] = useState(false);
   /** Shown while the selection is the one left when it failed. */
   const [failure, setFailure] = useState<{ error: unknown; left: Selected }>();
+  /** Shown while the selection is the one added to the album. */
+  const [added, setAdded] = useState<{ album: ChosenAlbum; left: Selected }>();
+  const [isChoosingAlbum, setIsChoosingAlbum] = useState(false);
   const actions = barActionsOf(view);
   const hasFavoriteToggle = actions.includes("toggle_favorite");
-  // Only a month's items changing can turn the favorite button.
+  const hasArchiveToggle = actions.includes("toggle_archive");
+  // Only a month's items changing can turn the favorite or archive button.
   const subscribe = useCallback(
     (listener: () => void) =>
-      hasFavoriteToggle
+      hasFavoriteToggle || hasArchiveToggle
         ? queryClient.getQueryCache().subscribe(({ type }) => {
             if (type === "added" || type === "updated" || type === "removed") {
               listener();
             }
           })
         : () => {},
-    [queryClient, hasFavoriteToggle],
+    [queryClient, hasFavoriteToggle, hasArchiveToggle],
   );
   const readAllFavorite = () =>
-    hasFavoriteToggle && isAllFavorite(queryClient, view, selected);
+    hasFavoriteToggle && isAllFlagged(queryClient, view, selected, "favorite");
   const allFavorite = useSyncExternalStore(
     subscribe,
     readAllFavorite,
     readAllFavorite,
   );
+  const readAllArchived = () =>
+    hasArchiveToggle && isAllFlagged(queryClient, view, selected, "archived");
+  const allArchived = useSyncExternalStore(
+    subscribe,
+    readAllArchived,
+    readAllArchived,
+  );
 
   /**
-   * Acts on `ids`, what is selected when it starts unless given; tells
-   * whether it was done.
+   * Acts on `ids`, what is selected when it starts unless given, in `album`
+   * for the album actions; tells whether it was done.
    */
   const run = async (
     action: BulkAction,
     ids?: readonly string[],
+    album?: string,
   ): Promise<boolean> => {
     selection.stopRange();
     const target = ids ?? [...selection.store.get().keys()];
     setIsBusy(true);
     setFailure(undefined);
+    setAdded(undefined);
     try {
-      await runBulk(target, action, (batch) => {
-        if (leavesView(view, action)) {
-          selection.deselect(batch);
-        }
-      });
+      await runBulk(
+        target,
+        action,
+        (batch) => {
+          if (leavesView(view, action)) {
+            selection.deselect(batch);
+          }
+        },
+        album,
+      );
       return true;
     } catch (error) {
       setFailure({ error, left: selection.store.get() });
@@ -194,6 +219,33 @@ export function SelectionBar({ view }: { view: GridView }) {
         return allFavorite
           ? button("unfavorite", HeartOff, m.unfavorite())
           : button("favorite", Heart, m.favorite());
+      case "toggle_archive":
+        return allArchived
+          ? button("unarchive", ArchiveRestore, m.unarchive())
+          : button("archive", Archive, m.archive());
+      case "add_to_album":
+        return (
+          <BarButton
+            key={action}
+            Icon={BookPlus}
+            label={m.add_to_album()}
+            disabled={isBusy}
+            onClick={() => {
+              selection.stopRange();
+              setIsChoosingAlbum(true);
+            }}
+          />
+        );
+      case "remove_from_album":
+        return (
+          <BarButton
+            key={action}
+            Icon={BookMinus}
+            label={m.remove_from_album()}
+            disabled={isBusy}
+            onClick={() => run("album_remove", undefined, albumOf(view))}
+          />
+        );
       case "remove_favorite":
         return button("unfavorite", HeartOff, m.remove_from_favorites());
       case "archive":
@@ -234,6 +286,19 @@ export function SelectionBar({ view }: { view: GridView }) {
     }
   };
 
+  const addToAlbum = (
+    <AddToAlbum
+      open={isChoosingAlbum}
+      onOpenChange={setIsChoosingAlbum}
+      onChoose={async (album) => {
+        setIsChoosingAlbum(false);
+        // The selection stays (design/frontend-screens.md).
+        if (await run("album_add", undefined, album.id)) {
+          setAdded({ album, left: selection.store.get() });
+        }
+      }}
+    />
+  );
   const confirmation = (
     <ConfirmForever
       open={isAsking}
@@ -251,11 +316,17 @@ export function SelectionBar({ view }: { view: GridView }) {
     />
   );
   if (!slot) {
-    return confirmation;
+    return (
+      <>
+        {confirmation}
+        {addToAlbum}
+      </>
+    );
   }
   return (
     <>
       {confirmation}
+      {addToAlbum}
       {createPortal(
         <>
           {selected.size > 0 && (
@@ -290,6 +361,12 @@ export function SelectionBar({ view }: { view: GridView }) {
               <p className="rounded-full border bg-popover px-4 py-2 text-popover-foreground text-sm shadow-md">
                 {errorMessage(failure.error)}
               </p>
+            )}
+            {added?.left === selected && (
+              <AddedNotice
+                album={added.album}
+                onGone={() => setAdded(undefined)}
+              />
             )}
           </div>
         </>,

@@ -24,7 +24,8 @@ function dialog(page: Page) {
 
 function card(page: Page, name: string) {
   return page
-    .getByRole("article")
+    .getByRole("main")
+    .getByRole("link")
     .filter({ has: page.getByRole("heading", { name, exact: true }) });
 }
 
@@ -87,8 +88,13 @@ test("the album list starts empty, and a created album is a card in it", async (
   const name = dialog(page).getByLabel("Name");
   await expect(name).toBeFocused();
   await name.fill("Trip");
-  await dialog(page).getByRole("button", { name: "Create" }).click();
+  await dialog(page)
+    .getByRole("button", { name: "Create", exact: true })
+    .click();
   await expect(dialog(page)).toBeHidden();
+  // It opens the new album.
+  await expect(page).toHaveURL(/\/albums\/[0-9a-f-]{36}$/);
+  await page.goBack();
   await expect(card(page, "Trip")).toContainText("0 items");
   await expect(card(page, "Trip").locator("img")).toHaveCount(0);
   await expect(page.getByText("No albums yet")).toBeHidden();
@@ -103,7 +109,10 @@ test("the create dialog marks the name errors of the server", async ({
   await page.goto(`${kura}/albums`);
   await page.getByRole("button", { name: "Create album" }).click();
   const name = dialog(page).getByLabel("Name");
-  const create = dialog(page).getByRole("button", { name: "Create" });
+  const create = dialog(page).getByRole("button", {
+    name: "Create",
+    exact: true,
+  });
   for (const [typed, message] of [
     ["  TRIP ", "You already have an album with that name."],
     [" ‮x", "The album name is empty or has characters that are not allowed."],
@@ -134,7 +143,7 @@ test("cards follow other devices and the changes of their assets", async ({
   const trip = await createAlbum(page, kura, "Trip");
   await expect(card(page, "Trip")).toContainText("0 items");
   await createAlbum(page, kura, "Beach");
-  const names = page.getByRole("article").getByRole("heading");
+  const names = page.getByRole("main").getByRole("link").getByRole("heading");
   await expect(names).toHaveText(["Beach", "Trip"]);
 
   const asset = await uploadPhoto(page, kura);

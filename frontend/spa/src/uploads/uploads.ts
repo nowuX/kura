@@ -1,5 +1,6 @@
 import { bulk, server } from "@/api/sdk.gen";
 import { ApiError, isUnauthorized } from "@/errors/api-error";
+import { BULK_LIMIT } from "@/grid/bulk";
 import { createStore, type Store } from "@/lib/store";
 import { type SendFile, sendFile } from "./send";
 
@@ -15,11 +16,14 @@ export interface Upload {
 export interface QueuedUpload {
   id: number;
   file: File;
+  /** The album it goes into, fixed when it was queued. */
+  album?: string;
 }
 
 export interface FailedUpload {
   id: number;
   file: File;
+  album?: string;
   error: unknown;
 }
 
@@ -27,6 +31,8 @@ export interface FailedUpload {
 export interface TrashedUpload {
   id: number;
   file: File;
+  /** Where it goes once restored (design/frontend-grid.md). */
+  album?: string;
   /** The asset in the trash. */
   assetId: string;
   isRestoring: boolean;
@@ -51,10 +57,14 @@ export interface UploadsState {
   uploaded: number;
   /** Already in the library. */
   present: number;
+  /** Already in the library, and added to the album they were queued for. */
+  presentAdded: number;
+  /** Uploaded, or already present, but the album refused them. */
+  notAdded: number;
   skipped: Skipped;
   /** The server's storage filled up, and the rest of the queue stopped. */
   isStorageFull: boolean;
-  /** Something is queued or being sent. */
+  /** Something is queued, being sent or being added to its album. */
   isBusy: boolean;
   /** Bytes sent per second lately, once it is known. */
   speed: number | undefined;
@@ -62,7 +72,8 @@ export interface UploadsState {
 
 export interface Uploads {
   store: Store<UploadsState>;
-  add(files: readonly File[]): void;
+  /** Queues files, which also go into `album` when given. */
+  add(files: readonly File[], album?: string): void;
   retry(ids: readonly number[]): void;
   /** Takes out of the trash the asset a file found there. */
   restore(id: number): void;
@@ -72,6 +83,14 @@ export interface Uploads {
   clear(): void;
   /** Aborts everything, for good: the session ended. */
   stop(): void;
+}
+
+/** An asset that goes into the album its file was queued for. */
+interface ToAdd {
+  album: string;
+  assetId: string;
+  /** Found already in the library, not uploaded. */
+  isPresent: boolean;
 }
 
 /** What the server accepts (`GET /api/v1/server`). */
@@ -123,6 +142,12 @@ export function createUploads(
   const aborts = new Map<number, () => void>();
   let uploaded = 0;
   let present = 0;
+  let presentAdded = 0;
+  let notAdded = 0;
+  /** Assets waiting to go into their album, in the order they came. */
+  let toAdd: ToAdd[] = [];
+  /** An `album_add` is on its way: one at a time. */
+  let isAdding = false;
   let skipped = noneSkipped();
   let isStorageFull = false;
   /** Known for the batch in progress; read again for the next one. */
@@ -159,6 +184,9 @@ export function createUploads(
     return ((sentBytes() - first.bytes) * 1000) / span;
   };
 
+  const busy = () =>
+    queue.length > 0 || sending.size > 0 || toAdd.length > 0 || isAdding;
+
   const read = (speed?: number): UploadsState => ({
     queued: queue.length,
     waiting: [...queue],
@@ -167,16 +195,18 @@ export function createUploads(
     inTrash: [...inTrash.values()],
     uploaded,
     present,
+    presentAdded,
+    notAdded,
     skipped,
     isStorageFull,
-    isBusy: queue.length > 0 || sending.size > 0,
+    isBusy: busy(),
     speed,
   });
   const store = createStore(read());
 
   const publish = () => {
     const wasBusy = store.get().isBusy;
-    const isBusy = queue.length > 0 || sending.size > 0;
+    const isBusy = busy();
     if (isBusy && !wasBusy) {
       window.addEventListener("beforeunload", askBeforeLeaving);
       // A stalled upload slows down too.
@@ -207,7 +237,7 @@ export function createUploads(
     aborts.delete(id);
   };
 
-  const start = ({ id, file }: QueuedUpload) => {
+  const start = ({ id, file, album }: QueuedUpload) => {
     sending.set(id, { id, file, progress: 0 });
     const { done, abort } = send(file, (progress) => {
       if (sending.has(id)) {
@@ -217,25 +247,86 @@ export function createUploads(
     });
     aborts.set(id, abort);
     done.then(
-      () =>
+      (assetId) =>
         finish(id, () => {
           uploaded += 1;
           retryMs = FIRST_RETRY_MS;
+          if (album !== undefined) {
+            if (assetId === undefined) {
+              notAdded += 1;
+            } else {
+              toAdd.push({ album, assetId, isPresent: false });
+            }
+          }
         }),
       (error: unknown) => {
         if (isUnauthorized(error)) {
           onUnauthorized();
         }
-        finish(id, () => refused({ id, file }, error));
+        finish(id, () => refused({ id, file, album }, error));
       },
     );
+  };
+
+  /** A file found already in the library, which also goes into its album. */
+  const found = (album: string | undefined, assetId: string | undefined) => {
+    if (album === undefined || assetId === undefined) {
+      present += 1;
+    } else {
+      presentAdded += 1;
+      toAdd.push({ album, assetId, isPresent: true });
+    }
+  };
+
+  /**
+   * Sends the assets waiting for an album in one request, up to the bulk
+   * limit, those that come meanwhile waiting for the next; the ones refused
+   * are counted as not added, their duplicates as merely present.
+   */
+  const addWaiting = () => {
+    const first = toAdd[0];
+    if (isAdding || isStopped || !first) {
+      return;
+    }
+    const batch = toAdd
+      .filter(({ album }) => album === first.album)
+      .slice(0, BULK_LIMIT);
+    const taken = new Set(batch);
+    toAdd = toAdd.filter((each) => !taken.has(each));
+    isAdding = true;
+    bulk({
+      body: {
+        action: "album_add",
+        ids: batch.map(({ assetId }) => assetId),
+        album: first.album,
+      },
+      throwOnError: true,
+    })
+      // A refused session is told by the client.
+      .catch(() => {
+        const presents = batch.filter(({ isPresent }) => isPresent).length;
+        presentAdded -= presents;
+        present += presents;
+        notAdded += batch.length;
+      })
+      .then(() => {
+        isAdding = false;
+        if (!isStopped) {
+          addWaiting();
+          publish();
+        }
+      });
   };
 
   /** Records what `api` answered instead of taking the file. */
   const refused = (upload: QueuedUpload, error: unknown) => {
     switch (error instanceof ApiError ? error.entries[0]?.code : undefined) {
       case "asset.duplicate":
-        present += 1;
+        found(
+          upload.album,
+          (error instanceof ApiError && error.entries[0]?.asset_id) ||
+            undefined,
+        );
         break;
       case "asset.duplicate_in_trash": {
         const assetId = (error as ApiError).entries[0]?.asset_id;
@@ -298,6 +389,7 @@ export function createUploads(
     }
     takeOut(id);
     record();
+    addWaiting();
     pump();
   };
 
@@ -357,14 +449,14 @@ export function createUploads(
 
   return {
     store,
-    add(files) {
+    add(files, album) {
       if (isStopped || files.length === 0) {
         return;
       }
       isStorageFull = false;
       for (const file of files) {
         nextId += 1;
-        queue.push({ id: nextId, file });
+        queue.push({ id: nextId, file, album });
       }
       pump();
     },
@@ -377,9 +469,9 @@ export function createUploads(
         return;
       }
       isStorageFull = false;
-      for (const { id, file } of again) {
+      for (const { id, file, album } of again) {
         failed.delete(id);
-        queue.push({ id, file });
+        queue.push({ id, file, album });
       }
       pump();
     },
@@ -406,9 +498,10 @@ export function createUploads(
             for (const upload of [...inTrash.values()]) {
               if (upload.assetId === assetId) {
                 inTrash.delete(upload.id);
-                present += 1;
+                found(upload.album, assetId);
               }
             }
+            addWaiting();
           },
           // A refused session is told by the client.
           (error: unknown) =>
@@ -440,6 +533,8 @@ export function createUploads(
       inTrash.clear();
       uploaded = 0;
       present = 0;
+      presentAdded = 0;
+      notAdded = 0;
       skipped = noneSkipped();
       isStorageFull = false;
       publish();
@@ -448,6 +543,8 @@ export function createUploads(
       isStopped = true;
       clearRetry();
       queue = [];
+      toAdd = [];
+      isAdding = false;
       sending.clear();
       failed.clear();
       inTrash.clear();
