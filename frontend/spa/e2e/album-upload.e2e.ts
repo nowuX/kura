@@ -115,6 +115,7 @@ test("files dropped or chosen on an album go into it, a duplicate too", async ({
 
   // Elsewhere they go into no album.
   await page.goto(`${kura}/`);
+  await expect(thumbnails(page)).toHaveCount(3);
   await drop(page, ["d.jpg"]);
   await expect(thumbnails(page)).toHaveCount(4);
   await closePanel(page);
@@ -139,6 +140,7 @@ test("a duplicate in the trash goes into the album only once restored", async ({
   expect(answer.status()).toBe(204);
   const album = await createAlbum(page, kura, "Trip");
   await page.goto(`${kura}/albums/${album}`);
+  await expect(page.getByText("This album is empty")).toBeVisible();
 
   await drop(page, ["a.jpg"]);
   await expect(panel(page)).toContainText("In the trash: 1");
