@@ -4,22 +4,38 @@ on:
   push:
     # Tags run it from release.yml.
     branches: ["**"]
+    paths-ignore: &docs
+      # Only read by people: the spec, the prompts and the other Markdown files.
+      - "design/**"
+      - ".dev/**"
+      - "**.md"
   pull_request:
+    paths-ignore: *docs
   workflow_call:
 
 permissions:
   contents: read
+
+# A newer push to a branch or pull request cancels the run it makes stale; main and
+# tags always finish.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref_type != 'tag' }}
 
 # Actions are pinned by commit SHA, like every other build input.
 jobs:
   rust:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      # Line numbers in backtraces, without the rest of the debug info: smaller to link and
+      # to cache.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     # Debian 13 like the images, so codec links the libvips it ships with; Debian's
     # mirror is a CDN, where Ubuntu's libvips-dev (150 packages) crawled for minutes.
     # The same base as the Dockerfile's build stage.
     container:
-      image: rust:1.100.0-trixie@sha256:e84068000361bf3d4a5ba2b7647f62893528b1eb9f847d7a23b493f5ce8ea254
+      image: rust:1.100.1-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -84,10 +100,12 @@ jobs:
   e2e:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     # The rust job's container and system packages: the tests run against the api and
     # codec built here, which link libvips. A job apart, so each one's time is its own.
     container:
-      image: rust:1.100.0-trixie@sha256:e84068000361bf3d4a5ba2b7647f62893528b1eb9f847d7a23b493f5ce8ea254
+      image: rust:1.100.1-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -133,6 +151,7 @@ jobs:
 
   sqlx:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -180,6 +199,7 @@ jobs:
 
   fuzz:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     env:
       NIGHTLY: nightly-2026-11-26
       # Over rust-toolchain.toml, so the cache keys on the nightly that builds here.
@@ -234,6 +254,7 @@ jobs:
 
   spa:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: frontend/spa
