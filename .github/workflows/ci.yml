@@ -26,6 +26,12 @@ jobs:
           persist-credentials: false
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain install
+      # Dependencies' build output, the registry and installed binaries, restored by
+      # Cargo.lock and the toolchain. Only main saves, so branches and tags reuse its
+      # entries instead of filling the 10 GB cache with their own.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install libvips with AVIF (what codec links) and ffmpeg (what it runs)
         # A stalled mirror fails fast instead of holding the job. The retries go in
         # apt's config, so the browser's system packages get them too.
@@ -109,7 +115,11 @@ jobs:
           persist-credentials: false
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install sqlx-cli (pinned)
+        # Restored by the cache, it is already installed and this returns at once.
         run: cargo install --locked sqlx-cli@0.9.1 --no-default-features --features sqlite
       - name: The committed offline query data (.sqlx) matches the code and migrations
         id: check
@@ -148,6 +158,8 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       NIGHTLY: nightly-2026-11-26
+      # Over rust-toolchain.toml, so the cache keys on the nightly that builds here.
+      RUSTUP_TOOLCHAIN: nightly-2026-11-26
     defaults:
       run:
         working-directory: backend/common
@@ -157,6 +169,10 @@ jobs:
           persist-credentials: false
       - name: Install the pinned nightly
         run: rustup toolchain install "${NIGHTLY}" --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: backend/common/fuzz -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install cargo-fuzz (pinned release, checksum verified)
         env:
           CARGO_FUZZ_VERSION: "0.13.2"
