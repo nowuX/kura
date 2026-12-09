@@ -293,8 +293,10 @@ jobs:
       - name: Install
         run: pnpm -C frontend/spa install --frozen-lockfile
       - name: Install the browser
+        # Without its system packages (35 s of apt): the runner has Google Chrome, and
+        # with it the libraries the headless shell needs.
         timeout-minutes: 5
-        run: pnpm -C frontend/spa exec playwright install --with-deps --only-shell chromium
+        run: pnpm -C frontend/spa exec playwright install --only-shell chromium
       # Main's layers, the dependencies cargo-chef cooks above all, so a change in Kura's
       # code rebuilds only Kura; the build of the next step then finds every layer in this
       # builder. Bake runs from deploy/backend, where the Compose files' context resolves.

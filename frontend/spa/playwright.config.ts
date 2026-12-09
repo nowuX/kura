@@ -5,6 +5,8 @@ import { defineConfig, devices } from "@playwright/test";
 export default defineConfig({
   testDir: "e2e",
   fullyParallel: true,
+  // Every core in CI, where the runner has 4 and the default takes half.
+  workers: process.env.CI ? "100%" : undefined,
   forbidOnly: process.env.CI !== undefined,
   reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : "list",
   use: { trace: "retain-on-failure", locale: "en-US" },

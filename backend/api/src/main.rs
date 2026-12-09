@@ -1,8 +1,6 @@
 //! `api`: the public HTTP API, the single database writer, and the worker API
 //! that `codec` claims jobs from.
 
-// CI cache probe: a code-only change to time the warm caches. Remove after.
-
 use std::{
     io::{self, BufRead},
     process::ExitCode,

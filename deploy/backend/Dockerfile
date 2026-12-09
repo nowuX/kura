@@ -55,9 +55,12 @@ RUN --mount=type=cache,id=kura-cargo,target=/usr/local/cargo/registry \
 COPY Cargo.toml Cargo.lock ./
 COPY .sqlx .sqlx
 COPY backend backend
+# Without target/ the layer holds only the binaries: a code change makes a new one
+# each time, and nothing builds on it.
 RUN --mount=type=cache,id=kura-cargo,target=/usr/local/cargo/registry \
     cargo build --release --locked --package api --package codec \
-    && install -D --target-directory /out target/release/api target/release/codec
+    && install -D --target-directory /out target/release/api target/release/codec \
+    && rm -rf target
 RUN cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" /out/
 
 FROM gcr.io/distroless/cc-debian13:nonroot@sha256:29ee70762214fe8190cea04ef1c0a84a8365879e047ce8f911ae5a5ab2355fa2 AS api
