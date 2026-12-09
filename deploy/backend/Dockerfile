@@ -19,7 +19,7 @@ RUN pnpm build
 RUN find dist -type f -exec brotli --keep {} + -exec gzip -k {} +
 
 # rustup installs the toolchain of rust-toolchain.toml, whatever the image has.
-FROM rust:1.100.0-trixie@sha256:e84068000361bf3d4a5ba2b7647f62893528b1eb9f847d7a23b493f5ce8ea254 AS build
+FROM rust:1.100.0-trixie@sha256:e84068000361bf3d4a5ba2b7647f62893528b1eb9f847d7a23b493f5ce8ea254 AS rust
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends libvips-dev \
     && rm -rf /var/lib/apt/lists/*
@@ -27,15 +27,34 @@ ADD --checksum=sha256:3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df4
     https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/cargo-about-0.9.3-x86_64-unknown-linux-musl.tar.gz \
     /tmp/cargo-about.tar.gz
 RUN tar --extract --file /tmp/cargo-about.tar.gz --strip-components 1 --directory /usr/local/bin --wildcards '*/cargo-about'
+ADD --checksum=sha256:aca691abfbfbbe00d482e0ed2249eec3091b65e96a0ce92947fb5b254d48b16d \
+    https://github.com/LukeMathWalker/cargo-chef/releases/download/v0.1.78/cargo-chef-x86_64-unknown-linux-musl.tar.xz \
+    /tmp/cargo-chef.tar.xz
+RUN tar --extract --file /tmp/cargo-chef.tar.xz --strip-components 1 --directory /usr/local/bin --wildcards '*/cargo-chef'
 WORKDIR /kura
 COPY rust-toolchain.toml ./
 RUN rustup toolchain install
+
+# The dependencies alone (cargo-chef's recipe), so a change in Kura's code keeps
+# their layer and rebuilds only Kura.
+FROM rust AS recipe
 COPY Cargo.toml Cargo.lock ./
-COPY .cargo .cargo
-COPY .sqlx .sqlx
 COPY backend backend
+RUN cargo chef prepare --recipe-path recipe.json
+
+FROM rust AS build
+COPY .cargo .cargo
+COPY --from=recipe /kura/recipe.json ./
+RUN --mount=type=cache,id=kura-cargo,target=/usr/local/cargo/registry \
+    cargo chef cook --release --locked --recipe-path recipe.json --package api --package codec
+# The notices need only the dependencies, which the recipe's skeleton has.
+COPY backend/licenses backend/licenses
 RUN --mount=type=cache,id=kura-cargo,target=/usr/local/cargo/registry \
     backend/licenses/notices.sh
+# Over the skeleton, whose manifests and Cargo.lock carry placeholder versions.
+COPY Cargo.toml Cargo.lock ./
+COPY .sqlx .sqlx
+COPY backend backend
 RUN --mount=type=cache,id=kura-cargo,target=/usr/local/cargo/registry \
     cargo build --release --locked --package api --package codec \
     && install -D --target-directory /out target/release/api target/release/codec
