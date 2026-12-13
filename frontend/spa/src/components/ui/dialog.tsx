@@ -12,6 +12,7 @@ export function DialogContent({
   className,
   children,
   container,
+  onEscapeKeyDown,
   ...props
 }: ComponentProps<typeof DialogPrimitive.Content> & {
   /** Where it goes instead of the body, such as over the viewer. */
@@ -27,6 +28,14 @@ export function DialogContent({
           "fixed top-1/2 left-1/2 z-50 grid w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl bg-background p-6 shadow-lg ring-1 ring-foreground/10",
           className,
         )}
+        onEscapeKeyDown={(event) => {
+          // While composing, `Esc` is the input method's.
+          if (event.isComposing) {
+            event.preventDefault();
+            return;
+          }
+          onEscapeKeyDown?.(event);
+        }}
         {...props}
       >
         {children}

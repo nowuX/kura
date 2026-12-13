@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import { expect, photos, signIn, test } from "./instance";
+import { gate, mockEvents, sendEvent } from "./library";
 
 const PLAIN = join(
   import.meta.dirname,
@@ -225,6 +226,63 @@ test("in an album, favorite and archive keep assets in the grid, the selection a
   await expect(page).toHaveURL(`${kura}/albums/${album}/photos/${first}`);
 });
 
+test("holding Shift marks no range under the album's menu", async ({
+  page,
+  kura,
+}) => {
+  await open(page, kura);
+  const all = await upload(page, kura, ["a.jpg", "b.jpg"]);
+  const album = await createAlbum(page, kura, "Trip");
+  await bulk(page, kura, { action: "album_add", album, ids: all });
+  await page.goto(`${kura}/albums/${album}`);
+  await cell(page, all[0]).hover();
+  await cell(page, all[0])
+    .locator("..")
+    .getByRole("button", { name: /^Select / })
+    .click();
+  const marked = page.locator("main [data-in-range]");
+  await page.keyboard.down("Shift");
+  await cell(page, all[1]).hover();
+  await expect(marked).toHaveCount(2);
+  await page.keyboard.up("Shift");
+
+  await page.getByRole("button", { name: "Album options" }).click();
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page.keyboard.down("Shift");
+  await cell(page, all[1]).hover();
+  await expect(page.getByRole("menu")).toBeVisible();
+  await expect(marked).toHaveCount(0);
+  await page.keyboard.up("Shift");
+});
+
+test("an event while an album opens does not stop the page", async ({
+  page,
+  kura,
+}) => {
+  await mockEvents(page);
+  await open(page, kura);
+  const [asset] = await upload(page, kura, ["a.jpg"]);
+  const album = await createAlbum(page, kura, "Trip");
+  await page
+    .getByRole("navigation", { name: "Main" })
+    .getByRole("link", { name: "Albums" })
+    .click();
+  const { held, release } = gate();
+  await page.route(`**/api/v1/albums/${album}`, async (route) => {
+    await held;
+    await route.fallback();
+  });
+  const asked = page.waitForRequest(`**/api/v1/albums/${album}`);
+  await page.getByRole("link", { name: /Trip/ }).click();
+  await asked;
+  await bulk(page, kura, { action: "album_add", album, ids: [asset] });
+  await sendEvent(page, "album.changed", { albums: [{ id: album }] });
+  release();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Trip");
+  await expect(header(page)).toContainText("1 item");
+  await expect(thumbnails(page)).toHaveCount(1);
+});
+
 test("an album is renamed and deleted from its menu", async ({
   page,
   kura,
@@ -242,6 +300,15 @@ test("an album is renamed and deleted from its menu", async ({
   const dialog = page.getByRole("dialog", { name: "Rename album" });
   const name = dialog.getByLabel("Name");
   await expect(name).toHaveValue("Trip");
+  // While composing a character, `Esc` is the input method's.
+  await name.dispatchEvent("keydown", { key: "Escape", isComposing: true });
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(menu).toBeFocused();
+
+  await menu.click();
+  await page.getByRole("menuitem", { name: "Rename" }).click();
   await name.fill("beach");
   await dialog.getByRole("button", { name: "Save" }).click();
   await expect(dialog.getByRole("alert")).toHaveText(
@@ -257,6 +324,11 @@ test("an album is renamed and deleted from its menu", async ({
   await menu.click();
   await page.getByRole("menuitem", { name: "Delete album" }).click();
   const confirm = page.getByRole("alertdialog");
+  await confirm.getByRole("button", { name: "Cancel" }).click();
+  await expect(confirm).toBeHidden();
+  await expect(menu).toBeFocused();
+  await menu.click();
+  await page.getByRole("menuitem", { name: "Delete album" }).click();
   await expect(confirm).toContainText("Delete «Summer trip»?");
   await expect(confirm).toContainText(
     "The photos are not deleted, only the album",

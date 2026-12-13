@@ -34,9 +34,15 @@ export function createRefetch(queryClient: QueryClient) {
       running.set(hash, true);
       return;
     }
+    running.set(hash, false);
     do {
-      const state = queryClient.getQueryState(queryKey);
-      running.set(hash, state?.fetchStatus === "fetching");
+      const query = queryClient.getQueryCache().find({ queryKey, exact: true });
+      if (query?.state.fetchStatus === "fetching") {
+        // Waited for here: `invalidateQueries` does not wait for a query no
+        // component reads yet, such as one its route's loader asked for.
+        await query.promise?.catch(() => {});
+      }
+      running.set(hash, false);
       await queryClient.invalidateQueries(
         { queryKey, exact: true },
         { cancelRefetch: false },

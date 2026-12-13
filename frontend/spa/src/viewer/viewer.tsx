@@ -248,16 +248,26 @@ export function Viewer({ view }: { view: GridView }) {
   });
 
   const current = assets?.find(({ id }) => id === shown.assetId);
+  // Those around an asset that left are still followed, to know when they are
+  // fetched.
+  const followed = new Set(run?.months);
+  if (assets === undefined) {
+    for (const month of aroundMonths) {
+      if (listed.has(month)) {
+        followed.add(month);
+      }
+    }
+  }
 
   return (
     <>
-      {run?.months.map((month) => (
+      {[...followed].map((month) => (
         <MonthLoader
           key={month}
           view={view}
           month={month}
           wantedAfter={
-            run.wanted.includes(month) ? pagesOf(month)?.length : undefined
+            run?.wanted.includes(month) ? pagesOf(month)?.length : undefined
           }
           onChange={redraw}
         />

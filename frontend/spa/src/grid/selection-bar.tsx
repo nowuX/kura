@@ -31,8 +31,8 @@ import {
 } from "@/albums/add-to-album";
 import type { BulkAction } from "@/api/types.gen";
 import { ConfirmForever } from "@/components/confirm-forever";
+import { ErrorPill } from "@/components/error-pill";
 import { Button } from "@/components/ui/button";
-import { errorMessage } from "@/errors/messages";
 import { originalUrl } from "@/lib/media";
 import { isDialogOpen, shortcutKey } from "@/lib/shortcuts";
 import { useStore } from "@/lib/store";
@@ -65,6 +65,7 @@ export function SelectionBar({ view }: { view: GridView }) {
   /** Shown while the selection is the one added to the album. */
   const [added, setAdded] = useState<{ album: ChosenAlbum; left: Selected }>();
   const [isChoosingAlbum, setIsChoosingAlbum] = useState(false);
+  const addButton = useRef<HTMLButtonElement>(null);
   const actions = barActionsOf(view);
   const hasFavoriteToggle = actions.includes("toggle_favorite");
   const hasArchiveToggle = actions.includes("toggle_archive");
@@ -227,6 +228,7 @@ export function SelectionBar({ view }: { view: GridView }) {
         return (
           <BarButton
             key={action}
+            ref={addButton}
             Icon={BookPlus}
             label={m.add_to_album()}
             disabled={isBusy}
@@ -290,6 +292,7 @@ export function SelectionBar({ view }: { view: GridView }) {
     <AddToAlbum
       open={isChoosingAlbum}
       onOpenChange={setIsChoosingAlbum}
+      returnFocus={addButton}
       onChoose={async (album) => {
         setIsChoosingAlbum(false);
         // The selection stays (design/frontend-screens.md).
@@ -357,11 +360,7 @@ export function SelectionBar({ view }: { view: GridView }) {
             role="alert"
             className="pointer-events-none absolute inset-x-0 top-[calc(100%+3.5rem)] flex justify-center px-4"
           >
-            {failure?.left === selected && (
-              <p className="rounded-full border bg-popover px-4 py-2 text-popover-foreground text-sm shadow-md">
-                {errorMessage(failure.error)}
-              </p>
-            )}
+            {failure?.left === selected && <ErrorPill error={failure.error} />}
             {added?.left === selected && (
               <AddedNotice
                 album={added.album}

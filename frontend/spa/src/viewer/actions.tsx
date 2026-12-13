@@ -12,6 +12,7 @@ import {
   type ComponentProps,
   useEffect,
   useEffectEvent,
+  useRef,
   useState,
 } from "react";
 import { createPortal } from "react-dom";
@@ -22,8 +23,8 @@ import {
 } from "@/albums/add-to-album";
 import type { BucketItem, BulkAction } from "@/api/types.gen";
 import { ConfirmForever } from "@/components/confirm-forever";
+import { ErrorPill } from "@/components/error-pill";
 import { Button } from "@/components/ui/button";
-import { errorMessage } from "@/errors/messages";
 import { leavesView, runBulk } from "@/grid/bulk";
 import { albumOf, type GridView } from "@/grid/month-query";
 import { DIALOG, shortcutKey } from "@/lib/shortcuts";
@@ -59,6 +60,7 @@ export function ViewerActions({
   /** Shown while the asset added is the open one. */
   const [added, setAdded] = useState<{ album: ChosenAlbum; id: string }>();
   const [isChoosingAlbum, setIsChoosingAlbum] = useState(false);
+  const addButton = useRef<HTMLButtonElement>(null);
   const album = albumOf(view);
 
   /**
@@ -192,6 +194,7 @@ export function ViewerActions({
           />
         )}
         <ActionButton
+          ref={addButton}
           Icon={BookPlus}
           label={m.add_to_album()}
           disabled={isDisabled}
@@ -207,6 +210,7 @@ export function ViewerActions({
           open={isChoosingAlbum}
           onOpenChange={setIsChoosingAlbum}
           container={container}
+          returnFocus={addButton}
           onChoose={async (chosen) => {
             setIsChoosingAlbum(false);
             const id = asset.id;
@@ -227,11 +231,7 @@ export function ViewerActions({
           role="alert"
           className="pointer-events-none fixed inset-x-0 top-28 z-10 flex justify-center px-4"
         >
-          {failure?.id === asset.id && (
-            <p className="rounded-full border bg-popover px-4 py-2 text-popover-foreground text-sm shadow-md">
-              {errorMessage(failure.error)}
-            </p>
-          )}
+          {failure?.id === asset.id && <ErrorPill error={failure.error} />}
           {added?.id === asset.id && (
             <AddedNotice
               album={added.album}

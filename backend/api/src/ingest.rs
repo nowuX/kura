@@ -152,11 +152,7 @@ pub async fn admit(state: &AppState, user_id: Id, declared: u64) -> Result<Reser
                     min_free_space = limits.min_free_space,
                     "an upload was refused: it would go below the free-space reserve"
                 );
-                ApiError::new(
-                    StatusCode::INSUFFICIENT_STORAGE,
-                    "server.storage_full",
-                    "The server is out of storage",
-                )
+                storage_full()
             }
         })
 }
@@ -186,13 +182,17 @@ pub async fn above_reserve(state: &AppState) -> Result<(), ApiError> {
             min_free_space,
             "a write was refused: the data disk is below the free-space reserve"
         );
-        return Err(ApiError::new(
-            StatusCode::INSUFFICIENT_STORAGE,
-            "server.storage_full",
-            "The server is out of storage",
-        ));
+        return Err(storage_full());
     }
     Ok(())
+}
+
+fn storage_full() -> ApiError {
+    ApiError::new(
+        StatusCode::INSUFFICIENT_STORAGE,
+        "server.storage_full",
+        "The server is out of storage",
+    )
 }
 
 /// Streams `body` into `staging/` while computing its BLAKE3. If the body

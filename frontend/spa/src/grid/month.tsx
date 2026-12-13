@@ -303,7 +303,7 @@ function Cell({
       onPointerEnter={(event) => {
         if (event.pointerType === "mouse") {
           selection.pointAt({ id: asset.id, month });
-          selection.showRange(isRangeKey(event));
+          selection.showRange(isRangeKey(event) && !isDialogOpen());
         }
       }}
       onPointerLeave={(event) => {

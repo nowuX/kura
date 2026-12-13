@@ -88,6 +88,7 @@ test("files dropped or chosen on an album go into it, a duplicate too", async ({
   kura,
 }) => {
   await openTimeline(page, kura);
+  await expect(page.getByText("No photos yet")).toBeVisible();
   await drop(page, ["a.jpg"]);
   await expect(thumbnails(page)).toHaveCount(1);
   await closePanel(page);
@@ -129,6 +130,7 @@ test("a duplicate in the trash goes into the album only once restored", async ({
   kura,
 }) => {
   await openTimeline(page, kura);
+  await expect(page.getByText("No photos yet")).toBeVisible();
   await drop(page, ["a.jpg"]);
   await expect(thumbnails(page)).toHaveCount(1);
   await closePanel(page);

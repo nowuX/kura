@@ -9,7 +9,7 @@ import {
   Link,
   notFound,
   Outlet,
-  useNavigate,
+  useRouter,
 } from "@tanstack/react-router";
 import {
   ArrowLeft,
@@ -18,7 +18,7 @@ import {
   Pencil,
   Trash2,
 } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   albumHeaderOptions,
   albumHeaderQueryKey,
@@ -27,7 +27,6 @@ import {
   renameAlbumMutation,
 } from "@/api/@tanstack/react-query.gen";
 import type { AlbumHeader } from "@/api/types.gen";
-import { Field } from "@/components/field";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -37,13 +36,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogFooter,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -51,7 +44,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { ApiError } from "@/errors/api-error";
-import { errorMessage, fieldMessage } from "@/errors/messages";
+import { errorMessage } from "@/errors/messages";
 import { dayRangeLabel } from "@/grid/dates";
 import { albumView } from "@/grid/month-query";
 import { SelectionContext, useNewSelection } from "@/grid/selection";
@@ -61,6 +54,7 @@ import { m } from "@/paraglide/messages";
 import { NotFound } from "@/screens/not-found";
 import { DropTarget } from "@/uploads/drop-target";
 import { Viewer } from "@/viewer/viewer";
+import { AlbumNameForm } from "./name-form";
 
 const route = getRouteApi("/shell/albums/$albumId");
 
@@ -155,6 +149,11 @@ function Album({ id }: { id: string }) {
 /** Rename and Delete, each with its dialog. */
 function AlbumMenu({ album }: { album: AlbumHeader }) {
   const [dialog, setDialog] = useState<"rename" | "delete">();
+  const button = useRef<HTMLButtonElement>(null);
+  const returnFocus = (event: Event) => {
+    event.preventDefault();
+    button.current?.focus({ preventScroll: true });
+  };
   const close = (isOpen: boolean) => {
     if (!isOpen) {
       setDialog(undefined);
@@ -166,6 +165,7 @@ function AlbumMenu({ album }: { album: AlbumHeader }) {
       <DropdownMenu modal={false}>
         <DropdownMenuTrigger asChild>
           <Button
+            ref={button}
             variant="ghost"
             size="icon"
             aria-label={m.album_menu()}
@@ -189,11 +189,13 @@ function AlbumMenu({ album }: { album: AlbumHeader }) {
         album={album}
         open={dialog === "rename"}
         onOpenChange={close}
+        onCloseAutoFocus={returnFocus}
       />
       <DeleteAlbum
         album={album}
         open={dialog === "delete"}
         onOpenChange={close}
+        onCloseAutoFocus={returnFocus}
       />
     </>
   );
@@ -203,16 +205,17 @@ function RenameAlbum({
   album,
   open,
   onOpenChange,
+  onCloseAutoFocus,
 }: {
   album: AlbumHeader;
   open: boolean;
   onOpenChange: (isOpen: boolean) => void;
+  onCloseAutoFocus: (event: Event) => void;
 }) {
   const queryClient = useQueryClient();
   const rename = useMutation({
     ...renameAlbumMutation(),
     onSuccess: () => {
-      onOpenChange(false);
       // Renaming to the same name sends no event.
       queryClient.invalidateQueries({
         queryKey: albumHeaderQueryKey({ path: { id: album.id } }),
@@ -220,7 +223,6 @@ function RenameAlbum({
       queryClient.invalidateQueries({ queryKey: listAlbumsQueryKey() });
     },
   });
-  const nameError = fieldMessage(rename.error, "name");
   return (
     <Dialog
       open={open}
@@ -229,39 +231,24 @@ function RenameAlbum({
         onOpenChange(isOpen);
       }}
     >
-      <DialogContent aria-describedby={undefined}>
+      <DialogContent
+        aria-describedby={undefined}
+        onCloseAutoFocus={onCloseAutoFocus}
+      >
         <DialogTitle>{m.rename_album()}</DialogTitle>
-        <form
-          className="grid gap-4"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const form = new FormData(event.currentTarget);
-            rename.mutate({
-              path: { id: album.id },
-              body: { name: String(form.get("name")) },
-            });
-          }}
-        >
-          <Field
-            label={m.album_name()}
-            error={nameError}
-            name="name"
-            defaultValue={album.name}
-            autoComplete="off"
-            required
-          />
-          {rename.isError && nameError === undefined && (
-            <p role="alert" className="text-destructive text-sm">
-              {errorMessage(rename.error)}
-            </p>
-          )}
-          <DialogFooter>
-            <DialogClose>{m.cancel()}</DialogClose>
-            <Button type="submit" disabled={rename.isPending}>
-              {m.save()}
-            </Button>
-          </DialogFooter>
-        </form>
+        <AlbumNameForm
+          defaultValue={album.name}
+          error={rename.error}
+          submitLabel={m.save()}
+          isDisabled={rename.isPending}
+          onSubmit={(name) =>
+            rename.mutate(
+              { path: { id: album.id }, body: { name } },
+              // Not if it was closed meanwhile: another may be open.
+              { onSuccess: () => onOpenChange(false) },
+            )
+          }
+        />
       </DialogContent>
     </Dialog>
   );
@@ -272,18 +259,28 @@ function DeleteAlbum({
   album,
   open,
   onOpenChange,
+  onCloseAutoFocus,
 }: {
   album: AlbumHeader;
   open: boolean;
   onOpenChange: (isOpen: boolean) => void;
+  onCloseAutoFocus: (event: Event) => void;
 }) {
   const queryClient = useQueryClient();
-  const navigate = useNavigate();
+  const router = useRouter();
   const remove = useMutation({
     ...deleteAlbumMutation(),
     onSuccess: async () => {
-      // Left first, so the page never asks for the album it no longer has.
-      await navigate({ to: "/albums", replace: true });
+      // Left first, so the page never asks for the album it no longer has;
+      // unless the user already did, or is leaving.
+      if (
+        router.matchRoute(
+          { to: "/albums/$albumId", params: { albumId: album.id } },
+          { fuzzy: true, pending: router.state.status === "pending" },
+        )
+      ) {
+        await router.navigate({ to: "/albums", replace: true });
+      }
       queryClient.removeQueries({
         queryKey: albumHeaderQueryKey({ path: { id: album.id } }),
       });
@@ -298,7 +295,7 @@ function DeleteAlbum({
         onOpenChange(isOpen);
       }}
     >
-      <AlertDialogContent>
+      <AlertDialogContent onCloseAutoFocus={onCloseAutoFocus}>
         <AlertDialogTitle>
           {m.delete_album_confirm({ name: album.name })}
         </AlertDialogTitle>

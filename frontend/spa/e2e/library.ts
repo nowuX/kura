@@ -109,6 +109,15 @@ export function twoYears(count: number) {
   );
 }
 
+/** Holds what waits for `held` until `release` is called. */
+export function gate() {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { held, release };
+}
+
 /** Lets the test send the events, instead of `api`. */
 export async function mockEvents(page: Page) {
   await page.addInitScript({
@@ -123,12 +132,16 @@ export async function mockEvents(page: Page) {
       };
     `,
   });
-  return (name: string, month: string, id: string) => {
-    const data = JSON.stringify({ assets: [{ id, capture_month: month }] });
-    return page.evaluate(
-      `events.dispatchEvent(new MessageEvent(${JSON.stringify(name)}, { data: ${JSON.stringify(data)} }))`,
-    );
-  };
+  return (name: string, month: string, id: string) =>
+    sendEvent(page, name, { assets: [{ id, capture_month: month }] });
+}
+
+/** Sends an event of any kind, once `mockEvents` took the stream's place. */
+export function sendEvent(page: Page, name: string, data: unknown) {
+  const init = JSON.stringify({ data: JSON.stringify(data) });
+  return page.evaluate(
+    `events.dispatchEvent(new MessageEvent(${JSON.stringify(name)}, ${init}))`,
+  );
 }
 
 export async function openTimeline(page: Page, url: string) {

@@ -1084,10 +1084,12 @@ async fn a_user_has_at_most_a_hundred_thousand_album_entries() {
         .await;
     assert_eq!(status, StatusCode::CREATED);
     let theirs: Id = body["id"].as_str().expect("id").parse().expect("an id");
+    let their_asset = instance.upload_as(&other, "plain.jpg").await;
     let (status, _) = instance
-        .album_bulk_as(&other, "album_add", theirs, &[])
+        .album_bulk_as(&other, "album_add", theirs, &[their_asset])
         .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(status, StatusCode::NO_CONTENT, "the cap is of each user");
+    assert_eq!(instance.entries(theirs).await, [their_asset]);
     assert_eq!(
         instance.album_bulk("album_remove", album, &[second]).await,
         StatusCode::NO_CONTENT,

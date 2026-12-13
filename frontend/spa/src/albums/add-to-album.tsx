@@ -1,7 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Plus } from "lucide-react";
-import { useEffect, useEffectEvent, useState } from "react";
+import {
+  type RefObject,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from "react";
 import {
   createAlbumMutation,
   listAlbumsOptions,
@@ -37,19 +43,41 @@ export function AddToAlbum({
   open,
   onOpenChange,
   container,
+  returnFocus,
   onChoose,
 }: {
   open: boolean;
   onOpenChange: (isOpen: boolean) => void;
   /** Where it goes instead of the body, such as over the viewer. */
   container?: HTMLElement;
+  /** The button that opened it, which takes the focus back. */
+  returnFocus: RefObject<HTMLButtonElement | null>;
   onChoose: (album: ChosenAlbum) => void;
 }) {
+  const mustReturnFocus = useRef(false);
+  const passFocus = () => {
+    const button = returnFocus.current;
+    // Disabled while the assets are added: it takes the focus after.
+    if (!mustReturnFocus.current || !button || button.disabled) {
+      return;
+    }
+    mustReturnFocus.current = false;
+    // Unless it went elsewhere meanwhile.
+    if (document.activeElement === document.body) {
+      button.focus({ preventScroll: true });
+    }
+  };
+  useEffect(passFocus);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         container={container}
         aria-describedby={undefined}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          mustReturnFocus.current = true;
+          passFocus();
+        }}
         className="max-h-[calc(100dvh-2rem)] grid-rows-[auto_auto_minmax(0,1fr)_auto]"
       >
         <DialogTitle>{m.add_to_album()}</DialogTitle>
@@ -69,9 +97,8 @@ function Choice({ onChoose }: { onChoose: (album: ChosenAlbum) => void }) {
   const [text, setText] = useState("");
   const create = useMutation({
     ...createAlbumMutation(),
-    onSuccess: ({ id, name }) => {
+    onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: listAlbumsQueryKey() });
-      onChoose({ id, name });
     },
   });
   const typed = text.trim();
@@ -79,17 +106,28 @@ function Choice({ onChoose }: { onChoose: (album: ChosenAlbum) => void }) {
   const shown = items.filter((album) => matches(album.name, typed));
   // The server decides: a name it folds differently still answers taken.
   const same = items.find((album) => key(album.name) === key(typed));
-  const canCreate = typed !== "" && same === undefined;
+  const canCreate =
+    albums.data !== undefined && typed !== "" && same === undefined;
+  const createTyped = () =>
+    // `api` trims it, and refuses what trimming here would hide.
+    create.mutate(
+      { body: { name: text } },
+      // Not once the dialog is closed, unlike the one above.
+      { onSuccess: ({ id, name }) => onChoose({ id, name }) },
+    );
   return (
     <>
       <form
         className="grid gap-2"
         onSubmit={(event) => {
           event.preventDefault();
+          if (create.isPending) {
+            return;
+          }
           if (same) {
             onChoose(same);
-          } else if (canCreate && !create.isPending) {
-            create.mutate({ body: { name: typed } });
+          } else if (canCreate) {
+            createTyped();
           }
         }}
       >
@@ -97,6 +135,7 @@ function Choice({ onChoose }: { onChoose: (album: ChosenAlbum) => void }) {
           aria-label={m.album_search()}
           placeholder={m.album_search()}
           value={text}
+          readOnly={create.isPending}
           onChange={(event) => {
             setText(event.target.value);
             create.reset();
@@ -115,7 +154,7 @@ function Choice({ onChoose }: { onChoose: (album: ChosenAlbum) => void }) {
           <button
             type="button"
             disabled={create.isPending}
-            onClick={() => create.mutate({ body: { name: typed } })}
+            onClick={createTyped}
             className={OPTION}
           >
             <span className="flex size-10 shrink-0 items-center justify-center rounded-md bg-muted">
@@ -128,7 +167,7 @@ function Choice({ onChoose }: { onChoose: (album: ChosenAlbum) => void }) {
         )}
         {albums.isPending ? (
           <Loading />
-        ) : albums.isError ? (
+        ) : albums.data === undefined ? (
           <ErrorNotice error={albums.error} onRetry={() => albums.refetch()} />
         ) : items.length === 0 ? (
           !canCreate && (
@@ -140,7 +179,11 @@ function Choice({ onChoose }: { onChoose: (album: ChosenAlbum) => void }) {
           <ul aria-label={m.nav_albums()}>
             {shown.map((album) => (
               <li key={album.id}>
-                <AlbumOption album={album} onChoose={onChoose} />
+                <AlbumOption
+                  album={album}
+                  disabled={create.isPending}
+                  onChoose={onChoose}
+                />
               </li>
             ))}
           </ul>
@@ -155,13 +198,20 @@ const OPTION =
 
 function AlbumOption({
   album,
+  disabled,
   onChoose,
 }: {
   album: AlbumItem;
+  disabled: boolean;
   onChoose: (album: ChosenAlbum) => void;
 }) {
   return (
-    <button type="button" onClick={() => onChoose(album)} className={OPTION}>
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={() => onChoose(album)}
+      className={OPTION}
+    >
       <span className="size-10 shrink-0 [&>div]:rounded-md [&_svg]:size-5">
         <Cover album={album} />
       </span>
@@ -175,9 +225,9 @@ function AlbumOption({
   );
 }
 
-/** How the field compares names: NFC, ignoring case. */
+/** How the field compares names: NFC, ignoring case, the same in any locale. */
 function key(name: string): string {
-  return name.normalize("NFC").toLocaleLowerCase();
+  return name.normalize("NFC").toLowerCase();
 }
 
 function matches(name: string, typed: string): boolean {

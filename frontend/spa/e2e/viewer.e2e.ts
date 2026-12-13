@@ -4,6 +4,7 @@ import type { Asset } from "../src/api/types.gen";
 import { expect, photos, signIn, test } from "./instance";
 import {
   asset,
+  gate,
   generate,
   mockEvents,
   mockLibrary,
@@ -445,6 +446,51 @@ test("photos that come in do not change the one on screen", async ({
   await add("2025-12", "2025-12-newer");
   await page.keyboard.press("ArrowLeft");
   await expect(preview(page, "2025-12-newer")).toBeVisible();
+});
+
+test("a photo that leaves gives way to the next, whatever month is fetched last", async ({
+  page,
+  kura,
+}) => {
+  const sendEvent = await mockEvents(page);
+  const months = [
+    { month: "2025-12", count: 1 },
+    { month: "2025-11", count: 3 },
+  ];
+  const asked: string[] = [];
+  let held: Promise<void> | undefined;
+  await mockLibrary(page, {
+    months,
+    answer: async (_, month) => {
+      asked.push(month);
+      if (month === "2025-11") {
+        await held;
+      }
+      return false;
+    },
+  });
+  // From a link, so the grid under it does not follow the months either.
+  await openLink(page, kura, "/photos/2025-12-0");
+  await expect(preview(page, "2025-12-0")).toBeVisible();
+  await expect.poll(() => asked).toContain("2025-11");
+  await viewer(page).getByRole("button", { name: "Add to album" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add to album" });
+  await expect(dialog).toBeVisible();
+
+  const november = gate();
+  held = november.held;
+  asked.length = 0;
+  await sendEvent("asset.updated", "2025-11", "2025-11-0");
+  await expect.poll(() => asked).toContain("2025-11");
+  months.shift();
+  await sendEvent("asset.removed", "2025-12", "2025-12-0");
+  await expect.poll(() => asked).toContain("2025-12");
+  // The album was being chosen for the one that left.
+  await expect(dialog).toBeHidden();
+  november.release();
+  await expect(preview(page, "2025-11-0")).toBeVisible();
+  await expect(page).toHaveURL(`${kura}/photos/2025-11-0`);
+  await expect(dialog).toBeHidden();
 });
 
 test("a preview that failed is tried again when the connection returns", async ({

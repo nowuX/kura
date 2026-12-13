@@ -74,6 +74,7 @@ test("an album made from the timeline takes dropped files, a duplicate too, and 
 }) => {
   test.slow();
   await setUpOwner(page, stack);
+  await expect(page.getByText("No photos yet")).toBeVisible();
   await drop(page, ["a.jpg", "b.jpg"]);
   await expect(thumbnails(page)).toHaveCount(2, { timeout: 30_000 });
   await closePanel(page);
@@ -94,6 +95,7 @@ test("an album made from the timeline takes dropped files, a duplicate too, and 
   await page.getByRole("link", { name: "Added to «Trip»" }).click();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Trip");
   await expect(header(page)).toContainText("1 item");
+  await expect(thumbnails(page)).toHaveCount(1);
   const album = page.url().split("/").at(-1);
 
   // A new file and both already present: the one outside the album joins it.

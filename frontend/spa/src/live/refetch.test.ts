@@ -5,6 +5,7 @@ import {
 } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
+  albumHeaderOptions,
   albumHeaderQueryKey,
   detailQueryKey,
 } from "@/api/@tanstack/react-query.gen";
@@ -104,6 +105,24 @@ test("an event during the first load is not lost", async () => {
   await vi.waitFor(() => expect(answers).toHaveLength(1));
   createRefetch(queryClient).assets(event("2025-12"));
   answers[0]?.give();
+  await vi.waitFor(() => expect(answers).toHaveLength(2));
+  answers[1]?.give();
+  await settle();
+  expect(answers).toHaveLength(2);
+});
+
+test("an event while a route's loader asks is followed by one more, once shown", async () => {
+  const options = albumHeaderOptions({ path: { id: "0193" } });
+  const loading = queryClient.ensureQueryData(options);
+  await vi.waitFor(() => expect(answers).toHaveLength(1));
+  // No component reads it yet.
+  createRefetch(queryClient).assets(event("2025-12"));
+  // The event waits, without keeping the answer from coming.
+  await new Promise((resolve) => setTimeout(resolve));
+  answers[0]?.give();
+  await loading;
+  expect(answers).toHaveLength(1);
+  new QueryObserver(queryClient, options).subscribe(() => {});
   await vi.waitFor(() => expect(answers).toHaveLength(2));
   answers[1]?.give();
   await settle();

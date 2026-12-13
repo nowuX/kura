@@ -5,9 +5,8 @@ on:
     # Tags run it from release.yml.
     branches: ["**"]
     paths-ignore: &docs
-      # Only read by people: the spec, the prompts and the other Markdown files.
+      # Only read by people: the spec and the other Markdown files.
       - "design/**"
-      - ".dev/**"
       - "**.md"
   pull_request:
     paths-ignore: *docs

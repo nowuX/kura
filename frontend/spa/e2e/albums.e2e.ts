@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import { expect, photos, signIn, test } from "./instance";
+import { gate } from "./library";
 
 const PLAIN = join(
   import.meta.dirname,
@@ -131,6 +132,35 @@ test("the create dialog marks the name errors of the server", async ({
     "false",
   );
   await expect(dialog(page).getByRole("alert")).toHaveCount(0);
+});
+
+test("closed while it creates, the create dialog does not open the album", async ({
+  page,
+  kura,
+}) => {
+  await open(page, kura);
+  await page.goto(`${kura}/albums`);
+  const { held, release } = gate();
+  await page.route("**/api/v1/albums", async (route) => {
+    if (route.request().method() === "POST") {
+      await held;
+    }
+    await route.fallback();
+  });
+  await page.getByRole("button", { name: "Create album" }).click();
+  await dialog(page).getByLabel("Name").fill("Trip");
+  const create = dialog(page).getByRole("button", {
+    name: "Create",
+    exact: true,
+  });
+  await create.click();
+  await expect(create).toBeDisabled();
+  await dialog(page).getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog(page)).toBeHidden();
+  release();
+  await expect(card(page, "Trip")).toBeVisible();
+  await page.waitForTimeout(500);
+  await expect(page).toHaveURL(`${kura}/albums`);
 });
 
 test("cards follow other devices and the changes of their assets", async ({

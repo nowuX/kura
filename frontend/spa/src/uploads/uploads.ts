@@ -184,8 +184,13 @@ export function createUploads(
     return ((sentBytes() - first.bytes) * 1000) / span;
   };
 
+  // A restore too: what it restores then goes into its album.
   const busy = () =>
-    queue.length > 0 || sending.size > 0 || toAdd.length > 0 || isAdding;
+    queue.length > 0 ||
+    sending.size > 0 ||
+    toAdd.length > 0 ||
+    isAdding ||
+    [...inTrash.values()].some(({ isRestoring }) => isRestoring);
 
   const read = (speed?: number): UploadsState => ({
     queued: queue.length,
@@ -494,7 +499,7 @@ export function createUploads(
       bulk({ body: { action: "restore", ids: [assetId] }, throwOnError: true })
         .then(
           () => {
-            // Gone if the panel was closed meanwhile.
+            // None left after signing out.
             for (const upload of [...inTrash.values()]) {
               if (upload.assetId === assetId) {
                 inTrash.delete(upload.id);

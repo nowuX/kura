@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./instance";
-import { mockLibrary, openTimeline, thumbnails } from "./library";
+import { gate, mockLibrary, openTimeline, thumbnails } from "./library";
 
 const PLAIN = join(
   import.meta.dirname,
@@ -263,4 +263,39 @@ test("a big selection goes in batches, and a failed one stays selected", async (
     { album, count: 500 },
     { album, count: 500 },
   ]);
+});
+
+test("leaving while it adds, the user is not taken to the album", async ({
+  page,
+  kura,
+}) => {
+  await openTimeline(page, kura);
+  const [first] = await upload(page, kura, ["a.jpg"]);
+  const album = await createAlbum(page, kura, "Trip");
+  await page.goto(`${kura}/albums/${album}/add`);
+  await cell(page, first).click();
+  const { held, release } = gate();
+  await page.route("**/api/v1/assets/bulk", async (route) => {
+    await held;
+    await route.fallback();
+  });
+  await add(page).click();
+  await expect(add(page)).toBeDisabled();
+  await page
+    .getByRole("navigation", { name: "Main" })
+    .getByRole("link", { name: "Favorites" })
+    .click();
+  await expect(page).toHaveURL(`${kura}/favorites`);
+  // Back, the screen is another one, which the first must not close.
+  await page.goBack();
+  await expect(bar(page)).toContainText("0 selected");
+  const answer = page.waitForResponse("**/api/v1/assets/bulk");
+  release();
+  await answer;
+  // Long enough for what must not happen.
+  await page.waitForTimeout(500);
+  await expect(page).toHaveURL(`${kura}/albums/${album}/add`);
+  expect(
+    await ids(page, `${kura}/api/v1/timeline/buckets?album=${album}`),
+  ).toEqual([first]);
 });

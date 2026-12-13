@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import { expect, photos, signIn, test } from "./instance";
+import { gate } from "./library";
 
 const PLAIN = join(
   import.meta.dirname,
@@ -169,13 +170,11 @@ test("from the bar, the dialog finds an album or creates one from the name typed
   await expect(dialog(page)).toBeHidden();
   await expect(bar(page)).toContainText("2 selected");
   const notice = page.getByRole("link", { name: "Added to «Summer trip»" });
-  await expect(notice).toBeVisible();
+  // It stays while pointed at, and goes after a few seconds.
+  await notice.hover();
   expect(await albumIds(page, kura, "Summer trip")).toEqual(
     new Set([first, second]),
   );
-
-  // It stays while pointed at, and goes after a few seconds.
-  await notice.hover();
   await page.waitForTimeout(6000);
   await expect(notice).toBeVisible();
   await page.mouse.move(0, 0);
@@ -193,12 +192,18 @@ test("from the bar, the dialog finds an album or creates one from the name typed
   ]);
   await search(page).fill("beach");
   await search(page).press("Enter");
+  // Once the photos are added, the button can take the focus back.
+  await expect(
+    bar(page).getByRole("button", { name: "Add to album" }),
+  ).toBeFocused();
   await expect(bar(page)).toContainText("3 selected");
   await expect(thumbnails(page)).toHaveCount(3);
+  const added = page.getByRole("link", { name: "Added to «Beach»" });
+  await added.hover();
   expect(await albumIds(page, kura, "Beach")).toEqual(
     new Set([first, second, third]),
   );
-  await page.getByRole("link", { name: "Added to «Beach»" }).click();
+  await added.click();
   await expect(page).toHaveURL(/\/albums\/[0-9a-f-]{36}$/);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Beach");
   await expect(header(page)).toContainText("3 items");
@@ -249,6 +254,73 @@ test("with no albums the field creates the first, a taken name says so, and the 
   ).toHaveCount(0);
 });
 
+test("closed while it creates the album, it adds nothing", async ({
+  page,
+  kura,
+}) => {
+  await open(page, kura);
+  const [first] = await upload(page, kura, ["a.jpg"]);
+  await select(page, first);
+  const button = bar(page).getByRole("button", { name: "Add to album" });
+  for (const [name, close] of [
+    ["Trip", () => page.keyboard.press("Escape")],
+    [
+      "Beach",
+      () => dialog(page).getByRole("button", { name: "Cancel" }).click(),
+    ],
+  ] as const) {
+    const { held, release } = gate();
+    await page.route("**/api/v1/albums", async (route) => {
+      if (route.request().method() === "POST") {
+        await held;
+      }
+      await route.fallback();
+    });
+    await button.click();
+    await search(page).fill(name);
+    await dialog(page)
+      .getByRole("button", { name: `Create «${name}»` })
+      .click();
+    await expect(search(page)).not.toBeEditable();
+    await close();
+    await expect(dialog(page)).toBeHidden();
+    await expect(button).toBeFocused();
+    const created = page.waitForResponse(
+      (answer) => answer.request().method() === "POST",
+    );
+    release();
+    await created;
+    // Long enough for what must not happen.
+    await page.waitForTimeout(500);
+    await expect(page.getByRole("link", { name: /^Added to/ })).toHaveCount(0);
+    expect(await albumIds(page, kura, name)).toEqual(new Set());
+    await page.unroute("**/api/v1/albums");
+  }
+});
+
+test("a new album is offered only once the list says none has the name", async ({
+  page,
+  kura,
+}) => {
+  await open(page, kura);
+  const [first] = await upload(page, kura, ["a.jpg"]);
+  await createAlbum(page, kura, "Trip");
+  const { held, release } = gate();
+  await page.route("**/api/v1/albums", async (route) => {
+    await held;
+    await route.fallback();
+  });
+  await select(page, first);
+  await bar(page).getByRole("button", { name: "Add to album" }).click();
+  await search(page).fill("trip");
+  await expect(dialog(page).getByRole("status")).toBeVisible();
+  const create = dialog(page).getByRole("button", { name: /^Create/ });
+  await expect(create).toHaveCount(0);
+  release();
+  await expect(listed(page)).toHaveText([/^Trip/]);
+  await expect(create).toHaveCount(0);
+});
+
 test("a failed add says why and keeps the selection", async ({
   page,
   kura,
@@ -284,6 +356,9 @@ test("from the viewer, the photo goes into an album and stays open", async ({
   await page.keyboard.press("Escape");
   await expect(dialog(page)).toBeHidden();
   await expect(viewer(page)).toBeVisible();
+  await expect(
+    viewer(page).getByRole("button", { name: "Add to album" }),
+  ).toBeFocused();
 
   await viewer(page).getByRole("button", { name: "Add to album" }).click();
   // Typed over the viewer, the space and the arrows stay in the field.
@@ -292,6 +367,9 @@ test("from the viewer, the photo goes into an album and stays open", async ({
   await page.keyboard.press("ArrowRight");
   await page.keyboard.type("p");
   await expect(search(page)).toHaveValue("Summer trip");
+  await expect(
+    dialog(page).getByRole("button", { name: "Create «Summer trip»" }),
+  ).toBeVisible();
   await page.keyboard.press("Enter");
   await expect(dialog(page)).toBeHidden();
   await expect(page).toHaveURL(`${kura}/photos/${first}`);

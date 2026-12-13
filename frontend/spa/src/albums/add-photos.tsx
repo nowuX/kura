@@ -1,12 +1,12 @@
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { getRouteApi, useRouter } from "@tanstack/react-router";
 import { Check, X } from "lucide-react";
-import { useContext, useEffect, useEffectEvent, useState } from "react";
+import { useContext, useEffect, useEffectEvent, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { albumHeaderOptions } from "@/api/@tanstack/react-query.gen";
+import { ErrorPill } from "@/components/error-pill";
 import { Button } from "@/components/ui/button";
 import { ApiError } from "@/errors/api-error";
-import { errorMessage } from "@/errors/messages";
 import { runBulk } from "@/grid/bulk";
 import {
   type Selected,
@@ -65,6 +65,13 @@ function PickBar({ id, name }: { id: string; name: string }) {
   const selection = useSelection();
   const selected = useStore(selection.store);
   const [isBusy, setIsBusy] = useState(false);
+  const isMounted = useRef(false);
+  useEffect(() => {
+    isMounted.current = true;
+    return () => {
+      isMounted.current = false;
+    };
+  }, []);
   /** Shown while the selection is the one left when it failed. */
   const [failure, setFailure] = useState<{ error: unknown; left: Selected }>();
 
@@ -93,7 +100,10 @@ function PickBar({ id, name }: { id: string; name: string }) {
         (batch) => selection.deselect(batch),
         id,
       );
-      back();
+      // Not once the user left, or is leaving, for another screen.
+      if (isMounted.current && router.state.status === "idle") {
+        back();
+      }
     } catch (error) {
       setFailure({ error, left: selection.store.get() });
     } finally {
@@ -150,11 +160,7 @@ function PickBar({ id, name }: { id: string; name: string }) {
         role="alert"
         className="pointer-events-none absolute inset-x-0 top-[calc(100%+3.5rem)] flex justify-center px-4"
       >
-        {failure?.left === selected && (
-          <p className="rounded-full border bg-popover px-4 py-2 text-popover-foreground text-sm shadow-md">
-            {errorMessage(failure.error)}
-          </p>
-        )}
+        {failure?.left === selected && <ErrorPill error={failure.error} />}
       </div>
     </>,
     slot,

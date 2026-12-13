@@ -715,6 +715,8 @@ test("a duplicate in the trash goes into the album once restored from the panel"
   uploads.restore(uploads.store.get().inTrash[0]?.id ?? 0);
   await settle();
   expect(requests[0]?.body).toEqual({ action: "restore", ids: ["t1"] });
+  // Not ended: the panel cannot be closed, which would forget the album.
+  expect(uploads.store.get().isBusy).toBe(true);
   requests[0]?.answer();
   await settle();
   expect(requests[1]?.body).toEqual({
@@ -730,4 +732,20 @@ test("a duplicate in the trash goes into the album once restored from the panel"
     presentAdded: 1,
     isBusy: false,
   });
+});
+
+test("a file tried again still goes into its album", async () => {
+  const requests = albumServer();
+  const uploads = create();
+  uploads.add(files(1), "al1");
+  await settle();
+  sent[0]?.reject(new ApiError(500, []));
+  await settle();
+  uploads.retry(uploads.store.get().failed.map(({ id }) => id));
+  await settle();
+  sent[1]?.resolve("n1");
+  await settle();
+  expect(requests.map(({ body }) => body)).toEqual([
+    { action: "album_add", ids: ["n1"], album: "al1" },
+  ]);
 });
