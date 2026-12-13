@@ -710,6 +710,37 @@ async fn counts_dates_and_cover_show_only_what_is_not_trashed() {
 }
 
 #[tokio::test]
+async fn each_listed_album_has_its_own_newest_cover_by_capture_date() {
+    let instance = Instance::new().await;
+    let both = instance.create("both").await;
+    let single = instance.create("single").await;
+    let empty = instance.create("empty").await;
+    // Uploaded first, so its id is the lowest, but taken last.
+    let taken_last = instance.upload("plain.jpg").await;
+    instance.complete(b"taken last").await;
+    let taken_first = instance.upload("plain.png").await;
+    instance.complete(b"taken first").await;
+    let newest = "2024-05-01T00:00:00.000";
+    let oldest = "2023-01-01T00:00:00.000";
+    instance.put(both, taken_first, oldest).await;
+    instance.put(both, taken_last, newest).await;
+    instance.put(single, taken_first, oldest).await;
+
+    let albums = instance.list().await;
+    let cover_of = |id: Id| {
+        let id = id.to_string();
+        let album = albums
+            .iter()
+            .find(|album| album["id"] == id.as_str())
+            .expect("the album is listed");
+        album["cover"]["asset_id"].as_str().map(str::to_owned)
+    };
+    assert_eq!(cover_of(both), Some(taken_last.to_string()));
+    assert_eq!(cover_of(single), Some(taken_first.to_string()));
+    assert_eq!(cover_of(empty), None, "no assets");
+}
+
+#[tokio::test]
 async fn album_writes_need_the_sites_origin() {
     let instance = Instance::new().await;
     let request = Request::post("/api/v1/albums")

@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "WITH visible AS (\n                   SELECT e.album_id, a.id, a.captured_at, c.thumb_key\n                   FROM albums al\n                   JOIN album_entries e ON e.album_id = al.id\n                   JOIN assets a ON a.id = e.asset_id\n                   JOIN contents c ON c.hash = a.content_hash\n                   WHERE al.user_id = ?1 AND (?2 IS NULL OR al.id = ?2)\n                     AND a.trashed_at IS NULL AND a.purging = 0\n               ),\n               counted AS (\n                   SELECT album_id, COUNT(*) AS item_count,\n                          MIN(captured_at) AS first_captured, MAX(captured_at) AS last_captured\n                   FROM visible GROUP BY album_id\n               ),\n               covers AS (\n                   SELECT album_id, id, thumb_key,\n                          ROW_NUMBER() OVER (PARTITION BY album_id ORDER BY captured_at DESC, id DESC)\n                              AS place\n                   FROM visible WHERE thumb_key IS NOT NULL\n               )\n               SELECT al.id AS \"id: Vec<u8>\", al.name, al.user_id AS \"owner_id: Vec<u8>\",\n                      u.name AS owner_name, al.changed_at,\n                      COALESCE(n.item_count, 0) AS \"item_count!: i64\",\n                      n.first_captured AS \"first_captured?: String\",\n                      n.last_captured AS \"last_captured?: String\",\n                      cv.id AS \"cover_id?: Vec<u8>\", cv.thumb_key AS \"cover_key?: String\"\n               FROM albums al\n               JOIN users u ON u.id = al.user_id\n               LEFT JOIN counted n ON n.album_id = al.id\n               LEFT JOIN covers cv ON cv.album_id = al.id AND cv.place = 1\n               WHERE al.user_id = ?1 AND (?2 IS NULL OR al.id = ?2)\n               ORDER BY al.changed_at DESC, al.id DESC",
+  "query": "WITH visible AS MATERIALIZED (\n                   SELECT e.album_id, a.id, a.captured_at, a.content_hash\n                   FROM albums al\n                   JOIN album_entries e ON e.album_id = al.id\n                   JOIN assets a ON a.id = e.asset_id\n                   WHERE al.user_id = ?1 AND (?2 IS NULL OR al.id = ?2)\n                     AND a.trashed_at IS NULL AND a.purging = 0\n               ),\n               counted AS (\n                   SELECT album_id, COUNT(*) AS item_count,\n                          MIN(captured_at) AS first_captured, MAX(captured_at) AS last_captured\n                   FROM visible GROUP BY album_id\n               )\n               SELECT al.id AS \"id: Vec<u8>\", al.name, al.user_id AS \"owner_id: Vec<u8>\",\n                      u.name AS owner_name, al.changed_at,\n                      COALESCE(n.item_count, 0) AS \"item_count!: i64\",\n                      n.first_captured AS \"first_captured?: String\",\n                      n.last_captured AS \"last_captured?: String\",\n                      cv.id AS \"cover_id?: Vec<u8>\", c.thumb_key AS \"cover_key?: String\"\n               FROM albums al\n               JOIN users u ON u.id = al.user_id\n               LEFT JOIN counted n ON n.album_id = al.id\n               LEFT JOIN assets cv ON cv.id = (\n                   SELECT newest.id\n                   FROM (\n                       SELECT v.id, v.content_hash FROM visible v WHERE v.album_id = al.id\n                       ORDER BY v.captured_at DESC, v.id DESC LIMIT -1\n                   ) newest\n                   CROSS JOIN contents t ON t.hash = newest.content_hash\n                   WHERE t.thumb_key IS NOT NULL LIMIT 1\n               )\n               LEFT JOIN contents c ON c.hash = cv.content_hash\n               WHERE al.user_id = ?1 AND (?2 IS NULL OR al.id = ?2)\n               ORDER BY al.changed_at DESC, al.id DESC",
   "describe": {
     "columns": [
       {
@@ -67,13 +67,13 @@
       {
         "name": "first_captured?: String",
         "ordinal": 6,
-        "type_info": "Text",
+        "type_info": "Null",
         "origin": "Expression"
       },
       {
         "name": "last_captured?: String",
         "ordinal": 7,
-        "type_info": "Text",
+        "type_info": "Null",
         "origin": "Expression"
       },
       {
@@ -115,5 +115,5 @@
       true
     ]
   },
-  "hash": "013a0723464e400d61bf7b7584af9cb8b7510fa1427a5db77d5fa6197e70c7b1"
+  "hash": "ed9872644a4cb187fa3d435b7749c747cc2d3901c03d80dd36bd0aa5a914a762"
 }

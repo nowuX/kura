@@ -150,13 +150,16 @@ impl Repository {
     ) -> Result<Vec<Album>, sqlx::Error> {
         let user_id = user_id.as_bytes().as_slice();
         let album_id = album_id.map(|id| id.as_bytes().to_vec());
+        // Every request shares the readers, so this reads each entry once and
+        // looks for thumbnails from the newest asset back, stopping at the
+        // first. SQLite drops a subquery's order without a `LIMIT` and may
+        // swap the tables of a plain join.
         let rows = sqlx::query!(
-            r#"WITH visible AS (
-                   SELECT e.album_id, a.id, a.captured_at, c.thumb_key
+            r#"WITH visible AS MATERIALIZED (
+                   SELECT e.album_id, a.id, a.captured_at, a.content_hash
                    FROM albums al
                    JOIN album_entries e ON e.album_id = al.id
                    JOIN assets a ON a.id = e.asset_id
-                   JOIN contents c ON c.hash = a.content_hash
                    WHERE al.user_id = ?1 AND (?2 IS NULL OR al.id = ?2)
                      AND a.trashed_at IS NULL AND a.purging = 0
                ),
@@ -164,23 +167,26 @@ impl Repository {
                    SELECT album_id, COUNT(*) AS item_count,
                           MIN(captured_at) AS first_captured, MAX(captured_at) AS last_captured
                    FROM visible GROUP BY album_id
-               ),
-               covers AS (
-                   SELECT album_id, id, thumb_key,
-                          ROW_NUMBER() OVER (PARTITION BY album_id ORDER BY captured_at DESC, id DESC)
-                              AS place
-                   FROM visible WHERE thumb_key IS NOT NULL
                )
                SELECT al.id AS "id: Vec<u8>", al.name, al.user_id AS "owner_id: Vec<u8>",
                       u.name AS owner_name, al.changed_at,
                       COALESCE(n.item_count, 0) AS "item_count!: i64",
                       n.first_captured AS "first_captured?: String",
                       n.last_captured AS "last_captured?: String",
-                      cv.id AS "cover_id?: Vec<u8>", cv.thumb_key AS "cover_key?: String"
+                      cv.id AS "cover_id?: Vec<u8>", c.thumb_key AS "cover_key?: String"
                FROM albums al
                JOIN users u ON u.id = al.user_id
                LEFT JOIN counted n ON n.album_id = al.id
-               LEFT JOIN covers cv ON cv.album_id = al.id AND cv.place = 1
+               LEFT JOIN assets cv ON cv.id = (
+                   SELECT newest.id
+                   FROM (
+                       SELECT v.id, v.content_hash FROM visible v WHERE v.album_id = al.id
+                       ORDER BY v.captured_at DESC, v.id DESC LIMIT -1
+                   ) newest
+                   CROSS JOIN contents t ON t.hash = newest.content_hash
+                   WHERE t.thumb_key IS NOT NULL LIMIT 1
+               )
+               LEFT JOIN contents c ON c.hash = cv.content_hash
                WHERE al.user_id = ?1 AND (?2 IS NULL OR al.id = ?2)
                ORDER BY al.changed_at DESC, al.id DESC"#,
             user_id,
