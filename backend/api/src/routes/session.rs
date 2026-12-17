@@ -1,8 +1,9 @@
 //! Signing in and out (design/api.md, "Session and server").
 
-use std::fmt;
+use std::{fmt, time::Instant};
 
 use axum::{
+    Extension,
     extract::State,
     response::{IntoResponse, Response},
 };
@@ -19,6 +20,7 @@ use crate::{
         token::{Secret, clearing_cookie, session_cookie},
     },
     app::AppState,
+    client_ip::ClientIp,
     error::ApiError,
     extract::Json,
     names,
@@ -59,12 +61,15 @@ impl fmt::Debug for LoginRequest {
 
 /// Signs in. Wrong user name, wrong password and an inactive user all answer
 /// the same `401 auth.invalid_credentials` in the same time: an unknown or
-/// inactive user is checked against a fixed dummy hash.
+/// inactive user is checked against a fixed dummy hash. Each of those counts
+/// as a failed sign-in for the name as typed and the client's IP, whose waits
+/// and locks answer before any password hashing.
 ///
 /// # Errors
 ///
 /// `400 request.invalid`, `401 auth.invalid_credentials`, `403
-/// request.origin_invalid`, `429 auth.busy` or `500 server.internal`.
+/// request.origin_invalid`, `429 auth.too_many_attempts`, `auth.locked` or
+/// `auth.busy`, or `500 server.internal`.
 #[utoipa::path(
     post,
     path = "/api/v1/auth/login",
@@ -74,11 +79,12 @@ impl fmt::Debug for LoginRequest {
         (status = 400, body = crate::error::ErrorBody, description = "request.invalid"),
         (status = 401, body = crate::error::ErrorBody, description = "auth.invalid_credentials"),
         (status = 403, body = crate::error::ErrorBody, description = "request.origin_invalid"),
-        (status = 429, body = crate::error::ErrorBody, description = "auth.busy"),
+        (status = 429, body = crate::error::ErrorBody, description = "auth.too_many_attempts, auth.locked or auth.busy"),
     ),
 )]
 pub async fn login(
     State(state): State<AppState>,
+    Extension(ClientIp(client)): Extension<ClientIp>,
     headers: HeaderMap,
     Json(body): Json<LoginRequest>,
 ) -> Result<Response, ApiError> {
@@ -87,6 +93,9 @@ pub async fn login(
     check_origin(&headers, state.public_url())?;
     let key = names::lookup_key(&body.user)
         .ok_or_else(|| ApiError::invalid("The user name is empty", Some("user".to_owned())))?;
+    let attempt = state
+        .failed_sign_ins()
+        .begin(&key, client, Instant::now())?;
     let user = state
         .repository()
         .find_user_for_login(&key)
@@ -96,6 +105,8 @@ pub async fn login(
         Some(user) if user.active => user,
         _ => {
             state.hasher().verify(DUMMY_HASH, &body.password).await?;
+            // Even with the right password, so the waits never tell it apart.
+            attempt.failed(Instant::now());
             return Err(invalid_credentials());
         }
     };
@@ -104,8 +115,10 @@ pub async fn login(
         .verify(&user.password_hash, &body.password)
         .await?;
     if !verification.matches {
+        attempt.failed(Instant::now());
         return Err(invalid_credentials());
     }
+    attempt.succeeded();
     if let Some(rehash) = verification.rehash
         && let Err(error) = state
             .repository()

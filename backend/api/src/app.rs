@@ -21,7 +21,7 @@ use common::{
 };
 
 use crate::{
-    accounts::{auth, password::Hasher, setup_code::SetupCode},
+    accounts::{auth, failed_sign_ins::FailedSignIns, password::Hasher, setup_code::SetupCode},
     events::Events,
     health, middleware,
     repository::Repository,
@@ -44,6 +44,7 @@ struct Inner {
     repository: Repository,
     store: Store,
     hasher: Hasher,
+    failed_sign_ins: FailedSignIns,
     setup_code: Option<SetupCode>,
     events: Events,
     /// Read-held by each upload being finalized; write-held to stop them.
@@ -84,6 +85,7 @@ impl AppState {
             repository,
             store,
             hasher: Hasher::default(),
+            failed_sign_ins: FailedSignIns::default(),
             setup_code,
             events: Events::default(),
             finalizing: RwLock::new(()),
@@ -132,6 +134,12 @@ impl AppState {
     #[must_use]
     pub fn hasher(&self) -> &Hasher {
         &self.0.hasher
+    }
+
+    /// The waits and locks of failed sign-ins, in memory.
+    #[must_use]
+    pub fn failed_sign_ins(&self) -> &FailedSignIns {
+        &self.0.failed_sign_ins
     }
 
     /// The database.

@@ -1,7 +1,7 @@
 //! Setup, sign-in, sign-out, `/me` and `/server` through the real router, and
 //! the rule that every route outside the public list needs a token.
 
-use std::path::PathBuf;
+use std::{net::Ipv4Addr, path::PathBuf, time::Duration};
 
 use api::{
     accounts::setup_code::SetupCode,
@@ -41,7 +41,9 @@ impl Instance {
         let repository = Repository::open(&data).await.expect("open the database");
         let settings = Settings {
             public_url: PublicUrl::parse(ORIGIN).expect("public_url"),
-            trusted_proxies: vec![],
+            // The router's peer without a connection, so tests can pick the
+            // client's address with `X-Forwarded-For`.
+            trusted_proxies: vec![Ipv4Addr::UNSPECIFIED.into()],
             upload_limits: UploadLimits::default(),
             limits: Limits::default(),
             trash_retention_days: RETENTION_DAYS,
@@ -94,6 +96,21 @@ impl Instance {
         let body = json!({ "user": user, "password": password, "kind": "session" });
         self.send(post("/api/v1/auth/login", Some(ORIGIN), &body))
             .await
+    }
+
+    /// Signs in from the client address `client`.
+    async fn sign_in_from(
+        &self,
+        client: &str,
+        user: &str,
+        password: &str,
+    ) -> (Response<Body>, Value) {
+        let body = json!({ "user": user, "password": password, "kind": "session" });
+        let mut request = post("/api/v1/auth/login", Some(ORIGIN), &body);
+        request
+            .headers_mut()
+            .insert("x-forwarded-for", client.parse().expect("a header value"));
+        self.send(request).await
     }
 
     async fn database(&self) -> SqliteConnection {
@@ -296,11 +313,11 @@ async fn signing_in_with_the_right_password_starts_a_named_session() {
 #[tokio::test]
 async fn wrong_credentials_all_answer_alike() {
     let instance = Instance::with_owner().await;
-    for (user, password) in [
-        ("owner", "wrong password, long enough"),
-        ("nobody", PASSWORD),
+    for (client, user, password) in [
+        ("198.51.100.1", "owner", "wrong password, long enough"),
+        ("198.51.100.2", "nobody", PASSWORD),
     ] {
-        let (response, body) = instance.sign_in(user, password).await;
+        let (response, body) = instance.sign_in_from(client, user, password).await;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{user}");
         assert_eq!(code_of(&body), "auth.invalid_credentials", "{user}");
         assert!(response.headers().get(header::SET_COOKIE).is_none());
@@ -310,13 +327,111 @@ async fn wrong_credentials_all_answer_alike() {
         .execute(&mut database)
         .await
         .expect("disable");
-    let (response, body) = instance.sign_in("owner", PASSWORD).await;
+    let (response, body) = instance
+        .sign_in_from("198.51.100.3", "owner", PASSWORD)
+        .await;
     assert_eq!(
         response.status(),
         StatusCode::UNAUTHORIZED,
         "a disabled user"
     );
     assert_eq!(code_of(&body), "auth.invalid_credentials");
+
+    // Every one of them counted, the right password of a disabled user too.
+    for (client, user) in [
+        ("198.51.100.1", "owner"),
+        ("198.51.100.2", "nobody"),
+        ("198.51.100.3", "owner"),
+    ] {
+        let (response, body) = instance.sign_in_from(client, user, PASSWORD).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::TOO_MANY_REQUESTS,
+            "{user} from {client}"
+        );
+        assert_eq!(code_of(&body), "auth.too_many_attempts");
+    }
+}
+
+#[tokio::test]
+async fn a_failed_sign_in_makes_that_name_and_ip_wait() {
+    let instance = Instance::with_owner().await;
+    let home = "203.0.113.7";
+    let (response, _) = instance
+        .sign_in_from(home, " OWNER ", "wrong password, long enough")
+        .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    // The name as typed is folded, so padding or case cannot dodge the wait.
+    let (response, body) = instance.sign_in_from(home, "owner", PASSWORD).await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(code_of(&body), "auth.too_many_attempts");
+    let retry_after = body["errors"][0]["retry_after"]
+        .as_u64()
+        .expect("retry_after");
+    assert!((1..=5).contains(&retry_after), "{retry_after}");
+    assert_eq!(
+        response.headers()[header::RETRY_AFTER],
+        retry_after.to_string().as_str()
+    );
+    assert!(response.headers().get(header::SET_COOKIE).is_none());
+
+    let (response, _) = instance
+        .sign_in_from("203.0.113.8", "owner", PASSWORD)
+        .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT, "another IP");
+
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let (response, _) = instance.sign_in_from(home, "owner", PASSWORD).await;
+    assert_eq!(
+        response.status(),
+        StatusCode::NO_CONTENT,
+        "the wait is over"
+    );
+    let (response, _) = instance
+        .sign_in_from(home, "owner", "wrong password, long enough")
+        .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::UNAUTHORIZED,
+        "the right password started the count over"
+    );
+}
+
+#[tokio::test]
+async fn refused_requests_count_no_failure() {
+    let instance = Instance::with_owner().await;
+    let (response, _) = instance.sign_in("  ", PASSWORD).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST, "an empty name");
+    let body = json!({ "user": "owner", "password": "wrong", "kind": "session" });
+    let (response, _) = instance
+        .send(post(
+            "/api/v1/auth/login",
+            Some("https://evil.example"),
+            &body,
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN, "cross-site");
+    let (response, _) = instance.sign_in("owner", PASSWORD).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT, "nothing counted");
+}
+
+#[tokio::test]
+async fn ten_failures_from_one_ip_block_it_for_every_name() {
+    let instance = Instance::with_owner().await;
+    let client = "192.0.2.50";
+    for n in 0..10 {
+        let (response, _) = instance
+            .sign_in_from(client, &format!("guess{n}"), PASSWORD)
+            .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "guess{n}");
+    }
+    let (response, body) = instance.sign_in_from(client, "owner", PASSWORD).await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(code_of(&body), "auth.too_many_attempts");
+    assert_eq!(body["errors"][0]["retry_after"], 900);
+    let (response, _) = instance.sign_in_from("192.0.2.51", "owner", PASSWORD).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT, "another IP");
 }
 
 #[tokio::test]
@@ -456,8 +571,13 @@ async fn resetting_the_owner_password_revokes_every_owner_token() {
         instance.sign_in("owner", PASSWORD).await.0.status(),
         StatusCode::UNAUTHORIZED
     );
+    // From another IP: the old password just counted a failure on this one.
     assert_eq!(
-        instance.sign_in("owner", new_password).await.0.status(),
+        instance
+            .sign_in_from("198.51.100.9", "owner", new_password)
+            .await
+            .0
+            .status(),
         StatusCode::NO_CONTENT
     );
 }

@@ -56,7 +56,7 @@ Every phase keeps the end-to-end tests of the earlier ones green: a phase is don
 - Admin panel: users and jobs screens ([frontend-screens](frontend-screens.md)); disabling a user, and deleting one with a backup ([deletion](deletion.md))
 - Failed sign-in protection: short growing waits and locks per user name and IP, a per-IP limit and unlock by the owner ([accounts](accounts.md#failed-sign-ins))
 - Re-authentication ([accounts](accounts.md#roles-and-re-authentication))
-- Account page (password, preferences, devices) and API keys ([accounts](accounts.md#tokens-and-sessions))
+- Account page (password, preferences, devices) and API keys, created there or by an `api_key` login, which `kura-cli` uses from 0.6 ([accounts](accounts.md#tokens-and-sessions), [API](api.md#session-and-server))
 - Exit tests: the owner creates B, B signs in and sees only their library; three wrong passwords → locked → the owner unlocks; deleting B with a backup shows its path; each re-authenticated action asks for the password; disabling a user does not
 
 **0.6 CLI and deployment: the MVP**

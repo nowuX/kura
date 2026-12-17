@@ -3,6 +3,7 @@
 
 pub mod auth;
 pub mod device;
+pub mod failed_sign_ins;
 pub mod password;
 pub mod setup_code;
 pub mod token;

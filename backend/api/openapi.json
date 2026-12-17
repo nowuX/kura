@@ -798,8 +798,8 @@
         "tags": [
           "session"
         ],
-        "summary": "Signs in. Wrong user name, wrong password and an inactive user all answer\nthe same `401 auth.invalid_credentials` in the same time: an unknown or\ninactive user is checked against a fixed dummy hash.",
-        "description": "# Errors\n\n`400 request.invalid`, `401 auth.invalid_credentials`, `403\nrequest.origin_invalid`, `429 auth.busy` or `500 server.internal`.",
+        "summary": "Signs in. Wrong user name, wrong password and an inactive user all answer\nthe same `401 auth.invalid_credentials` in the same time: an unknown or\ninactive user is checked against a fixed dummy hash. Each of those counts\nas a failed sign-in for the name as typed and the client's IP, whose waits\nand locks answer before any password hashing.",
+        "description": "# Errors\n\n`400 request.invalid`, `401 auth.invalid_credentials`, `403\nrequest.origin_invalid`, `429 auth.too_many_attempts`, `auth.locked` or\n`auth.busy`, or `500 server.internal`.",
         "operationId": "login",
         "requestBody": {
           "content": {
@@ -846,7 +846,7 @@
             }
           },
           "429": {
-            "description": "auth.busy",
+            "description": "auth.too_many_attempts, auth.locked or auth.busy",
             "content": {
               "application/json": {
                 "schema": {

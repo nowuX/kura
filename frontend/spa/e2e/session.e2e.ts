@@ -10,6 +10,8 @@ test("signing in and out", async ({ page, kura }) => {
   );
   await expect(page.getByLabel("User name")).toHaveValue(OWNER.name);
 
+  // A failed sign-in makes the next one from this name and IP wait 5 s.
+  await page.waitForTimeout(5_500);
   await signIn(page);
   await expect(photos(page)).toBeAttached();
   await page.goto(`${kura}/login`);

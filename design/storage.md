@@ -16,7 +16,7 @@ struct Store {
 impl Store {
     /// Streams an upload into `staging/<uuid>`, then fsyncs it.
     async fn write_staging(&self, id: Uuid, body: impl Stream<Item = Bytes>) -> Result<Key>;
-    /// staging -> final key, failing if the key exists. Never overwrites.
+    /// staging -> final key in `library/` or `exports/` (a backup's `user.json`), failing if the key exists. Never overwrites.
     async fn commit(&self, staging: &Key, key: &Key) -> Result<()>;
     /// staging -> first free library key from `key_with_suffix`, ignoring case. Never overwrites.
     async fn commit_unique(&self, staging: &Key, key_with_suffix: impl FnMut(u32) -> Key) -> Result<Key>;

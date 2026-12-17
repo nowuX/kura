@@ -154,6 +154,8 @@ fn reset_owner_password(config: &ApiConfig) -> anyhow::Result<()> {
         tracing::info!(
             "the owner's password was changed; every session and API key of the owner was revoked"
         );
+        // They live in the memory of the running api, out of this process's reach.
+        tracing::info!("sign-in waits and locks are not cleared: restart api to clear them");
         Ok(())
     })
 }

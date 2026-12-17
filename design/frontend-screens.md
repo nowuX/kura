@@ -11,7 +11,7 @@ Login and first-run setup, albums, sharing and shared links, search, library and
 - OIDC (1.0): below the form, one "Sign in with <name>" button per provider in `GET /api/v1/auth/providers`, none when there are none ([oidc](oidc.md)). Errors from a provider sign-in come back as `?error=`: `oidc_no_account` shows "No active Kura account is linked to this external account. Sign in with your password and link it from your account page." and `oidc_failed` "Could not sign in. Try again."
 - No server version shown, the same reason `GET /api/v1/server` needs authentication.
 - A "Source code" link in the footer, required by the AGPL ([licensing](licensing.md)).
-- Errors: any credential failure shows one message, "wrong user name or password" (`auth.invalid_credentials`); `auth.too_many_attempts` shows "Too many failed attempts. Try again in N seconds.", `auth.locked` "Sign-in is locked for this account from this network. Try again in N minutes, or ask the server's owner to unlock it." ([failed sign-ins](accounts.md#failed-sign-ins)), and `auth.busy` or a proxy `429` "too many attempts, wait a moment".
+- Errors: any credential failure shows one message, "wrong user name or password" (`auth.invalid_credentials`); `auth.too_many_attempts` shows "Too many failed attempts. Try again in N seconds." (in minutes, rounded up, from 60 s), `auth.locked` "Sign-in is locked for this account from this network. Try again in N minutes, or ask the server's owner to unlock it." ([failed sign-ins](accounts.md#failed-sign-ins)), and `auth.busy` or a proxy `429` "too many attempts, wait a moment".
 - `?next=` brings the user back to the route a `401` sent them from. It is resolved with `new URL(next, location.origin)` and accepted only if the result has the same origin; a prefix check is not enough, since browsers read `/\evil.com` as `//evil.com`. So no login link can send someone to another site after signing in.
 - With a valid session, `/login` redirects to `/`. Logging out returns to `/login`.
 
@@ -58,6 +58,7 @@ Login and first-run setup, albums, sharing and shared links, search, library and
 **Account** (`/account`): one page with sections, no sub-routes.
 - Header: user name, and "owner" on the owner's account. From 1.0 also storage use: "12.3 GB of 50 GB" with a bar and how much is in the trash (or just the use when there is no quota). Sizes are decimal units, in the API bytes.
 - Footer: the "Source code" link, as on the login page ([licensing](licensing.md)).
+- **"Your password"**, wherever an action asks for it (this page and the admin panel, [re-authentication](accounts.md#roles-and-re-authentication)): `auth.wrong_password` marks that field; `auth.too_many_attempts` and `auth.locked` show "Too many wrong passwords. Try again in N seconds." (minutes from 60 s), never the sign-in lock message, which the owner's unlock does not apply to.
 - **Password**: current and new password, with a show button on the new one instead of a confirmation field. The note says other sessions will end; an "Also revoke API keys" checkbox, unchecked, lists how many keys it would revoke.
 - **Sign-in methods** (1.0, only when a provider is configured or the user has a link): each provider with "Linked as maria@example.com" and Unlink, or Link, which asks for the current password and goes to the provider; a link whose provider is no longer configured shows that, with Unlink. Coming back, `?linked=` shows "Linked" and `?error=` the reason (that external account is already linked to another user, this provider is already linked, it failed).
 - **Preferences** (on this device): language (Automatic, Español, English), theme (Automatic, Light, Dark) and, from 1.0, "Keyboard shortcuts" (on by default, [frontend-grid](frontend-grid.md)), stored in `localStorage`.
@@ -70,16 +71,16 @@ Visible only to the owner. It is the only admin client: `kura-cli` has no admin 
 Two tabs, Users and Jobs (Integrity joins in 1.0), reached from the avatar menu.
 
 - **Users** (`/admin/users`, MVP):
-  - Table with user name, state and last use (from 1.0 also storage used / quota and photo and video counts, with a totals row on top summed by the web from the same rows); each row has a menu (reset password, disable/enable, delete).
+  - Table with user name, state and last use ("never" before the first), in the server's order: the owner first, then by name (from 1.0 also storage used / quota and photo and video counts, with a totals row on top summed by the web from the same rows); each row has a menu (reset password, disable/enable, delete).
   - Creating a user, enabling a disabled one, resetting a password and deleting ask for "Your password" in the same dialog ([re-authentication](accounts.md#roles-and-re-authentication)); a wrong one marks that field.
   - The owner's row is marked "owner" and offers no menu: the owner changes its own password from `/account` ([accounts](accounts.md#owner-and-setup)).
   - Users with a locked sign-in show "Sign-in locked" and an "Unlock sign-in" menu item with "Your password" ([accounts](accounts.md#failed-sign-ins)).
   - Users with a pending forced password change (1.0) show "Password change pending" next to their state while active.
   - OIDC (1.0, only when a provider is configured or someone has a link): the providers each user has linked, and "Remove external sign-ins" in the menu of rows that have any, with "Your password".
   - "Set quota" (1.0): a size in GB, or empty for unlimited, with "Your password".
-  - "New user": name, password (show button, and "Generate", which fills a random 20-character password to copy and hand over). The password rule applies.
+  - "New user": name, password (show button, and "Generate", which fills a random 20-character password of letters and digits, drawn with `crypto.getRandomValues`, and shows it as text with a copy button, to hand over). The password rule applies.
   - "Reset password": the same field with "Generate"; it warns that the user's sessions will end, and "Also revoke API keys" is checked by default.
-  - "Delete" warns that everything of the user is deleted permanently and offers "Save a backup on the server first", checked by default. It always asks to type the user name to confirm, since it cannot be undone. With a backup, the result shows its path. The user's row shows "deleting", with no menu, until the background purge ends; while any row is deleting the table refreshes every 5 s, so it disappears when done.
+  - "Delete" warns that everything of the user is deleted permanently and offers "Save a backup on the server first", checked by default. It always asks to type the user name to confirm, since it cannot be undone: exactly as shown, ignoring only leading and trailing spaces. With a backup, the result shows its path. The user's row shows "deleting", with no menu, until the background purge ends; while any row is deleting the table refreshes every 5 s, so it disappears when done.
 - **Jobs** (`/admin/jobs`, MVP):
   - Counts per state; the queue shows how many jobs are interactive, so it is clear at a glance whether a big import is holding anything up.
   - Workers: each one with an open claim or leased jobs, with its free slots and jobs in progress; a worker that stops claiming leaves the list ([pipeline](pipeline.md)).
