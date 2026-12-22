@@ -12,6 +12,9 @@ import { createUploads } from "./uploads/uploads";
 vi.mock("@/components/language-selector", () => ({
   LanguageSelector: () => null,
 }));
+vi.mock("@/components/theme-selector", () => ({
+  ThemeSelector: () => null,
+}));
 vi.mock("@/grid/timeline", () => ({
   Timeline: () => null,
   ViewGrid: () => null,
@@ -24,8 +27,9 @@ vi.mock("@/albums/album-page", () => ({
   AlbumViewer: () => null,
   loadAlbum: async () => {},
 }));
-// The sizes read the language from the browser.
+// The sizes and the dates read the language from the browser.
 vi.mock("@/uploads/sizes", () => ({}));
+vi.mock("@/grid/dates", () => ({}));
 
 vi.stubGlobal("window", new EventTarget());
 const uploads = createUploads(() => {});
@@ -137,6 +141,41 @@ test("on phones, the Library lists its screens", async () => {
   expect(html).toContain(">Library</h1>");
 });
 
+test("the account page is inside the shell, for the owner and for others", async () => {
+  vi.stubGlobal("__SOURCE_URL__", "https://source.example.com/");
+  me = signedIn("ana");
+  const { html, routes } = await open("/account");
+  expect(routes).toEqual(["__root__", "/shell", "/shell/account"]);
+  expect(html).toContain(">ana</h1>");
+  expect(html).toContain(">owner<");
+  expect(html).toContain("Source code");
+  expect(html).toContain("New API key");
+  me = () => Response.json({ name: "bea", is_owner: false });
+  const other = await open("/account");
+  expect(other.html).toContain(">bea</h1>");
+  expect(other.html).not.toContain(">owner<");
+  vi.unstubAllGlobals();
+});
+
+test("the admin panel is for the owner; to anyone else it is not found", async () => {
+  me = signedIn("ana");
+  const { html, routes } = await open("/admin/users");
+  expect(routes).toEqual([
+    "__root__",
+    "/shell",
+    "/shell/admin",
+    "/shell/admin/admin/users",
+  ]);
+  expect(html).toContain(">Administration</h1>");
+  expect(html).toMatch(/<a[^>]*aria-current="page"[^>]*>Users</);
+  expect(html).toContain("New user");
+  me = () => Response.json({ name: "bea", is_owner: false });
+  const other = await open("/admin/users");
+  const unknown = await open("/nothing");
+  expect(other.html).toContain("Nothing here");
+  expect(other.html).toBe(unknown.html);
+});
+
 test("the login and the setup need no session", async () => {
   const login = await open("/login");
   expect(login.html).toContain("Forgot your password?");
@@ -151,6 +190,7 @@ test("any other address is not found", async () => {
   for (const path of [
     "/nothing",
     "/photos",
+    "/admin",
     "/photos/0193/more",
     "/favorites/photos",
     "/trash/photos/0193/more",

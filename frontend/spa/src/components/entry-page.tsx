@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { m } from "@/paraglide/messages";
 import { LanguageSelector } from "./language-selector";
 import { Logo } from "./logo";
+import { SourceLink } from "./source-link";
 
 /** The card of the login and the setup; the whole width on phones. */
 export function EntryPage({
@@ -27,14 +28,7 @@ export function EntryPage({
         </div>
       </main>
       <footer className="p-4 text-center text-sm text-muted-foreground">
-        <a
-          href={__SOURCE_URL__}
-          target="_blank"
-          rel="noreferrer"
-          className="underline-offset-4 hover:underline"
-        >
-          {m.source_code()}
-        </a>
+        <SourceLink />
       </footer>
     </div>
   );

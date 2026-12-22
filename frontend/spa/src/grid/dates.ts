@@ -56,21 +56,35 @@ export function momentLabel(capturedAt: string): string {
   return format(`${capturedAt}Z`, { dateStyle: "long", timeStyle: "short" });
 }
 
+/**
+ * When a session or a user was last used, in the browser's own zone. `api`
+ * writes it at most once an hour, so it is only told to the hour.
+ */
+export function lastUseLabel(instant: string): string {
+  const date = new Date(instant);
+  date.setMinutes(0);
+  return formatter({
+    dateStyle: "medium",
+    timeStyle: "short",
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+  }).format(date);
+}
+
 const formats = new Map<string, Intl.DateTimeFormat>();
 
 function format(date: string, options: Intl.DateTimeFormatOptions): string {
   return formatter(options).format(new Date(date));
 }
 
-/** A formatter in the UI language, in UTC, kept for the next time. */
+/** A formatter in the UI language, in UTC unless told, kept for the next time. */
 function formatter(options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
   const locale = currentFormatLocale();
   const key = JSON.stringify([locale, options]);
   let formatter = formats.get(key);
   if (!formatter) {
     formatter = new Intl.DateTimeFormat(locale, {
-      ...options,
       timeZone: "UTC",
+      ...options,
     });
     formats.set(key, formatter);
   }

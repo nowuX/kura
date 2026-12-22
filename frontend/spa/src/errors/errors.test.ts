@@ -3,7 +3,11 @@ import { me } from "@/api/sdk.gen";
 import { overwriteGetLocale } from "@/paraglide/runtime";
 import { configureApi } from "../query";
 import { ApiError } from "./api-error";
-import { entryMessage, errorMessage } from "./messages";
+import {
+  entryMessage,
+  errorMessage,
+  reauthenticationMessage,
+} from "./messages";
 
 const onUnauthorized = vi.fn();
 
@@ -56,6 +60,53 @@ test.each([
     overwriteGetLocale(() => locale);
     expect(entryMessage({ code, message: "" })).not.toContain(code);
   }
+});
+
+test.each([
+  "auth.wrong_password",
+  "token.limit_reached",
+  "token.name_invalid",
+  "token.name_too_long",
+  "user.name_taken",
+  "user.password_unchanged",
+  "user.owner_only",
+  "user.deleting",
+])("the account code %s is translated in every language", (code) => {
+  for (const locale of ["en", "es"] as const) {
+    overwriteGetLocale(() => locale);
+    expect(entryMessage({ code, message: "" })).not.toContain(code);
+  }
+});
+
+test.each([
+  ["auth.too_many_attempts", 1, "Try again in 1 second.", "1 second."],
+  ["auth.too_many_attempts", 59, "Try again in 59 seconds.", "59 seconds."],
+  ["auth.too_many_attempts", 60, "Try again in 1 minute.", "1 minute."],
+  ["auth.too_many_attempts", 61, "Try again in 2 minutes.", "2 minutes."],
+  ["auth.locked", 900, "Try again in 15 minutes, or ask", "15 minutes."],
+  ["auth.locked", 20, "Try again in 1 minute, or ask", "20 seconds."],
+])(
+  "%s with %i s left says how long, at the sign-in and for the password",
+  (code, retry_after, signIn, password) => {
+    const entry = { code, message: "", retry_after };
+    const error = new ApiError(429, [entry]);
+    expect(errorMessage(error)).toContain(signIn);
+    expect(reauthenticationMessage(error)).toBe(
+      `Too many wrong passwords. Try again in ${password}`,
+    );
+  },
+);
+
+test("a wait of unknown length asks to wait a moment", () => {
+  const entry = { code: "auth.too_many_attempts", message: "" };
+  expect(entryMessage(entry)).toBe("Too many attempts, wait a moment.");
+});
+
+test("any other failure of a password action is told as usual", () => {
+  const busy = new ApiError(429, [{ code: "auth.busy", message: "" }]);
+  expect(reauthenticationMessage(busy)).toBe(errorMessage(busy));
+  const offline = new ApiError(null, []);
+  expect(reauthenticationMessage(offline)).toBe("Could not reach the server.");
 });
 
 test("an internal error shows its reference", () => {

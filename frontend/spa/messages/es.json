@@ -55,7 +55,7 @@
   "setup_code_hint": "Está en el registro del servidor:",
   "create_account": "Crear cuenta",
   "language": "Idioma",
-  "language_automatic": "Automático",
+  "automatic": "Automático",
   "language_en": "English",
   "language_es": "Español",
   "source_code": "Código fuente",
@@ -192,5 +192,117 @@
   "add_to_album_named": "Añadir a «{name}»",
   "add": "Añadir",
   "uploads_present_added": "Ya estaban (añadidas al álbum): {count}",
-  "uploads_not_added": "Subidas pero no añadidas al álbum: {count}"
+  "uploads_not_added": "Subidas pero no añadidas al álbum: {count}",
+  "error.auth.too_many_attempts.seconds": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "Demasiados intentos fallidos. Inténtalo de nuevo en {count} segundo.",
+        "countPlural=*": "Demasiados intentos fallidos. Inténtalo de nuevo en {count} segundos."
+      }
+    }
+  ],
+  "error.auth.too_many_attempts.minutes": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "Demasiados intentos fallidos. Inténtalo de nuevo en {count} minuto.",
+        "countPlural=*": "Demasiados intentos fallidos. Inténtalo de nuevo en {count} minutos."
+      }
+    }
+  ],
+  "error.auth.locked": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "El inicio de sesión de esta cuenta está bloqueado desde esta red. Inténtalo de nuevo en {count} minuto o pide al propietario del servidor que lo desbloquee.",
+        "countPlural=*": "El inicio de sesión de esta cuenta está bloqueado desde esta red. Inténtalo de nuevo en {count} minutos o pide al propietario del servidor que lo desbloquee."
+      }
+    }
+  ],
+  "error.auth.wrong_password": "La contraseña no es correcta.",
+  "error.wrong_passwords.seconds": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "Demasiadas contraseñas incorrectas. Inténtalo de nuevo en {count} segundo.",
+        "countPlural=*": "Demasiadas contraseñas incorrectas. Inténtalo de nuevo en {count} segundos."
+      }
+    }
+  ],
+  "error.wrong_passwords.minutes": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "Demasiadas contraseñas incorrectas. Inténtalo de nuevo en {count} minuto.",
+        "countPlural=*": "Demasiadas contraseñas incorrectas. Inténtalo de nuevo en {count} minutos."
+      }
+    }
+  ],
+  "error.token.limit_reached": "Llegaste al máximo de claves de API que puedes tener.",
+  "error.token.name_invalid": "El nombre está vacío o tiene caracteres no permitidos.",
+  "error.token.name_too_long": "El nombre es demasiado largo.",
+  "error.user.name_taken": "Ese nombre de usuario ya está en uso.",
+  "error.user.password_unchanged": "La contraseña nueva es igual a la actual.",
+  "error.user.owner_only": "Solo el propietario del servidor puede hacerlo.",
+  "error.user.deleting": "El usuario se está eliminando.",
+  "account": "Cuenta",
+  "owner": "propietario",
+  "current_password": "Contraseña actual",
+  "new_password": "Contraseña nueva",
+  "revoke_keys": "Revocar también las claves de API",
+  "key_count": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "Tienes {count} clave de API",
+        "countPlural=*": "Tienes {count} claves de API"
+      }
+    }
+  ],
+  "password_note": "Tus otras sesiones se cerrarán.",
+  "change_password": "Cambiar contraseña",
+  "password_changed": "Contraseña cambiada.",
+  "preferences": "Preferencias",
+  "preferences_note": "En este dispositivo",
+  "theme": "Tema",
+  "theme_light": "Claro",
+  "theme_dark": "Oscuro",
+  "devices": "Dispositivos y claves",
+  "session": "Sesión",
+  "api_key": "Clave de API",
+  "last_used": "Último uso: {date}",
+  "this_device": "este dispositivo",
+  "end_session": "Cerrar sesión",
+  "end_session_named": "Cerrar sesión: {name}",
+  "end_other_sessions": "Cerrar las demás sesiones",
+  "revoke": "Revocar",
+  "revoke_named": "Revocar {name}",
+  "revoke_confirm": "¿Revocar «{name}»?",
+  "revoke_detail": "kura-cli en {name} dejará de funcionar.",
+  "new_api_key": "Nueva clave de API",
+  "api_key_name": "Nombre",
+  "api_key_name_hint": "El dispositivo o script que la usará",
+  "api_key_once": "Cópiala ahora: no se volverá a mostrar.",
+  "copy": "Copiar",
+  "copied": "Copiado",
+  "copy_manually": "Cópialo a mano",
+  "administration": "Administración",
+  "users": "Usuarios",
+  "new_user": "Nuevo usuario",
+  "generate": "Generar",
+  "your_password": "Tu contraseña",
+  "user_state": "Estado",
+  "user_active": "Activo",
+  "user_disabled": "Desactivado",
+  "user_deleting": "Eliminando",
+  "sign_in_locked": "Inicio de sesión bloqueado",
+  "last_use": "Último uso",
+  "never": "nunca"
 }

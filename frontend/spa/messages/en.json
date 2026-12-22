@@ -55,7 +55,7 @@
   "setup_code_hint": "Find it in the server log:",
   "create_account": "Create account",
   "language": "Language",
-  "language_automatic": "Automatic",
+  "automatic": "Automatic",
   "language_en": "English",
   "language_es": "Español",
   "source_code": "Source code",
@@ -192,5 +192,117 @@
   "add_to_album_named": "Add to «{name}»",
   "add": "Add",
   "uploads_present_added": "Already present (added to album): {count}",
-  "uploads_not_added": "Uploaded but not added to the album: {count}"
+  "uploads_not_added": "Uploaded but not added to the album: {count}",
+  "error.auth.too_many_attempts.seconds": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "Too many failed attempts. Try again in {count} second.",
+        "countPlural=*": "Too many failed attempts. Try again in {count} seconds."
+      }
+    }
+  ],
+  "error.auth.too_many_attempts.minutes": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "Too many failed attempts. Try again in {count} minute.",
+        "countPlural=*": "Too many failed attempts. Try again in {count} minutes."
+      }
+    }
+  ],
+  "error.auth.locked": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "Sign-in is locked for this account from this network. Try again in {count} minute, or ask the server's owner to unlock it.",
+        "countPlural=*": "Sign-in is locked for this account from this network. Try again in {count} minutes, or ask the server's owner to unlock it."
+      }
+    }
+  ],
+  "error.auth.wrong_password": "Wrong password.",
+  "error.wrong_passwords.seconds": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "Too many wrong passwords. Try again in {count} second.",
+        "countPlural=*": "Too many wrong passwords. Try again in {count} seconds."
+      }
+    }
+  ],
+  "error.wrong_passwords.minutes": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "Too many wrong passwords. Try again in {count} minute.",
+        "countPlural=*": "Too many wrong passwords. Try again in {count} minutes."
+      }
+    }
+  ],
+  "error.token.limit_reached": "You have reached the most API keys you can have.",
+  "error.token.name_invalid": "The name is empty or has characters that are not allowed.",
+  "error.token.name_too_long": "The name is too long.",
+  "error.user.name_taken": "That user name is taken.",
+  "error.user.password_unchanged": "The new password is the same as the current one.",
+  "error.user.owner_only": "Only the server's owner can do this.",
+  "error.user.deleting": "The user is being deleted.",
+  "account": "Account",
+  "owner": "owner",
+  "current_password": "Current password",
+  "new_password": "New password",
+  "revoke_keys": "Also revoke API keys",
+  "key_count": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "You have {count} API key",
+        "countPlural=*": "You have {count} API keys"
+      }
+    }
+  ],
+  "password_note": "Your other sessions will end.",
+  "change_password": "Change password",
+  "password_changed": "Password changed.",
+  "preferences": "Preferences",
+  "preferences_note": "On this device",
+  "theme": "Theme",
+  "theme_light": "Light",
+  "theme_dark": "Dark",
+  "devices": "Devices and keys",
+  "session": "Session",
+  "api_key": "API key",
+  "last_used": "Last used {date}",
+  "this_device": "this device",
+  "end_session": "End session",
+  "end_session_named": "End session: {name}",
+  "end_other_sessions": "End other sessions",
+  "revoke": "Revoke",
+  "revoke_named": "Revoke {name}",
+  "revoke_confirm": "Revoke «{name}»?",
+  "revoke_detail": "kura-cli on {name} will stop working.",
+  "new_api_key": "New API key",
+  "api_key_name": "Name",
+  "api_key_name_hint": "The device or script that will use it",
+  "api_key_once": "Copy it now: it will not be shown again.",
+  "copy": "Copy",
+  "copied": "Copied",
+  "copy_manually": "Copy it manually",
+  "administration": "Administration",
+  "users": "Users",
+  "new_user": "New user",
+  "generate": "Generate",
+  "your_password": "Your password",
+  "user_state": "State",
+  "user_active": "Active",
+  "user_disabled": "Disabled",
+  "user_deleting": "Deleting",
+  "sign_in_locked": "Sign-in locked",
+  "last_use": "Last use",
+  "never": "never"
 }

@@ -1,10 +1,9 @@
 import { useMutation } from "@tanstack/react-query";
 import { getRouteApi, useNavigate } from "@tanstack/react-router";
-import { Eye, EyeOff } from "lucide-react";
-import { useState } from "react";
 import { createOwnerMutation } from "@/api/@tanstack/react-query.gen";
 import { EntryPage } from "@/components/entry-page";
 import { Field } from "@/components/field";
+import { NewPasswordField } from "@/components/new-password-field";
 import { Button } from "@/components/ui/button";
 import { ApiError } from "@/errors/api-error";
 import { errorMessage, fieldMessage } from "@/errors/messages";
@@ -20,7 +19,6 @@ const route = getRouteApi("/setup");
 export function Setup() {
   const { session } = route.useRouteContext();
   const navigate = useNavigate();
-  const [isPasswordShown, setIsPasswordShown] = useState(false);
   const setup = useMutation({
     ...createOwnerMutation(),
     onSuccess: () => session.start("/"),
@@ -72,27 +70,10 @@ export function Setup() {
           spellCheck={false}
           required
         />
-        <Field
+        <NewPasswordField
           label={m.password()}
-          error={errors.password}
           name="password"
-          type={isPasswordShown ? "text" : "password"}
-          autoComplete="new-password"
-          autoCapitalize="none"
-          spellCheck={false}
-          required
-          action={
-            <Button
-              variant="outline"
-              size="icon"
-              aria-label={
-                isPasswordShown ? m.hide_password() : m.show_password()
-              }
-              onClick={() => setIsPasswordShown(!isPasswordShown)}
-            >
-              {isPasswordShown ? <EyeOff aria-hidden /> : <Eye aria-hidden />}
-            </Button>
-          }
+          error={errors.password}
         />
         {setup.isError && !hasFieldError && (
           <p role="alert" className="text-sm text-destructive">

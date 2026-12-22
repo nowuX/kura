@@ -9,6 +9,10 @@ test("signing in and out", async ({ page, kura }) => {
     "Wrong user name or password.",
   );
   await expect(page.getByLabel("User name")).toHaveValue(OWNER.name);
+  await signIn(page);
+  await expect(page.getByRole("alert")).toHaveText(
+    /^Too many failed attempts\. Try again in [1-5] seconds?\.$/,
+  );
 
   // A failed sign-in makes the next one from this name and IP wait 5 s.
   await page.waitForTimeout(5_500);
@@ -61,6 +65,22 @@ test("a busy server asks to wait", async ({ page, kura }) => {
   await signIn(page);
   await expect(page.getByRole("alert")).toHaveText(
     "Too many attempts, wait a moment.",
+  );
+});
+
+test("a locked sign-in says how to go on", async ({ page, kura }) => {
+  await page.route("**/api/v1/auth/login", (route) =>
+    route.fulfill({
+      status: 429,
+      json: {
+        errors: [{ code: "auth.locked", message: "", retry_after: 900 }],
+      },
+    }),
+  );
+  await page.goto(`${kura}/login`);
+  await signIn(page);
+  await expect(page.getByRole("alert")).toHaveText(
+    "Sign-in is locked for this account from this network. Try again in 15 minutes, or ask the server's owner to unlock it.",
   );
 });
 

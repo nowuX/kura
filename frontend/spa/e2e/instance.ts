@@ -65,9 +65,13 @@ export const test = base.extend<Fixtures>({
 
 export { expect };
 
-/** Signs `OWNER` in on the login page. */
-export async function signIn(page: Page, password = OWNER.password) {
-  await page.getByLabel("User name").fill(OWNER.name);
+/** Signs in on the login page, as `OWNER` unless told. */
+export async function signIn(
+  page: Page,
+  password = OWNER.password,
+  name = OWNER.name,
+) {
+  await page.getByLabel("User name").fill(name);
   await page.getByLabel("Password").fill(password);
   await page.getByRole("button", { name: "Sign in" }).click();
 }

@@ -7,10 +7,13 @@ import {
   redirect,
 } from "@tanstack/react-router";
 import { meOptions, statusOptions } from "@/api/@tanstack/react-query.gen";
+import { AdminPanel, requireOwner } from "./admin/admin-panel";
+import { Users } from "./admin/users";
 import { AddPhotos } from "./albums/add-photos";
 import { AlbumList } from "./albums/album-list";
 import { AlbumPage, AlbumViewer, loadAlbum } from "./albums/album-page";
 import { isUnauthorized } from "./errors/api-error";
+import { Account } from "./screens/account";
 import { Failure } from "./screens/failure";
 import { Archive, Favorites, Library, Recent, Trash } from "./screens/library";
 import { Loading } from "./screens/loading";
@@ -192,6 +195,25 @@ const trashViewer = createRoute({
   component: viewerOf("trash"),
 });
 
+const account = createRoute({
+  getParentRoute: () => shell,
+  path: "/account",
+  component: Account,
+});
+
+// The admin panel, for the owner only (design/frontend-screens.md).
+const admin = createRoute({
+  getParentRoute: () => shell,
+  id: "admin",
+  component: AdminPanel,
+  beforeLoad: ({ context: { queryClient } }) => requireOwner(queryClient),
+});
+const adminUsers = createRoute({
+  getParentRoute: () => admin,
+  path: "/admin/users",
+  component: Users,
+});
+
 const routeTree = root.addChildren([
   login,
   setup,
@@ -209,6 +231,8 @@ const routeTree = root.addChildren([
     recent.addChildren([recentGrid, recentViewer]),
     archive.addChildren([archiveGrid, archiveViewer]),
     trash.addChildren([trashGrid, trashViewer]),
+    account,
+    admin.addChildren([adminUsers]),
   ]),
 ]);
 

@@ -3,6 +3,7 @@ import {
   dayLabel,
   dayRangeLabel,
   durationLabel,
+  lastUseLabel,
   momentLabel,
   monthLabel,
 } from "./dates";
@@ -74,4 +75,13 @@ test("a range of capture days, one day when both fall on it", () => {
   expect(range("2024-06-03T08:00:00.000", "2024-07-09T08:00:00.000")).toBe(
     "3 jun – 9 jul 2024",
   );
+});
+
+test("a last use is in the browser's zone, to the hour", () => {
+  // Half a day and more ahead of UTC. The space before "AM" is thin.
+  const label = () =>
+    lastUseLabel("2026-09-22T15:59:59Z").replaceAll("\u202f", " ");
+  expect(label()).toBe("Sep 23, 2026, 5:00 AM");
+  locale.current = "es";
+  expect(label()).toBe("23 sept 2026, 5:00");
 });

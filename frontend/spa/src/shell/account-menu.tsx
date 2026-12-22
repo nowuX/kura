@@ -1,6 +1,6 @@
 import { useMutation, useSuspenseQuery } from "@tanstack/react-query";
-import { getRouteApi } from "@tanstack/react-router";
-import { LogOut } from "lucide-react";
+import { getRouteApi, Link } from "@tanstack/react-router";
+import { CircleUser, LogOut, ShieldUser } from "lucide-react";
 import { logoutMutation, meOptions } from "@/api/@tanstack/react-query.gen";
 import { Button } from "@/components/ui/button";
 import {
@@ -40,6 +40,20 @@ export function AccountMenu() {
       <DropdownMenuContent align="end" className="max-w-64">
         <DropdownMenuLabel>{me.name}</DropdownMenuLabel>
         <DropdownMenuSeparator />
+        <DropdownMenuItem asChild>
+          <Link to="/account">
+            <CircleUser aria-hidden />
+            {m.account()}
+          </Link>
+        </DropdownMenuItem>
+        {me.is_owner && (
+          <DropdownMenuItem asChild>
+            <Link to="/admin/users">
+              <ShieldUser aria-hidden />
+              {m.administration()}
+            </Link>
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem
           disabled={logout.isPending}
           onSelect={(event) => {

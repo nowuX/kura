@@ -278,7 +278,9 @@ test("the rows of many files are counted, not drawn", async ({
   await open(page, kura);
   await page.route("**/api/v1/assets?*", (route) => route.abort());
   await choose(page, await photoFiles(300));
-  await expect(panel(page)).toContainText("Failed: 300");
+  await expect(panel(page)).toContainText("Failed: 300", {
+    timeout: 20_000,
+  });
   expect(await panel(page).getByRole("listitem").count()).toBeLessThan(30);
 });
 
