@@ -798,8 +798,8 @@
         "tags": [
           "session"
         ],
-        "summary": "Signs in. Wrong user name, wrong password and an inactive user all answer\nthe same `401 auth.invalid_credentials` in the same time: an unknown or\ninactive user is checked against a fixed dummy hash. Each of those counts\nas a failed sign-in for the name as typed and the client's IP, whose waits\nand locks answer before any password hashing.",
-        "description": "# Errors\n\n`400 request.invalid`, `401 auth.invalid_credentials`, `403\nrequest.origin_invalid`, `429 auth.too_many_attempts`, `auth.locked` or\n`auth.busy`, or `500 server.internal`.",
+        "summary": "Signs in, with a session or a new API key. Wrong user name, wrong password\nand an inactive user all answer the same `401 auth.invalid_credentials` in\nthe same time: an unknown or inactive user is checked against a fixed dummy\nhash. Each of those counts as a failed sign-in for the name as typed and\nthe client's IP, whose waits and locks answer before any password hashing.",
+        "description": "# Errors\n\n`400 request.invalid`, `401 auth.invalid_credentials`, `403\nrequest.origin_invalid`, `429 auth.too_many_attempts`, `auth.locked` or\n`auth.busy`, or `500 server.internal`; for an API key also `400\ntoken.name_invalid` or `token.name_too_long`, `409 token.limit_reached` and\n`507 server.storage_full`.",
         "operationId": "login",
         "requestBody": {
           "content": {
@@ -812,11 +812,21 @@
           "required": true
         },
         "responses": {
+          "201": {
+            "description": "The new API key (`kind: api_key`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginKey"
+                }
+              }
+            }
+          },
           "204": {
-            "description": "Signed in (session cookie set)"
+            "description": "Signed in (`kind: session`, session cookie set)"
           },
           "400": {
-            "description": "request.invalid",
+            "description": "request.invalid, token.name_invalid or token.name_too_long",
             "content": {
               "application/json": {
                 "schema": {
@@ -845,8 +855,28 @@
               }
             }
           },
+          "409": {
+            "description": "token.limit_reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "429": {
             "description": "auth.too_many_attempts, auth.locked or auth.busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "507": {
+            "description": "server.storage_full",
             "content": {
               "application/json": {
                 "schema": {
@@ -930,6 +960,64 @@
           },
           "401": {
             "description": "No valid token"
+          }
+        }
+      }
+    },
+    "/api/v1/me/password": {
+      "post": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Changes the caller's password, asking for the current one, and ends their\nother sessions, with their event streams, and their API keys too when\n`revoke_keys` is true. The token that made the request stays, whatever its\nkind.",
+        "description": "# Errors\n\n`400 request.invalid`, `user.password_too_short`, `user.password_too_long`\nor `user.password_unchanged`, `403 auth.wrong_password`, `429\nauth.too_many_attempts`, `auth.locked` or `auth.busy`, or `500\nserver.internal`.",
+        "operationId": "change_password",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangePasswordRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Changed"
+          },
+          "400": {
+            "description": "request.invalid, user.password_too_short, user.password_too_long or user.password_unchanged",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid token, or it stopped being valid meanwhile"
+          },
+          "403": {
+            "description": "request.origin_invalid or auth.wrong_password",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "auth.too_many_attempts, auth.locked or auth.busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         }
       }
@@ -1162,6 +1250,183 @@
           },
           "404": {
             "description": "No such album, or not the caller's to see"
+          }
+        }
+      }
+    },
+    "/api/v1/tokens": {
+      "get": {
+        "tags": [
+          "tokens"
+        ],
+        "summary": "The caller's sessions and API keys, last used first. Expired sessions are\nnot listed.",
+        "description": "# Errors\n\n`500 server.internal` when the database fails.",
+        "operationId": "list_tokens",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid token"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "tokens"
+        ],
+        "summary": "Creates an API key, asking for the current password, so a stolen session\ncannot turn itself into a key that never expires.",
+        "description": "# Errors\n\n`400 request.invalid`, `token.name_invalid` or `token.name_too_long`, `403\nauth.wrong_password`, `409 token.limit_reached` at `api_keys_per_user`,\n`429 auth.too_many_attempts`, `auth.locked` or `auth.busy`, `507\nserver.storage_full` below the free-space reserve, or `500\nserver.internal`.",
+        "operationId": "create_api_key",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewKeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created; the secret is shown only here",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewKey"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "request.invalid, token.name_invalid or token.name_too_long",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid token, or it stopped being valid meanwhile"
+          },
+          "403": {
+            "description": "request.origin_invalid or auth.wrong_password",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "token.limit_reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "auth.too_many_attempts, auth.locked or auth.busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "507": {
+            "description": "server.storage_full",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tokens/revoke-sessions": {
+      "post": {
+        "tags": [
+          "tokens"
+        ],
+        "summary": "Ends every session of the caller but the one that made the request, with\ntheir event streams. API keys are not touched.",
+        "description": "# Errors\n\n`500 server.internal` when the database fails.",
+        "operationId": "revoke_sessions",
+        "responses": {
+          "204": {
+            "description": "Ended"
+          },
+          "401": {
+            "description": "No valid token"
+          },
+          "403": {
+            "description": "request.origin_invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tokens/{id}": {
+      "delete": {
+        "tags": [
+          "tokens"
+        ],
+        "summary": "Ends a session or revokes an API key of the caller, with its event streams.\nThe one that made the request is a sign-out.",
+        "description": "# Errors\n\n`404` for another user's or an unknown one, or `500 server.internal`.",
+        "operationId": "revoke_token",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The token's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Revoked; the one that made the request also clears the session cookie"
+          },
+          "401": {
+            "description": "No valid token"
+          },
+          "403": {
+            "description": "request.origin_invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such token, or not the caller's"
           }
         }
       }
@@ -1604,6 +1869,28 @@
           }
         }
       },
+      "ChangePasswordRequest": {
+        "type": "object",
+        "description": "A change of one's own password. `Debug` never shows the passwords.",
+        "required": [
+          "current_password",
+          "new",
+          "revoke_keys"
+        ],
+        "properties": {
+          "current_password": {
+            "type": "string"
+          },
+          "new": {
+            "type": "string",
+            "description": "15 to 128 characters, different from the current one."
+          },
+          "revoke_keys": {
+            "type": "boolean",
+            "description": "Whether to revoke the user's API keys too."
+          }
+        }
+      },
       "ContentHash": {
         "type": "string",
         "description": "A BLAKE3 hash in lowercase hex.",
@@ -1735,12 +2022,18 @@
         "format": "binary",
         "description": "The raw bytes of a file, streamed as the request body."
       },
-      "LoginKind": {
-        "type": "string",
-        "description": "What a sign-in creates. API keys (`api_key`, for the CLI) come later.",
-        "enum": [
-          "session"
-        ]
+      "LoginKey": {
+        "type": "object",
+        "description": "The API key an `api_key` sign-in creates.",
+        "required": [
+          "secret"
+        ],
+        "properties": {
+          "secret": {
+            "type": "string",
+            "description": "Shown only here."
+          }
+        }
       },
       "LoginRequest": {
         "type": "object",
@@ -1752,14 +2045,15 @@
         ],
         "properties": {
           "kind": {
-            "$ref": "#/components/schemas/LoginKind"
+            "$ref": "#/components/schemas/TokenKind",
+            "description": "What to create: a session, or an API key (for `kura-cli`)."
           },
           "name": {
             "type": [
               "string",
               "null"
             ],
-            "description": "A label for an API key; a session is named from its `User-Agent`."
+            "description": "A label for an API key, required for one; a session ignores it and is\nnamed from its `User-Agent`."
           },
           "password": {
             "type": "string"
@@ -1782,6 +2076,40 @@
           },
           "name": {
             "type": "string"
+          }
+        }
+      },
+      "NewKey": {
+        "type": "object",
+        "description": "A new API key.",
+        "required": [
+          "id",
+          "secret"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "secret": {
+            "type": "string",
+            "description": "Shown only here."
+          }
+        }
+      },
+      "NewKeyRequest": {
+        "type": "object",
+        "description": "An API key to create. `Debug` never shows the password.",
+        "required": [
+          "name",
+          "current_password"
+        ],
+        "properties": {
+          "current_password": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "description": "A label, up to 255 characters."
           }
         }
       },
@@ -1848,6 +2176,66 @@
         "properties": {
           "needed": {
             "type": "boolean"
+          }
+        }
+      },
+      "Token": {
+        "type": "object",
+        "description": "A session or an API key; its secret is never shown again.",
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "created_at",
+          "last_used_at",
+          "current"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "description": "RFC 3339 in UTC."
+          },
+          "current": {
+            "type": "boolean",
+            "description": "Whether it made this request."
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/TokenKind"
+          },
+          "last_used_at": {
+            "type": "string",
+            "description": "RFC 3339 in UTC, precise to the hour."
+          },
+          "name": {
+            "type": "string",
+            "description": "The device (`Firefox on Linux`) or the key's label."
+          }
+        }
+      },
+      "TokenKind": {
+        "type": "string",
+        "description": "What a token is.",
+        "enum": [
+          "session",
+          "api_key"
+        ]
+      },
+      "TokenList": {
+        "type": "object",
+        "description": "The caller's sessions and API keys.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Token"
+            },
+            "description": "Last used first."
           }
         }
       },

@@ -9,7 +9,7 @@ use std::{
 use axum::{
     Router,
     extract::DefaultBodyLimit,
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use http::{HeaderValue, header};
 use tokio::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard, watch};
@@ -17,15 +17,19 @@ use tower_http::set_header::SetResponseHeaderLayer;
 
 use common::{
     config::{Limits, PublicUrl, UploadLimits},
+    id::Id,
     storage::Store,
 };
 
 use crate::{
-    accounts::{auth, failed_sign_ins::FailedSignIns, password::Hasher, setup_code::SetupCode},
+    accounts::{
+        auth, failed_sign_ins::FailedSignIns, password::Hasher,
+        reauthentication::Reauthentications, setup_code::SetupCode,
+    },
     events::Events,
     health, middleware,
     repository::Repository,
-    routes::{account, albums, assets, events, media, session, setup, timeline},
+    routes::{account, albums, assets, events, media, session, setup, timeline, tokens},
     uploads::InProgress,
     web,
 };
@@ -45,6 +49,7 @@ struct Inner {
     store: Store,
     hasher: Hasher,
     failed_sign_ins: FailedSignIns,
+    reauthentications: Reauthentications,
     setup_code: Option<SetupCode>,
     events: Events,
     /// Read-held by each upload being finalized; write-held to stop them.
@@ -86,6 +91,7 @@ impl AppState {
             store,
             hasher: Hasher::default(),
             failed_sign_ins: FailedSignIns::default(),
+            reauthentications: Reauthentications::default(),
             setup_code,
             events: Events::default(),
             finalizing: RwLock::new(()),
@@ -140,6 +146,19 @@ impl AppState {
     #[must_use]
     pub fn failed_sign_ins(&self) -> &FailedSignIns {
         &self.0.failed_sign_ins
+    }
+
+    /// The wrong passwords of re-authenticated actions, in memory.
+    #[must_use]
+    pub fn reauthentications(&self) -> &Reauthentications {
+        &self.0.reauthentications
+    }
+
+    /// Forgets a token deleted from the database: closes its event streams at
+    /// once and drops its count of wrong passwords.
+    pub fn token_ended(&self, token_id: Id) {
+        self.0.events.close_session(token_id);
+        self.0.reauthentications.token_ended(token_id);
     }
 
     /// The database.
@@ -238,6 +257,7 @@ pub fn router(state: AppState) -> Router {
                 .delete(albums::delete),
         )
         .route("/api/v1/me", get(account::me))
+        .route("/api/v1/me/password", post(account::change_password))
         .route("/api/v1/server", get(account::server))
         .route("/api/v1/timeline/buckets", get(timeline::buckets))
         .route("/api/v1/timeline/buckets/{month}", get(timeline::bucket))
@@ -250,6 +270,12 @@ pub fn router(state: AppState) -> Router {
     // Never compressed: responses that carry secrets, media and event streams.
     let protected = Router::new()
         .route("/api/v1/auth/logout", post(session::logout))
+        .route("/api/v1/tokens", get(tokens::list).post(tokens::create))
+        .route("/api/v1/tokens/{id}", delete(tokens::delete))
+        .route(
+            "/api/v1/tokens/revoke-sessions",
+            post(tokens::revoke_sessions),
+        )
         .route("/api/v1/events", get(events::events))
         .merge(media)
         .merge(json);

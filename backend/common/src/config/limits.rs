@@ -12,6 +12,8 @@ pub struct Limits {
     pub sessions_per_user: u32,
     /// Days without use before a session expires.
     pub session_lifetime_days: u32,
+    /// API keys per user; one more is refused.
+    pub api_keys_per_user: u32,
     /// Open event streams per user; another closes the oldest.
     pub sse_streams_per_user: u32,
     /// Uploads in progress at once per user.
@@ -22,6 +24,7 @@ pub struct Limits {
 
 const SESSIONS_PER_USER: RangeInclusive<u32> = 1..=100;
 const SESSION_LIFETIME_DAYS: RangeInclusive<u32> = 1..=365;
+const API_KEYS_PER_USER: RangeInclusive<u32> = 1..=1000;
 const SSE_STREAMS_PER_USER: RangeInclusive<u32> = 1..=100;
 const UPLOADS_PER_USER: RangeInclusive<u32> = 1..=64;
 const JOB_DEADLINE: RangeInclusive<Duration> = Duration::from_mins(1)..=Duration::from_hours(6);
@@ -34,6 +37,7 @@ impl Default for Limits {
         Self {
             sessions_per_user: 10,
             session_lifetime_days: 30,
+            api_keys_per_user: 50,
             sse_streams_per_user: 20,
             uploads_per_user: 16,
             job_deadline: DEFAULT_JOB_DEADLINE,
@@ -47,6 +51,7 @@ impl Default for Limits {
 pub(super) struct LimitsFile {
     sessions_per_user: Option<u32>,
     session_lifetime_days: Option<u32>,
+    api_keys_per_user: Option<u32>,
     sse_streams_per_user: Option<u32>,
     uploads_per_user: Option<u32>,
     job_deadline: Option<String>,
@@ -70,6 +75,12 @@ impl LimitsFile {
                 self.session_lifetime_days,
                 defaults.session_lifetime_days,
                 &SESSION_LIFETIME_DAYS,
+            )?,
+            api_keys_per_user: integer(
+                "limits.api_keys_per_user",
+                self.api_keys_per_user,
+                defaults.api_keys_per_user,
+                &API_KEYS_PER_USER,
             )?,
             sse_streams_per_user: integer(
                 "limits.sse_streams_per_user",

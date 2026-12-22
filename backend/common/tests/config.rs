@@ -168,7 +168,7 @@ fn codec_minimal_file_takes_the_defaults() {
 fn limits_override_the_defaults() {
     let scratch = Scratch::new();
     let toml = scratch.minimal_api(
-        "[limits]\nsessions_per_user = 5\nsession_lifetime_days = 14\n\
+        "[limits]\nsessions_per_user = 5\nsession_lifetime_days = 14\napi_keys_per_user = 7\n\
          sse_streams_per_user = 3\nuploads_per_user = 64\njob_deadline = \"20m\"",
     );
     let limits = scratch.api(&toml).expect("valid file").limits;
@@ -177,6 +177,7 @@ fn limits_override_the_defaults() {
         Limits {
             sessions_per_user: 5,
             session_lifetime_days: 14,
+            api_keys_per_user: 7,
             sse_streams_per_user: 3,
             uploads_per_user: 64,
             job_deadline: Duration::from_mins(20),
@@ -224,6 +225,14 @@ fn invalid_values_name_their_key() {
         (
             "[limits]\nsession_lifetime_days = 366",
             "limits.session_lifetime_days: ",
+        ),
+        (
+            "[limits]\napi_keys_per_user = 0",
+            "limits.api_keys_per_user: ",
+        ),
+        (
+            "[limits]\napi_keys_per_user = 1001",
+            "limits.api_keys_per_user: ",
         ),
         (
             "[limits]\nsse_streams_per_user = 101",

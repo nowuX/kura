@@ -303,6 +303,7 @@ async fn session(state: &AppState, user_id: Id) -> Secret {
             now,
             expires_at: now + 1_000_000,
             keep: 10,
+            password_hash: None,
         })
         .await
         .expect("create a session");

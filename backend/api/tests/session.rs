@@ -4,10 +4,10 @@
 use std::{net::Ipv4Addr, path::PathBuf, time::Duration};
 
 use api::{
-    accounts::setup_code::SetupCode,
+    accounts::{setup_code::SetupCode, token::Secret},
     app::{AppState, Settings, router},
     openapi::ApiDoc,
-    repository::Repository,
+    repository::{NewSession, PasswordChange, PasswordChanged, Repository},
 };
 use axum::{Router, body::Body};
 use common::{
@@ -113,6 +113,69 @@ impl Instance {
         self.send(request).await
     }
 
+    /// Signs in and returns the session's cookie.
+    async fn session(&self) -> String {
+        let (response, body) = self.sign_in("owner", PASSWORD).await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT, "{body}");
+        session_cookie(&response)
+    }
+
+    /// An API key of the owner, as its `Authorization` header.
+    async fn api_key(&self) -> String {
+        let secret = Secret::generate();
+        sqlx::query(
+            "INSERT INTO tokens (id, user_id, kind, secret_hash, name, created_at, last_used_at)
+             SELECT ?, id, 'api_key', ?, 'nas', 0, 0 FROM users",
+        )
+        .bind(Id::generate().as_bytes().as_slice())
+        .bind(secret.hash().as_slice())
+        .execute(&mut self.database().await)
+        .await
+        .expect("insert an API key");
+        format!("Bearer {}", secret.expose())
+    }
+
+    /// Whether a cookie or an `Authorization` header still authenticates.
+    async fn is_valid(&self, credential: &str) -> bool {
+        let request = with_credential(Request::get("/api/v1/me"), credential)
+            .body(Body::empty())
+            .expect("request");
+        self.send(request).await.0.status() == StatusCode::OK
+    }
+
+    /// Asks to change the password, from the client address `client`.
+    async fn change_password_from(
+        &self,
+        client: &str,
+        credential: &str,
+        body: &Value,
+    ) -> (Response<Body>, Value) {
+        let request = with_credential(Request::post("/api/v1/me/password"), credential)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ORIGIN, ORIGIN)
+            .header("x-forwarded-for", client)
+            .body(Body::from(body.to_string()))
+            .expect("request");
+        self.send(request).await
+    }
+
+    async fn change_password(&self, credential: &str, body: &Value) -> (Response<Body>, Value) {
+        self.change_password_from("203.0.113.1", credential, body)
+            .await
+    }
+
+    /// Opens an event stream, past its first keepalive.
+    async fn open_stream(&self, credential: &str) -> Body {
+        let request = with_credential(Request::get("/api/v1/events"), credential)
+            .body(Body::empty())
+            .expect("request");
+        let response = self.app().oneshot(request).await.expect("infallible");
+        assert_eq!(response.status(), StatusCode::OK, "the stream opens");
+        let mut stream = response.into_body();
+        stream.frame().await.expect("a keepalive").expect("a frame");
+        stream
+    }
+
     async fn database(&self) -> SqliteConnection {
         let options = SqliteConnectOptions::new().filename(self.data.join("db/kura.sqlite"));
         SqliteConnection::connect_with(&options)
@@ -148,6 +211,32 @@ fn session_cookie(response: &Response<Body>) -> String {
         "{set_cookie}"
     );
     set_cookie.split(';').next().expect("a pair").to_owned()
+}
+
+/// Adds a session cookie or an `Authorization: Bearer` header.
+fn with_credential(builder: http::request::Builder, credential: &str) -> http::request::Builder {
+    let name = if credential.starts_with("Bearer ") {
+        header::AUTHORIZATION
+    } else {
+        header::COOKIE
+    };
+    builder.header(name, credential)
+}
+
+/// Whether the event stream ends soon.
+async fn ends(stream: &mut Body) -> bool {
+    let next = tokio::time::timeout(Duration::from_millis(500), stream.frame()).await;
+    matches!(next, Ok(None))
+}
+
+/// A password change that keeps the API keys.
+fn change(current: &str, new: &str) -> Value {
+    json!({ "current_password": current, "new": new, "revoke_keys": false })
+}
+
+/// A password change that revokes the API keys too.
+fn change_revoking_keys(current: &str, new: &str) -> Value {
+    json!({ "current_password": current, "new": new, "revoke_keys": true })
 }
 
 fn code_of(body: &Value) -> &str {
@@ -448,7 +537,7 @@ async fn sign_in_checks_the_body_then_the_origin() {
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert_eq!(code_of(&body), "request.origin_invalid");
 
-    let malformed = json!({ "user": "owner", "password": PASSWORD, "kind": "api_key" });
+    let malformed = json!({ "user": "owner", "password": PASSWORD, "kind": "oidc" });
     let (response, body) = instance
         .send(post("/api/v1/auth/login", None, &malformed))
         .await;
@@ -621,6 +710,277 @@ async fn resetting_before_setup_says_there_is_no_owner() {
         matches!(result, Err(api::repository::ResetOwnerError::NoOwner)),
         "{result:?}"
     );
+}
+
+const NEW_PASSWORD: &str = "a brand new owner password";
+const WRONG: &str = "wrong password, long enough";
+
+#[tokio::test]
+async fn changing_the_password_ends_the_other_sessions_and_keeps_the_keys() {
+    let instance = Instance::with_owner().await;
+    let current = instance.session().await;
+    let other = instance.session().await;
+    let key = instance.api_key().await;
+    let mut current_stream = instance.open_stream(&current).await;
+    let mut other_stream = instance.open_stream(&other).await;
+
+    let (response, body) = instance
+        .change_password(&current, &change(PASSWORD, NEW_PASSWORD))
+        .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT, "{body}");
+    assert!(response.headers().get(header::SET_COOKIE).is_none());
+
+    assert!(instance.is_valid(&current).await, "the one that asked");
+    assert!(!instance.is_valid(&other).await, "another session");
+    assert!(instance.is_valid(&key).await, "an API key");
+    assert!(ends(&mut other_stream).await, "the ended session's stream");
+    assert!(!ends(&mut current_stream).await, "the current one's");
+
+    let (response, _) = instance
+        .sign_in_from("198.51.100.1", "owner", PASSWORD)
+        .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "the old one");
+    let (response, _) = instance
+        .sign_in_from("198.51.100.2", "owner", NEW_PASSWORD)
+        .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT, "the new one");
+}
+
+#[tokio::test]
+async fn revoking_the_keys_spares_the_one_that_asked() {
+    let instance = Instance::with_owner().await;
+    let session = instance.session().await;
+    let (key, other_key) = (instance.api_key().await, instance.api_key().await);
+    let (response, body) = instance
+        .change_password(&key, &change_revoking_keys(PASSWORD, NEW_PASSWORD))
+        .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT, "{body}");
+    assert!(instance.is_valid(&key).await, "the key that asked");
+    assert!(!instance.is_valid(&other_key).await, "another key");
+    assert!(!instance.is_valid(&session).await, "a session");
+}
+
+#[tokio::test]
+async fn changing_the_password_leaves_other_users_signed_in() {
+    let instance = Instance::with_owner().await;
+    let current = instance.session().await;
+    let other = Secret::generate();
+    let mut database = instance.database().await;
+    let user_id = Id::generate();
+    sqlx::query(
+        "INSERT INTO users (id, name, name_key, password_hash, created_at)
+         VALUES (?, 'other', 'other', 'x', 0)",
+    )
+    .bind(user_id.as_bytes().as_slice())
+    .execute(&mut database)
+    .await
+    .expect("insert a user");
+    sqlx::query(
+        "INSERT INTO tokens (id, user_id, kind, secret_hash, name, created_at, last_used_at)
+         VALUES (?, ?, 'api_key', ?, 'nas', 0, 0)",
+    )
+    .bind(Id::generate().as_bytes().as_slice())
+    .bind(user_id.as_bytes().as_slice())
+    .bind(other.hash().as_slice())
+    .execute(&mut database)
+    .await
+    .expect("insert an API key");
+    let (response, _) = instance
+        .change_password(&current, &change_revoking_keys(PASSWORD, NEW_PASSWORD))
+        .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert!(
+        instance
+            .is_valid(&format!("Bearer {}", other.expose()))
+            .await
+    );
+}
+
+#[tokio::test]
+async fn a_password_change_checks_the_form_then_the_password_then_that_it_differs() {
+    let instance = Instance::with_owner().await;
+    let session = instance.session().await;
+    let long = "p".repeat(129);
+    // None of these spends a password attempt.
+    for (body, code, field) in [
+        (
+            json!({ "current_password": WRONG, "new": NEW_PASSWORD }),
+            "request.invalid",
+            None,
+        ),
+        (
+            change(WRONG, "too short"),
+            "user.password_too_short",
+            Some("new"),
+        ),
+        (change(WRONG, &long), "user.password_too_long", Some("new")),
+    ] {
+        let (response, answer) = instance.change_password(&session, &body).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{code}");
+        assert_eq!(code_of(&answer), code);
+        assert_eq!(answer["errors"][0]["field"].as_str(), field, "{code}");
+    }
+    let (response, answer) = instance
+        .change_password(&session, &change(PASSWORD, PASSWORD))
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code_of(&answer), "user.password_unchanged");
+    assert_eq!(answer["errors"][0]["field"], "new");
+
+    let (response, answer) = instance
+        .change_password(&session, &change(WRONG, WRONG))
+        .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::FORBIDDEN,
+        "a wrong password wins over an unchanged one"
+    );
+    assert_eq!(code_of(&answer), "auth.wrong_password");
+    assert_eq!(answer["errors"][0]["field"], "current_password");
+    assert!(instance.is_valid(&session).await);
+}
+
+#[tokio::test]
+async fn wrong_current_passwords_wait_apart_from_sign_ins() {
+    let instance = Instance::with_owner().await;
+    let session = instance.session().await;
+    let home = "203.0.113.7";
+    let right = change(PASSWORD, NEW_PASSWORD);
+
+    // A failed sign-in never makes a re-authentication wait.
+    let (response, _) = instance.sign_in_from(home, "owner", WRONG).await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let (response, _) = instance
+        .change_password_from(home, &session, &change(WRONG, NEW_PASSWORD))
+        .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    let other = instance.session().await;
+    let (response, body) = instance.change_password_from(home, &other, &right).await;
+    assert_eq!(
+        response.status(),
+        StatusCode::TOO_MANY_REQUESTS,
+        "with another session too"
+    );
+    assert_eq!(code_of(&body), "auth.too_many_attempts");
+    let retry_after = body["errors"][0]["retry_after"]
+        .as_u64()
+        .expect("retry_after");
+    assert!((1..=5).contains(&retry_after), "{retry_after}");
+    assert_eq!(
+        response.headers()[header::RETRY_AFTER],
+        retry_after.to_string().as_str()
+    );
+
+    // Nor does a wrong current password make a sign-in wait.
+    let clean = "203.0.113.8";
+    let (response, _) = instance
+        .change_password_from(clean, &session, &change(WRONG, NEW_PASSWORD))
+        .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let (response, _) = instance.sign_in_from(clean, "owner", PASSWORD).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let (response, body) = instance.change_password_from(home, &session, &right).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT, "{body}");
+}
+
+#[tokio::test]
+async fn five_wrong_passwords_in_a_row_revoke_the_token() {
+    let instance = Instance::with_owner().await;
+    let other = instance.session().await;
+    // One IP each, so no wait comes in between.
+    for (network, credential) in [
+        ("192.0.2", instance.session().await),
+        ("198.51.100", instance.api_key().await),
+    ] {
+        let mut stream = instance.open_stream(&credential).await;
+        for n in 1..=5 {
+            assert!(instance.is_valid(&credential).await, "before {n}");
+            let (response, body) = instance
+                .change_password_from(
+                    &format!("{network}.{n}"),
+                    &credential,
+                    &change(WRONG, NEW_PASSWORD),
+                )
+                .await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "wrong {n}");
+            assert_eq!(code_of(&body), "auth.wrong_password", "wrong {n}");
+        }
+        assert!(!instance.is_valid(&credential).await, "revoked");
+        assert!(ends(&mut stream).await, "with its event stream");
+    }
+    assert!(instance.is_valid(&other).await, "only the one that asked");
+}
+
+#[tokio::test]
+async fn a_change_whose_token_or_password_is_no_longer_current_does_nothing() {
+    let instance = Instance::with_owner().await;
+    instance.session().await;
+    let mut database = instance.database().await;
+    let (user, token, hash): (Vec<u8>, Vec<u8>, String) = sqlx::query_as(
+        "SELECT u.id, t.id, u.password_hash FROM users u JOIN tokens t ON t.user_id = u.id",
+    )
+    .fetch_one(&mut database)
+    .await
+    .expect("a session");
+    let id = |bytes: Vec<u8>| Id::from_bytes(bytes.try_into().expect("16 bytes"));
+    let (user_id, token_id) = (id(user), id(token));
+    let valid = PasswordChange {
+        user_id,
+        token_id,
+        current_hash: &hash,
+        new_hash: "new",
+        revoke_keys: true,
+        now: 0,
+    };
+    let repository = instance.state.repository();
+    for (change, outcome) in [
+        (
+            PasswordChange {
+                token_id: Id::generate(),
+                ..valid
+            },
+            PasswordChanged::Unauthorized,
+        ),
+        (
+            PasswordChange {
+                current_hash: "an older one",
+                ..valid
+            },
+            PasswordChanged::Stale,
+        ),
+    ] {
+        let changed = repository.change_password(change).await.expect("change");
+        assert_eq!(changed, outcome);
+    }
+    let (stored, tokens): (String, i64) =
+        sqlx::query_as("SELECT password_hash, (SELECT COUNT(*) FROM tokens) FROM users")
+            .fetch_one(&mut database)
+            .await
+            .expect("the user");
+    assert_eq!((stored, tokens), (hash, 2), "setup's session and this one");
+
+    let rehashed = repository
+        .replace_password_hash(user_id, "an older one", "its rehash")
+        .await
+        .expect("replace");
+    assert!(!rehashed, "a rehash never undoes a change");
+    let session = repository
+        .create_session(NewSession {
+            id: Id::generate(),
+            user_id,
+            secret_hash: &Secret::generate().hash(),
+            name: "Firefox on Linux",
+            now: 0,
+            expires_at: i64::MAX,
+            keep: 10,
+            password_hash: Some("an older one"),
+        })
+        .await
+        .expect("create");
+    assert_eq!(session, None, "nor does the old password sign in");
 }
 
 /// The public list of design/security.md (0.1 routes).

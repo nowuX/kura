@@ -67,6 +67,19 @@ impl Secret {
     }
 }
 
+/// Serializes a secret as the text given to the client, for the one answer
+/// that shows it.
+///
+/// # Errors
+///
+/// Any error of the serializer.
+pub fn serialize_exposed<S: serde::Serializer>(
+    secret: &Secret,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&secret.expose())
+}
+
 /// The value of one hexadecimal digit, either case.
 fn hex_value(digit: u8) -> Option<u8> {
     char::from(digit)

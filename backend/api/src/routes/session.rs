@@ -9,41 +9,36 @@ use axum::{
 };
 use common::id::Id;
 use http::{HeaderMap, HeaderValue, StatusCode, header};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use super::tokens::{KeyCreated, KeyRequest, TokenKind, create_key};
 use crate::{
     accounts::{
         auth::{Auth, check_origin, now_ms},
         device,
-        password::DUMMY_HASH,
-        token::{Secret, clearing_cookie, session_cookie},
+        password::{DUMMY_HASH, store_rehash},
+        token::{Secret, clearing_cookie, serialize_exposed, session_cookie},
     },
     app::AppState,
     client_ip::ClientIp,
     error::ApiError,
     extract::Json,
-    names,
+    names::{self, Name},
     repository::NewSession,
 };
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
-
-/// What a sign-in creates. API keys (`api_key`, for the CLI) come later.
-#[derive(Debug, Clone, Copy, Deserialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum LoginKind {
-    /// A browser session, carried by the session cookie.
-    Session,
-}
 
 /// A sign-in with a user name and password. `Debug` never shows the password.
 #[derive(Deserialize, ToSchema)]
 pub struct LoginRequest {
     pub user: String,
     pub password: String,
-    pub kind: LoginKind,
-    /// A label for an API key; a session is named from its `User-Agent`.
+    /// What to create: a session, or an API key (for `kura-cli`).
+    pub kind: TokenKind,
+    /// A label for an API key, required for one; a session ignores it and is
+    /// named from its `User-Agent`.
     #[serde(default)]
     pub name: Option<String>,
 }
@@ -59,27 +54,41 @@ impl fmt::Debug for LoginRequest {
     }
 }
 
-/// Signs in. Wrong user name, wrong password and an inactive user all answer
-/// the same `401 auth.invalid_credentials` in the same time: an unknown or
-/// inactive user is checked against a fixed dummy hash. Each of those counts
-/// as a failed sign-in for the name as typed and the client's IP, whose waits
-/// and locks answer before any password hashing.
+/// The API key an `api_key` sign-in creates.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct LoginKey {
+    /// Shown only here.
+    #[serde(serialize_with = "serialize_exposed")]
+    #[schema(value_type = String)]
+    pub secret: Secret,
+}
+
+/// Signs in, with a session or a new API key. Wrong user name, wrong password
+/// and an inactive user all answer the same `401 auth.invalid_credentials` in
+/// the same time: an unknown or inactive user is checked against a fixed dummy
+/// hash. Each of those counts as a failed sign-in for the name as typed and
+/// the client's IP, whose waits and locks answer before any password hashing.
 ///
 /// # Errors
 ///
 /// `400 request.invalid`, `401 auth.invalid_credentials`, `403
 /// request.origin_invalid`, `429 auth.too_many_attempts`, `auth.locked` or
-/// `auth.busy`, or `500 server.internal`.
+/// `auth.busy`, or `500 server.internal`; for an API key also `400
+/// token.name_invalid` or `token.name_too_long`, `409 token.limit_reached` and
+/// `507 server.storage_full`.
 #[utoipa::path(
     post,
     path = "/api/v1/auth/login",
     request_body = LoginRequest,
     responses(
-        (status = 204, description = "Signed in (session cookie set)"),
-        (status = 400, body = crate::error::ErrorBody, description = "request.invalid"),
+        (status = 201, body = LoginKey, description = "The new API key (`kind: api_key`)"),
+        (status = 204, description = "Signed in (`kind: session`, session cookie set)"),
+        (status = 400, body = crate::error::ErrorBody, description = "request.invalid, token.name_invalid or token.name_too_long"),
         (status = 401, body = crate::error::ErrorBody, description = "auth.invalid_credentials"),
         (status = 403, body = crate::error::ErrorBody, description = "request.origin_invalid"),
+        (status = 409, body = crate::error::ErrorBody, description = "token.limit_reached"),
         (status = 429, body = crate::error::ErrorBody, description = "auth.too_many_attempts, auth.locked or auth.busy"),
+        (status = 507, body = crate::error::ErrorBody, description = "server.storage_full"),
     ),
 )]
 pub async fn login(
@@ -88,9 +97,19 @@ pub async fn login(
     headers: HeaderMap,
     Json(body): Json<LoginRequest>,
 ) -> Result<Response, ApiError> {
-    let LoginKind::Session = body.kind;
-    // A session sets a cookie, so it passes the same check as cookie writes.
-    check_origin(&headers, state.public_url())?;
+    let key_name = match body.kind {
+        TokenKind::Session => {
+            // It sets a cookie, so it passes the same check as cookie writes.
+            check_origin(&headers, state.public_url())?;
+            None
+        }
+        TokenKind::ApiKey => {
+            let name = body.name.as_deref().ok_or_else(|| {
+                ApiError::invalid("An API key needs a name", Some("name".to_owned()))
+            })?;
+            Some(Name::parse(name, &names::TOKEN, "name")?)
+        }
+    };
     let key = names::lookup_key(&body.user)
         .ok_or_else(|| ApiError::invalid("The user name is empty", Some("user".to_owned())))?;
     let attempt = state
@@ -118,20 +137,47 @@ pub async fn login(
         attempt.failed(Instant::now());
         return Err(invalid_credentials());
     }
+    let password_hash = store_rehash(&state, user.id, user.password_hash, verification).await;
+    let signed_in = match key_name {
+        None => {
+            let user_agent = headers
+                .get(header::USER_AGENT)
+                .and_then(|value| value.to_str().ok());
+            signed_in(&state, user.id, &password_hash, user_agent).await
+        }
+        Some(name) => signed_in_with_key(&state, user.id, &password_hash, &name.display).await,
+    };
+    let Some(response) = signed_in.transpose() else {
+        // The password was changed since it was checked.
+        attempt.failed(Instant::now());
+        return Err(invalid_credentials());
+    };
+    // The password was right, even when there is no room for one more key.
     attempt.succeeded();
-    if let Some(rehash) = verification.rehash
-        && let Err(error) = state
-            .repository()
-            .update_password_hash(user.id, &rehash)
-            .await
-    {
-        // The sign-in goes on; the next one tries again.
-        tracing::warn!(%error, "could not store a rehashed password");
-    }
-    let user_agent = headers
-        .get(header::USER_AGENT)
-        .and_then(|value| value.to_str().ok());
-    signed_in(&state, user.id, user_agent).await
+    response
+}
+
+/// Creates an API key for `user_id` and answers `201` with its secret. `None`
+/// when `password_hash` is no longer the user's.
+async fn signed_in_with_key(
+    state: &AppState,
+    user_id: Id,
+    password_hash: &str,
+    name: &str,
+) -> Result<Option<Response>, ApiError> {
+    let request = KeyRequest {
+        user_id,
+        name,
+        password_hash,
+        requested_by: None,
+    };
+    Ok(match create_key(state, request).await? {
+        KeyCreated::Done(key) => {
+            let body = Json(LoginKey { secret: key.secret });
+            Some((StatusCode::CREATED, body).into_response())
+        }
+        KeyCreated::Unauthorized | KeyCreated::Stale => None,
+    })
 }
 
 fn invalid_credentials() -> ApiError {
@@ -144,17 +190,19 @@ fn invalid_credentials() -> ApiError {
 
 /// Creates a session for `user_id` and answers `204` with its cookie. A user
 /// already at `sessions_per_user` loses the least recently used one, with its
-/// event streams.
+/// event streams. `None` when `password_hash`, the stored hash the password was
+/// checked against, is no longer the user's.
 pub(crate) async fn signed_in(
     state: &AppState,
     user_id: Id,
+    password_hash: &str,
     user_agent: Option<&str>,
-) -> Result<Response, ApiError> {
+) -> Result<Option<Response>, ApiError> {
     let secret = Secret::generate();
     let now = now_ms();
     let limits = state.limits();
     let name = device::session_name(user_agent);
-    let ended = state
+    let Some(ended) = state
         .repository()
         .create_session(NewSession {
             id: Id::generate(),
@@ -164,18 +212,22 @@ pub(crate) async fn signed_in(
             now,
             expires_at: now.saturating_add(i64::from(limits.session_lifetime_days) * DAY_MS),
             keep: limits.sessions_per_user,
+            password_hash: Some(password_hash),
         })
         .await
-        .map_err(ApiError::internal)?;
+        .map_err(ApiError::internal)?
+    else {
+        return Ok(None);
+    };
     for token_id in ended {
-        state.events().close_session(token_id);
+        state.token_ended(token_id);
     }
     let mut response = StatusCode::NO_CONTENT.into_response();
     response.headers_mut().insert(
         header::SET_COOKIE,
         session_cookie(state.public_url(), &secret),
     );
-    Ok(response)
+    Ok(Some(response))
 }
 
 /// Signs out: revokes the token that made the request (session or API key),
@@ -197,13 +249,18 @@ pub(crate) async fn signed_in(
 pub async fn logout(State(state): State<AppState>, auth: Auth) -> Result<Response, ApiError> {
     state
         .repository()
-        .delete_token(auth.token_id)
+        .delete_token(auth.user_id, auth.token_id)
         .await
         .map_err(ApiError::internal)?;
-    state.events().close_session(auth.token_id);
+    state.token_ended(auth.token_id);
+    Ok(signed_out(&state))
+}
+
+/// `204` that clears the session cookie and the browser's cache.
+pub(super) fn signed_out(state: &AppState) -> Response {
     let mut response = StatusCode::NO_CONTENT.into_response();
     let headers = response.headers_mut();
     headers.insert(header::SET_COOKIE, clearing_cookie(state.public_url()));
     headers.insert("clear-site-data", HeaderValue::from_static("\"cache\""));
-    Ok(response)
+    response
 }

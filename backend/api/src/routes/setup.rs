@@ -164,5 +164,7 @@ pub async fn create_owner(
         Err(CreateOwnerError::Sqlx(error)) => return Err(ApiError::internal(error).into()),
     }
     tracing::info!(owner = %owner, "the owner was created");
-    Ok(signed_in(&state, owner, user_agent.as_deref()).await?)
+    let response = signed_in(&state, owner, &password_hash, user_agent.as_deref()).await?;
+    // Only `reset-owner-password` in this very moment: the new one signs in.
+    response.ok_or_else(|| ApiError::internal("the new owner's password was reset").into())
 }

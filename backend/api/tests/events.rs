@@ -208,6 +208,7 @@ async fn session(state: &AppState, user_id: Id) -> Session {
             now,
             expires_at: now + 1_000_000,
             keep: 10,
+            password_hash: None,
         })
         .await
         .expect("create a session");
@@ -525,7 +526,7 @@ async fn a_session_revoked_while_its_stream_opens_gets_nothing() {
     instance
         .state
         .repository()
-        .delete_token(instance.session.id)
+        .delete_token(instance.owner, instance.session.id)
         .await
         .expect("revoke");
     Events(response.into_body().into_data_stream())

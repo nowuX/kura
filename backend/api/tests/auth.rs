@@ -82,6 +82,7 @@ impl Instance {
                 now: now - age_ms,
                 expires_at: now + expires_in_ms,
                 keep: self.state.limits().sessions_per_user,
+                password_hash: None,
             })
             .await
             .expect("create a session");

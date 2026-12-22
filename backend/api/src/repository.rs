@@ -31,6 +31,7 @@ mod maintenance;
 mod purge;
 mod queue;
 mod timeline;
+mod tokens;
 
 pub use albums::{
     Album, AlbumError, Cover, EntriesChange, EntriesOutcome, Membership, NewAlbum, Renamed,
@@ -44,6 +45,7 @@ pub use maintenance::Checkpoint;
 pub use purge::{ExpiredAsset, FreedFiles, MarkedAsset, PurgedAsset};
 pub use queue::{Claim, ClaimedJob, CodecOutcome, Enqueued, FailedJob, LeasedJob, NewJob, Swept};
 pub use timeline::{Month, MonthCount, Position, SortValue, TimelineItem, View, ViewItem};
+pub use tokens::{ApiKeyOutcome, NewApiKey, Token};
 
 /// The schema migrations, embedded in the binary.
 static MIGRATIONS: Migrator = sqlx::migrate!("./migrations");
@@ -218,17 +220,28 @@ impl Repository {
     }
 
     /// Stores a new session and ends the user's sessions past `keep`, least
-    /// recently used first, along with any that have expired.
+    /// recently used first, along with any that have expired; returns the ended
+    /// ones. `None`, with nothing stored, when the password it was checked with
+    /// is no longer the user's.
     ///
     /// # Errors
     ///
     /// Any SQLite error.
-    pub async fn create_session(&self, session: NewSession<'_>) -> Result<Vec<Id>, sqlx::Error> {
+    pub async fn create_session(
+        &self,
+        session: NewSession<'_>,
+    ) -> Result<Option<Vec<Id>>, sqlx::Error> {
         let id = session.id.as_bytes().as_slice();
         let user_id = session.user_id.as_bytes().as_slice();
         let secret_hash = session.secret_hash.as_slice();
         let keep = i64::from(session.keep);
         let mut transaction = self.begin_write().await?;
+        if let Some(password_hash) = session.password_hash
+            && !tokens::is_current_password(&mut *transaction, session.user_id, password_hash)
+                .await?
+        {
+            return Ok(None);
+        }
         sqlx::query!(
             "INSERT INTO tokens (id, user_id, kind, secret_hash, name, created_at, last_used_at, expires_at)
              VALUES (?, ?, 'session', ?, ?, ?, ?, ?)",
@@ -258,7 +271,64 @@ impl Repository {
         .fetch_all(&mut *transaction)
         .await?;
         transaction.commit().await?;
-        ended.iter().map(|id| id_from(id)).collect()
+        let ended = ended
+            .iter()
+            .map(|id| id_from(id))
+            .collect::<Result<_, _>>()?;
+        Ok(Some(ended))
+    }
+
+    /// Changes a user's own password and ends their other sessions, and their
+    /// other API keys too with `revoke_keys`, in one transaction that checks
+    /// again what may have changed since the request was authenticated.
+    ///
+    /// # Errors
+    ///
+    /// Any SQLite error.
+    pub async fn change_password(
+        &self,
+        change: PasswordChange<'_>,
+    ) -> Result<PasswordChanged, sqlx::Error> {
+        let user_id = change.user_id.as_bytes().as_slice();
+        let token_id = change.token_id.as_bytes().as_slice();
+        let mut transaction = self.begin_write().await?;
+        if !assets::is_authorized(
+            &mut *transaction,
+            change.token_id,
+            change.user_id,
+            change.now,
+        )
+        .await?
+        {
+            return Ok(PasswordChanged::Unauthorized);
+        }
+        let updated = sqlx::query!(
+            "UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = ?",
+            change.new_hash,
+            user_id,
+            change.current_hash,
+        )
+        .execute(&mut *transaction)
+        .await?;
+        if updated.rows_affected() == 0 {
+            return Ok(PasswordChanged::Stale);
+        }
+        let ended = sqlx::query_scalar!(
+            r#"DELETE FROM tokens
+               WHERE user_id = ? AND id <> ? AND (kind = 'session' OR ?)
+               RETURNING id AS "id!: Vec<u8>""#,
+            user_id,
+            token_id,
+            change.revoke_keys,
+        )
+        .fetch_all(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        let ended = ended
+            .iter()
+            .map(|id| id_from(id))
+            .collect::<Result<_, _>>()?;
+        Ok(PasswordChanged::Done { ended })
     }
 
     /// Whether the token is still valid and its user still active.
@@ -371,40 +441,46 @@ impl Repository {
         .transpose()
     }
 
-    /// Replaces a user's password hash (a rehash with the release's parameters).
+    /// The name and password hash of a user, to check their own password.
     ///
     /// # Errors
     ///
     /// Any SQLite error.
-    pub async fn update_password_hash(
+    pub async fn credentials(&self, user_id: Id) -> Result<Option<Credentials>, sqlx::Error> {
+        let id = user_id.as_bytes().as_slice();
+        sqlx::query_as!(
+            Credentials,
+            "SELECT name, password_hash FROM users WHERE id = ?",
+            id
+        )
+        .fetch_optional(&self.reader)
+        .await
+    }
+
+    /// Replaces a user's password hash with a rehash of the same password,
+    /// unless the password changed meanwhile; returns whether it did.
+    ///
+    /// # Errors
+    ///
+    /// Any SQLite error.
+    pub async fn replace_password_hash(
         &self,
         user_id: Id,
-        password_hash: &str,
-    ) -> Result<(), sqlx::Error> {
+        old: &str,
+        rehash: &str,
+    ) -> Result<bool, sqlx::Error> {
         let id = user_id.as_bytes().as_slice();
         let mut transaction = self.begin_write().await?;
-        sqlx::query!(
-            "UPDATE users SET password_hash = ? WHERE id = ?",
-            password_hash,
-            id
+        let updated = sqlx::query!(
+            "UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = ?",
+            rehash,
+            id,
+            old,
         )
         .execute(&mut *transaction)
         .await?;
-        transaction.commit().await
-    }
-
-    /// Revokes one token (logout).
-    ///
-    /// # Errors
-    ///
-    /// Any SQLite error.
-    pub async fn delete_token(&self, token_id: Id) -> Result<(), sqlx::Error> {
-        let id = token_id.as_bytes().as_slice();
-        let mut transaction = self.begin_write().await?;
-        sqlx::query!("DELETE FROM tokens WHERE id = ?", id)
-            .execute(&mut *transaction)
-            .await?;
-        transaction.commit().await
+        transaction.commit().await?;
+        Ok(updated.rows_affected() > 0)
     }
 
     /// The name and role of a user.
@@ -493,6 +569,43 @@ pub struct NewSession<'a> {
     pub expires_at: i64,
     /// Active sessions the user may keep (`sessions_per_user`).
     pub keep: u32,
+    /// The stored hash the password was checked against, so a password change
+    /// meanwhile leaves no session of the old one; `None` when no password was
+    /// checked.
+    pub password_hash: Option<&'a str>,
+}
+
+/// A user's change of their own password.
+#[derive(Debug, Clone, Copy)]
+pub struct PasswordChange<'a> {
+    pub user_id: Id,
+    /// The token that made the request, which stays whatever its kind.
+    pub token_id: Id,
+    /// The stored hash the current password was checked against.
+    pub current_hash: &'a str,
+    pub new_hash: &'a str,
+    /// Also ends the user's API keys.
+    pub revoke_keys: bool,
+    /// Unix milliseconds.
+    pub now: i64,
+}
+
+/// What became of a [`PasswordChange`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PasswordChanged {
+    /// Changed, ending these tokens.
+    Done { ended: Vec<Id> },
+    /// The token that made the request is no longer valid.
+    Unauthorized,
+    /// The current password was changed since it was checked.
+    Stale,
+}
+
+/// What checking a user's own password needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Credentials {
+    pub name: String,
+    pub password_hash: String,
 }
 
 /// What a sign-in needs from the user it names.

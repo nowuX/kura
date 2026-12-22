@@ -1,4 +1,4 @@
-//! User and album names (design/api.md conventions, design/accounts.md,
+//! User, album and token names (design/api.md conventions, design/accounts.md,
 //! design/data-model.md#albums): what is shown, and the key that compares it.
 
 use caseless::Caseless;
@@ -34,6 +34,17 @@ pub const ALBUM: NameRules = NameRules {
         "The album name is empty or has forbidden characters",
     ),
     too_long: ("album.name_too_long", "The album name is too long"),
+};
+
+/// Token names (API key labels): 255 code points, since `kura-cli` sends the
+/// hostname, of up to 253.
+pub const TOKEN: NameRules = NameRules {
+    max_chars: 255,
+    invalid: (
+        "token.name_invalid",
+        "The key name is empty or has forbidden characters",
+    ),
+    too_long: ("token.name_too_long", "The key name is too long"),
 };
 
 /// A valid name: what is shown, and the key that compares it.
@@ -102,7 +113,7 @@ mod tests {
 
     #[test]
     fn names_are_trimmed_and_folded() {
-        for rules in [&USER, &ALBUM] {
+        for rules in [&USER, &ALBUM, &TOKEN] {
             let name = Name::parse("  José  ", rules, "name").expect("valid");
             assert_eq!(name.display, "José");
             let decomposed = Name::parse("Jose\u{301}", rules, "name").expect("valid");

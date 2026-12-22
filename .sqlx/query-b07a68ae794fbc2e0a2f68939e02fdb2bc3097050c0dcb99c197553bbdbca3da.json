@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO tokens (id, user_id, kind, secret_hash, name, created_at, last_used_at)\n             VALUES (?, ?, 'api_key', ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "b07a68ae794fbc2e0a2f68939e02fdb2bc3097050c0dcb99c197553bbdbca3da"
+}

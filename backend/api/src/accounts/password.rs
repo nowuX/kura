@@ -7,10 +7,11 @@ use argon2::{
     Algorithm, Argon2, Params, Version,
     password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash},
 };
+use common::id::Id;
 use http::StatusCode;
 use tokio::sync::Semaphore;
 
-use crate::error::ApiError;
+use crate::{app::AppState, error::ApiError};
 
 /// Shortest password, in code points (NIST SP 800-63B-4, single factor).
 const MIN_CHARS: usize = 15;
@@ -62,6 +63,32 @@ pub struct Verification {
     /// A new hash with the release's parameters, when the password matched a
     /// hash made with other ones; the caller stores it in the same request.
     pub rehash: Option<String>,
+}
+
+/// Stores the rehash a correct password brought, if any, and returns the hash
+/// stored now. When it cannot, the request goes on and the next one tries again.
+pub async fn store_rehash(
+    state: &AppState,
+    user_id: Id,
+    current: String,
+    verification: Verification,
+) -> String {
+    let Some(rehash) = verification.rehash else {
+        return current;
+    };
+    match state
+        .repository()
+        .replace_password_hash(user_id, &current, &rehash)
+        .await
+    {
+        Ok(true) => rehash,
+        // The password was changed meanwhile.
+        Ok(false) => current,
+        Err(error) => {
+            tracing::warn!(%error, "could not store a rehashed password");
+            current
+        }
+    }
 }
 
 /// Why hashing did not happen.

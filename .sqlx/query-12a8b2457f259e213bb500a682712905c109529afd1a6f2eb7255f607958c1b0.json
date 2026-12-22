@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM tokens\n               WHERE user_id = ? AND id <> ? AND (kind = 'session' OR ?)\n               RETURNING id AS \"id!: Vec<u8>\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: Vec<u8>",
+        "ordinal": 0,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "tokens",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "12a8b2457f259e213bb500a682712905c109529afd1a6f2eb7255f607958c1b0"
+}

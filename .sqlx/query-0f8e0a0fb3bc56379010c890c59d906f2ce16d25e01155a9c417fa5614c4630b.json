@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS (\n               SELECT 1 FROM users WHERE id = ? AND password_hash = ? AND state = 'active'\n           ) AS \"current!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "current!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "0f8e0a0fb3bc56379010c890c59d906f2ce16d25e01155a9c417fa5614c4630b"
+}
