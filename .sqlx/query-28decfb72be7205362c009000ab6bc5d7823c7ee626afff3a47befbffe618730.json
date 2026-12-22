@@ -1,0 +1,74 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT j.id AS \"id!: Vec<u8>\", a.file_name, c.format,\n                      j.attempts AS \"attempts: u32\", j.error AS \"error!\"\n               FROM jobs j\n               JOIN contents c ON c.hash = j.content_hash\n               JOIN assets a ON a.id = (\n                   SELECT o.id FROM assets o\n                   WHERE o.content_hash = j.content_hash AND o.purging = 0\n                   ORDER BY o.uploaded_at, o.id LIMIT 1\n               )\n               WHERE j.state = 'failed'\n               ORDER BY j.failed_at DESC, j.id DESC\n               LIMIT ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: Vec<u8>",
+        "ordinal": 0,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "file_name",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "file_name"
+          }
+        }
+      },
+      {
+        "name": "format",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "contents",
+            "name": "format"
+          }
+        }
+      },
+      {
+        "name": "attempts: u32",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "attempts"
+          }
+        }
+      },
+      {
+        "name": "error!",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "error"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "28decfb72be7205362c009000ab6bc5d7823c7ee626afff3a47befbffe618730"
+}

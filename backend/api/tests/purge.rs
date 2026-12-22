@@ -200,7 +200,8 @@ impl Instance {
             .put_derived(DerivedKind::Preview, "webp", Bytes::from_static(preview))
             .await
             .expect("store");
-        repository
+        let mut writer = repository.result_writer().await.expect("the writer");
+        writer
             .begin_result(jobs[0].id, &lease.hash(), now_ms())
             .await
             .expect("begin")

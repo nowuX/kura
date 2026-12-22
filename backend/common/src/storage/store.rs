@@ -1,6 +1,7 @@
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     io,
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 
@@ -31,8 +32,8 @@ const STAGING_WRITE_BUFFER: usize = 256 * 1024;
 
 /// The local disk under one root, with no storage crate: `tokio::fs`, and
 /// `std::fs` on a blocking thread for the steps of a commit. Every write to
-/// `library/` and `derived/` is write-once: nothing is ever overwritten,
-/// appended or partly written there. `staging/` lives under the same root, so a
+/// `library/`, `derived/` and `exports/` is write-once: nothing is ever
+/// overwritten, appended or partly written there. `staging/` lives under the same root, so a
 /// commit is a hard link on one filesystem.
 #[derive(Debug)]
 pub struct Store {
@@ -104,7 +105,7 @@ impl Store {
         Ok(key)
     }
 
-    /// Moves a staging file to its final `library/` key by hard link, failing
+    /// Moves a staging file to its final `library/` or `exports/` key by hard link, failing
     /// with [`StoreError::KeyExists`] when the key, or a name in that folder
     /// equal to it ignoring case, is taken; the staging file then stays, so the
     /// caller can retry with the next name. The key's folder, and the parent of
@@ -118,8 +119,8 @@ impl Store {
     ///
     /// # Panics
     ///
-    /// If `staging` is not a `staging/` key or `key` not a `library/` one: a
-    /// swapped call would delete an original.
+    /// If `staging` is not a `staging/` key or `key` not a `library/` or
+    /// `exports/` one: a swapped call would delete an original.
     pub async fn commit(&self, staging: &Key, key: &Key) -> Result<(), StoreError> {
         // A swapped argument would delete an original: never let it through.
         assert_eq!(
@@ -127,10 +128,9 @@ impl Store {
             "staging",
             "commit takes a staging key, got {staging}"
         );
-        assert_eq!(
-            key.root(),
-            "library",
-            "commit writes library keys, got {key}"
+        assert!(
+            matches!(key.root(), "library" | "exports"),
+            "commit writes library and exports keys, got {key}"
         );
         let staging_path = self.path(staging);
         let target = self.path(key);
@@ -281,6 +281,37 @@ impl Store {
             Err(error) => return Err(error.into()),
         }
         Ok(key)
+    }
+
+    /// Puts originals into a deleted user's backup, each a hard link from its
+    /// `library/` key to an `exports/` one, and returns those missing from the
+    /// disk, which it skips. A link already there to the same file counts as
+    /// done. Every folder of the backup it links into is fsynced once before it
+    /// returns, so a power cut after the originals are deleted cannot lose the
+    /// links; pass the links of one folder together.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::KeyExists`] when a destination is another file, or any
+    /// I/O error; the links made stay.
+    ///
+    /// # Panics
+    ///
+    /// If a source is not a `library/` key or a destination not an `exports/`
+    /// one.
+    pub async fn export(&self, links: Vec<(Key, Key)>) -> Result<Vec<Key>, StoreError> {
+        for (key, dest) in &links {
+            assert_eq!(key.root(), "library", "export links originals, got {key}");
+            assert_eq!(
+                dest.root(),
+                "exports",
+                "export writes exports keys, got {dest}"
+            );
+        }
+        let root = self.root.clone();
+        task::spawn_blocking(move || export_sync(&root, links))
+            .await
+            .map_err(|error| StoreError::Io(io::Error::other(error)))?
     }
 
     /// The bytes free on the data disk for an unprivileged writer. Blocking:
@@ -560,6 +591,43 @@ fn link_first_free_sync(
         }
     }
     Err(io::Error::other("no free name for the file").into())
+}
+
+fn export_sync(root: &Path, links: Vec<(Key, Key)>) -> Result<Vec<Key>, StoreError> {
+    let mut missing = Vec::new();
+    // With every folder above, whose own names an earlier run cut short may
+    // not have synced.
+    let mut folders = BTreeSet::new();
+    for (key, dest) in links {
+        let original = root.join(key.as_str());
+        let target = root.join(dest.as_str());
+        let folder = target.parent().unwrap_or(root);
+        if !folders.contains(folder) {
+            std::fs::create_dir_all(folder)?;
+            let above = folder.ancestors().take_while(|path| path.starts_with(root));
+            folders.extend(above.map(Path::to_owned));
+        }
+        match std::fs::hard_link(&original, &target) {
+            Ok(()) => {}
+            // The folder is there, so it is the original that is not.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => missing.push(key),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                if !is_same_file(&original, &target)? {
+                    return Err(StoreError::KeyExists(dest));
+                }
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    for folder in &folders {
+        sync_folder_sync(folder)?;
+    }
+    Ok(missing)
+}
+
+fn is_same_file(a: &Path, b: &Path) -> io::Result<bool> {
+    let (a, b) = (std::fs::symlink_metadata(a)?, std::fs::symlink_metadata(b)?);
+    Ok(a.dev() == b.dev() && a.ino() == b.ino())
 }
 
 fn lowercase_file_name(path: &Path) -> String {

@@ -151,7 +151,7 @@ impl Repository {
         let changed = apply(&mut transaction, action, &json, now).await?;
         transaction.commit().await?;
         if action == BulkAction::Purge && !changed.is_empty() {
-            self.purge_marked.notify_one();
+            self.purge_wanted.notify_one();
         }
         let changed = changed
             .iter()

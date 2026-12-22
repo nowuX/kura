@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO jobs\n                 (id, content_hash, stage, user_id, priority, state, queued_at, run_after)\n             SELECT unhex(printf('%012x', ?1) || '7' || substr(hex(randomblob(2)), 2)\n                          || substr('89AB', 1 + (random() & 3), 1)\n                          || substr(hex(randomblob(8)), 2)),\n                    c.hash, ?2, NULL, ?3, 'queued', ?1, ?1\n             FROM contents c\n             WHERE EXISTS (\n                 SELECT 1 FROM assets a WHERE a.content_hash = c.hash AND a.purging = 0\n             )\n             ON CONFLICT (content_hash, stage) DO UPDATE\n             SET state = 'queued', attempts = 0, queued_at = excluded.queued_at,\n                 run_after = excluded.run_after, worker_id = NULL, lease_hash = NULL,\n                 leased_at = NULL, lease_expires_at = NULL, error = NULL, failed_at = NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "ff249498da380e50c9f1a461cf5db1a852135eff1fdf661ea237486869fa3bd2"
+}

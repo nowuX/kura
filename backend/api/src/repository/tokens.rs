@@ -3,7 +3,7 @@
 
 use common::id::Id;
 
-use super::{Repository, TokenKind, assets::is_authorized, id_from};
+use super::{Repository, TokenKind, assets::is_authorized, id_from, users::note_use};
 
 /// A session or an API key, as its user sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,6 +120,9 @@ impl Repository {
         )
         .execute(&mut *transaction)
         .await?;
+        if key.requested_by.is_none() {
+            note_use(&mut *transaction, key.user_id, key.now).await?;
+        }
         transaction.commit().await?;
         Ok(ApiKeyOutcome::Created)
     }

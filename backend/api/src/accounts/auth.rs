@@ -60,6 +60,25 @@ pub fn protect(routes: Router<AppState>, state: AppState) -> Router<AppState> {
     routes.route_layer(axum::middleware::from_fn_with_state(state, authenticate))
 }
 
+/// Keeps `routes`, which must also be behind [`protect`], for the owner:
+/// anyone else gets `403 user.owner_only` before the request is read.
+pub fn owner_only(routes: Router<AppState>) -> Router<AppState> {
+    routes.route_layer(axum::middleware::from_fn(require_owner))
+}
+
+async fn require_owner(auth: Auth, request: Request, next: Next) -> Response {
+    if auth.is_owner {
+        next.run(request).await
+    } else {
+        ApiError::new(
+            StatusCode::FORBIDDEN,
+            "user.owner_only",
+            "Only the owner can do this",
+        )
+        .into_response()
+    }
+}
+
 /// Rejects a cookie-authenticated write, a session login or setup whose
 /// `Origin` is missing or is not `public_url`.
 ///
@@ -151,7 +170,7 @@ async fn touch(state: &AppState, owner: &TokenOwner, now: i64) {
         .then(|| now.saturating_add(i64::from(state.limits().session_lifetime_days) * DAY_MS));
     if let Err(error) = state
         .repository()
-        .touch_token(owner.token_id, now, expires_at)
+        .touch_token(owner.token_id, owner.user_id, now, expires_at)
         .await
     {
         // The request goes on: the next use tries again.

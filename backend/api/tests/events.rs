@@ -343,9 +343,9 @@ async fn complete(instance: &Instance, job: Id, lease: &Secret) {
                 .expect("store"),
         );
     }
-    let content_hash = instance
-        .state
-        .repository()
+    let repository = instance.state.repository();
+    let mut writer = repository.result_writer().await.expect("the writer");
+    let stored = writer
         .begin_result(job, &lease.hash(), now_ms())
         .await
         .expect("begin")
@@ -357,7 +357,8 @@ async fn complete(instance: &Instance, job: Id, lease: &Secret) {
         })
         .await
         .expect("complete");
-    events::content_changed(&instance.state, &content_hash).await;
+    drop(writer);
+    events::content_changed(&instance.state, &stored.content_hash).await;
 }
 
 #[tokio::test]

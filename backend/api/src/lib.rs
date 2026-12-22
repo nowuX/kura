@@ -6,6 +6,7 @@ pub mod accounts;
 pub mod albums;
 pub mod app;
 pub mod background;
+pub mod backup;
 pub mod cli;
 pub mod client_ip;
 pub mod error;

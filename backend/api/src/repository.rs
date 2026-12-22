@@ -26,12 +26,15 @@ use crate::local_disk::{self, LocalDiskError};
 
 mod albums;
 mod assets;
+mod backup;
 mod bulk;
+mod jobs_panel;
 mod maintenance;
 mod purge;
 mod queue;
 mod timeline;
 mod tokens;
+mod users;
 
 pub use albums::{
     Album, AlbumError, Cover, EntriesChange, EntriesOutcome, Membership, NewAlbum, Renamed,
@@ -40,12 +43,18 @@ pub use assets::{
     AssetDetail, AssetMonths, AssetState, DerivedFile, ExistingAsset, InsertedAsset, JobSource,
     NewAsset, OriginalFile, OwnedAsset, Thumb,
 };
+pub use backup::{BackupAlbum, BackupAsset, CapturedAt, DeletedUser};
 pub use bulk::{BulkAction, BulkOutcome, BulkTarget, Trashed};
+pub use jobs_panel::{Failure, JobCounts, JobsPanel, RunningJob};
 pub use maintenance::Checkpoint;
 pub use purge::{ExpiredAsset, FreedFiles, MarkedAsset, PurgedAsset};
-pub use queue::{Claim, ClaimedJob, CodecOutcome, Enqueued, FailedJob, LeasedJob, NewJob, Swept};
+pub use queue::{
+    Claim, ClaimedJob, CodecOutcome, Enqueued, FailedJob, LeasedJob, NewJob, ResultWriter, Retry,
+    StoredResult, Swept,
+};
 pub use timeline::{Month, MonthCount, Position, SortValue, TimelineItem, View, ViewItem};
 pub use tokens::{ApiKeyOutcome, NewApiKey, Token};
+pub use users::{AdminError, Requester, Revoke, User, UserState};
 
 /// The schema migrations, embedded in the binary.
 static MIGRATIONS: Migrator = sqlx::migrate!("./migrations");
@@ -66,7 +75,7 @@ pub struct Repository {
     /// Wakes the claims waiting for a job.
     job_queued: Arc<Notify>,
     /// Wakes the background loop's purge.
-    purge_marked: Arc<Notify>,
+    purge_wanted: Arc<Notify>,
     /// `db/backups/`: migration snapshots and the daily copy.
     backups: PathBuf,
 }
@@ -144,7 +153,7 @@ impl Repository {
             writer,
             reader,
             job_queued: Arc::default(),
-            purge_marked: Arc::default(),
+            purge_wanted: Arc::default(),
             backups,
         })
     }
@@ -166,7 +175,7 @@ impl Repository {
             reader: writer.clone(),
             writer,
             job_queued: Arc::default(),
-            purge_marked: Arc::default(),
+            purge_wanted: Arc::default(),
             backups: data_dir.join("db/backups"),
         })
     }
@@ -270,6 +279,7 @@ impl Repository {
         )
         .fetch_all(&mut *transaction)
         .await?;
+        users::note_use(&mut *transaction, session.user_id, session.now).await?;
         transaction.commit().await?;
         let ended = ended
             .iter()
@@ -380,7 +390,8 @@ impl Repository {
         }))
     }
 
-    /// Records a use of a token; a session's expiry moves to `expires_at`.
+    /// Records a use of a token and of `user_id`, whose token it is; a
+    /// session's expiry moves to `expires_at`.
     ///
     /// # Errors
     ///
@@ -388,6 +399,7 @@ impl Repository {
     pub async fn touch_token(
         &self,
         token_id: Id,
+        user_id: Id,
         now: i64,
         expires_at: Option<i64>,
     ) -> Result<(), sqlx::Error> {
@@ -401,6 +413,7 @@ impl Repository {
         )
         .execute(&mut *transaction)
         .await?;
+        users::note_use(&mut *transaction, user_id, now).await?;
         transaction.commit().await
     }
 
@@ -1128,6 +1141,77 @@ mod tests {
             .await;
         let older = Repository::open_with(&data.0, &migrations(&data, 2).await).await;
         assert!(matches!(older, Err(OpenError::Migrate(_))), "{older:?}");
+    }
+
+    /// The database as the migrations before `version` leave it.
+    async fn before(data: &Data, version: &str) -> Repository {
+        let folder = data.0.join("before");
+        std::fs::create_dir_all(&folder).expect("create migrations dir");
+        let all = Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+        for entry in std::fs::read_dir(all).expect("the migrations") {
+            let entry = entry.expect("entry");
+            if entry.file_name().to_string_lossy().as_ref() < version {
+                std::fs::copy(entry.path(), folder.join(entry.file_name())).expect("copy");
+            }
+        }
+        let migrations = Migrator::new(folder).await.expect("read migrations");
+        Repository::open_with(&data.0, &migrations)
+            .await
+            .expect("open before the migration")
+    }
+
+    #[tokio::test]
+    async fn the_last_use_of_each_user_comes_from_their_tokens() {
+        let data = Data::new();
+        let repository = before(&data, "0010").await;
+        sqlx::raw_sql(
+            "INSERT INTO users (id, name, name_key, password_hash, created_at) VALUES
+                 (zeroblob(16), 'ana', 'ana', 'x', 1),
+                 (randomblob(16), 'bea', 'bea', 'x', 1);
+             INSERT INTO tokens
+                 (id, user_id, kind, secret_hash, name, created_at, last_used_at, expires_at)
+             VALUES
+                 (randomblob(16), zeroblob(16), 'session', randomblob(32), 'a', 1, 30, 99),
+                 (randomblob(16), zeroblob(16), 'api_key', randomblob(32), 'b', 1, 50, NULL),
+                 (randomblob(16), zeroblob(16), 'session', randomblob(32), 'c', 1, 40, 99);",
+        )
+        .execute(&repository.writer)
+        .await
+        .expect("insert users and tokens");
+        repository.close().await;
+
+        let repository = Repository::open(&data.0).await.expect("migrate");
+        let users = repository.users().await.expect("users");
+        let last_uses: Vec<(&str, Option<i64>)> = users
+            .iter()
+            .map(|user| (user.name.as_str(), user.last_used_at))
+            .collect();
+        assert_eq!(last_uses, [("ana", Some(50)), ("bea", None)]);
+    }
+
+    #[tokio::test]
+    async fn jobs_that_failed_before_take_the_time_their_last_attempt_was_due() {
+        let data = Data::new();
+        let repository = before(&data, "0012").await;
+        sqlx::raw_sql(
+            "INSERT INTO jobs
+                 (id, content_hash, stage, priority, state, attempts, queued_at, run_after, error)
+             VALUES
+                 (randomblob(16), randomblob(32), 'codec', 'bulk', 'failed', 3, 10, 40, 'x'),
+                 (randomblob(16), randomblob(32), 'codec', 'bulk', 'queued', 1, 20, 50, 'x');",
+        )
+        .execute(&repository.writer)
+        .await
+        .expect("insert jobs");
+        repository.close().await;
+
+        let repository = Repository::open(&data.0).await.expect("migrate");
+        let failed_at: Vec<Option<i64>> =
+            sqlx::query_scalar("SELECT failed_at FROM jobs ORDER BY queued_at")
+                .fetch_all(&repository.writer)
+                .await
+                .expect("read the jobs");
+        assert_eq!(failed_at, [Some(40), None]);
     }
 
     /// A database with `rows` rows of 4,000 random bytes in table `t1`, each

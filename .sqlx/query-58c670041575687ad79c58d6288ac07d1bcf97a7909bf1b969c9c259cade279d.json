@@ -1,0 +1,42 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) FILTER (WHERE state = 'queued') AS \"queued!: u32\",\n                      COUNT(*) FILTER (WHERE state = 'queued' AND priority = 'interactive')\n                          AS \"queued_interactive!: u32\",\n                      COUNT(*) FILTER (WHERE state = 'leased') AS \"leased!: u32\",\n                      COUNT(*) FILTER (WHERE state = 'failed') AS \"failed!: u32\"\n               FROM jobs j\n               WHERE EXISTS (\n                   SELECT 1 FROM assets a WHERE a.content_hash = j.content_hash AND a.purging = 0\n               )",
+  "describe": {
+    "columns": [
+      {
+        "name": "queued!: u32",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "queued_interactive!: u32",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "leased!: u32",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "failed!: u32",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "58c670041575687ad79c58d6288ac07d1bcf97a7909bf1b969c9c259cade279d"
+}

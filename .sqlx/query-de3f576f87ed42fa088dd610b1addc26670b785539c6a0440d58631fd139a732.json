@@ -1,0 +1,134 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT key, file_name, content_hash, captured_at, capture_offset, captured_at_file,\n                      capture_offset_file, favorite AS \"favorite: bool\",\n                      archived AS \"archived: bool\", trashed_at\n               FROM assets\n               WHERE key > ? AND key < ? AND +user_id = ? AND +purging = 0\n               ORDER BY key LIMIT ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "key",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "key"
+          }
+        }
+      },
+      {
+        "name": "file_name",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "file_name"
+          }
+        }
+      },
+      {
+        "name": "content_hash",
+        "ordinal": 2,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "content_hash"
+          }
+        }
+      },
+      {
+        "name": "captured_at",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "captured_at"
+          }
+        }
+      },
+      {
+        "name": "capture_offset",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "capture_offset"
+          }
+        }
+      },
+      {
+        "name": "captured_at_file",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "captured_at_file"
+          }
+        }
+      },
+      {
+        "name": "capture_offset_file",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "capture_offset_file"
+          }
+        }
+      },
+      {
+        "name": "favorite: bool",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "favorite"
+          }
+        }
+      },
+      {
+        "name": "archived: bool",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "archived"
+          }
+        }
+      },
+      {
+        "name": "trashed_at",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "trashed_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "de3f576f87ed42fa088dd610b1addc26670b785539c6a0440d58631fd139a732"
+}

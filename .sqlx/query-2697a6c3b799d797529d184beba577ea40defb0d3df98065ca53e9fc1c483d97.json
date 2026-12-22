@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT a.key FROM album_entries e JOIN assets a ON a.id = e.asset_id\n             WHERE e.album_id = ? AND a.purging = 0\n             ORDER BY a.key",
+  "describe": {
+    "columns": [
+      {
+        "name": "key",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "key"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "2697a6c3b799d797529d184beba577ea40defb0d3df98065ca53e9fc1c483d97"
+}

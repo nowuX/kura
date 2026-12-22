@@ -6,9 +6,10 @@ mod claims;
 mod result;
 mod socket;
 
+pub(crate) use claims::OpenClaims;
 pub use socket::bind;
 
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 use axum::{
     Extension, Router,
@@ -30,16 +31,17 @@ use common::{
 };
 use http::{HeaderMap, StatusCode, header};
 
-use self::{claims::OpenClaims, result::Delivery};
+use self::result::Delivery;
 use crate::{
     accounts::{auth::now_ms, token::Secret},
     app::{AppState, BODY_LIMIT},
+    background,
     error::ApiError,
     events,
     extract::{Json, Path},
     jobs::{self, AfterFailure, LeaseError, Stage},
     middleware,
-    repository::{Claim, CodecOutcome, FailedJob},
+    repository::{Claim, CodecOutcome, FailedJob, StoredResult},
 };
 
 /// Longest wait between two looks at the queue, so a change of the clock
@@ -58,7 +60,6 @@ struct Workers {
     state: AppState,
     /// BLAKE3 of the `codec` token: hashes compare in constant time.
     codec_token: blake3::Hash,
-    claims: Arc<OpenClaims>,
 }
 
 /// The kind of worker a request comes from, by its token; it bounds the stages
@@ -73,7 +74,6 @@ pub fn router(state: AppState, codec_token: &WorkerToken) -> Router {
     let workers = Workers {
         state,
         codec_token: blake3::hash(codec_token.as_str().as_bytes()),
-        claims: Arc::default(),
     };
     Router::new()
         .route("/internal/v1/jobs/claim", post(claim))
@@ -133,8 +133,9 @@ async fn claim(
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
     let _open = workers
-        .claims
-        .open(&request.worker_id)
+        .state
+        .open_claims()
+        .open(&request.worker_id, request.slots)
         .ok_or(StatusCode::TOO_MANY_REQUESTS)?;
     let repository = workers.state.repository();
     loop {
@@ -277,39 +278,61 @@ impl BenchStage for ResultStage {
     }
 }
 
-/// Stores a result: its derived files are linked and committed while the
-/// writer connection is held, and only if the lease is still active and the
-/// disk above the free-space reserve, so a rejected result leaves nothing
-/// behind.
+/// Stores a result. It goes on in its own task, so a worker that hangs up
+/// meanwhile leaves no derived file without its content.
 async fn result(
     State(workers): State<Workers>,
     Path(id): Path<Id>,
     headers: HeaderMap,
     body: Result<Multipart, MultipartRejection>,
 ) -> Result<StatusCode, StatusCode> {
-    let mut bench = Bench::<ResultStage>::start();
+    let bench = Bench::<ResultStage>::start();
     let lease = lease(&headers)?;
     let body = body.map_err(|rejection| rejection.status())?;
+    let delivery = result::read(body).await?;
+    tokio::spawn(store_result(
+        workers.state,
+        id,
+        lease.hash(),
+        delivery,
+        bench,
+    ))
+    .await
+    .map_err(internal)??;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Links a result's derived files, commits it and deletes the files it
+/// replaced, all while the writer connection is held, and only if the lease is
+/// still active and the disk above the free-space reserve, so a rejected
+/// result leaves nothing behind.
+async fn store_result(
+    state: AppState,
+    id: Id,
+    lease_hash: [u8; 32],
+    delivery: Delivery,
+    mut bench: Bench<ResultStage>,
+) -> Result<(), StatusCode> {
     let Delivery {
         result,
         thumb,
         preview,
-    } = result::read(body).await?;
+    } = delivery;
     let camera = result.camera.as_deref().and_then(clean_camera);
-
-    let store = workers.state.store();
+    let store = state.store();
+    let mut writer = bench
+        .measure_async(ResultStage::DbComplete, state.repository().result_writer())
+        .await
+        .map_err(internal)?;
     let job = bench
         .measure_async(
             ResultStage::DbComplete,
-            workers
-                .state
-                .repository()
-                .begin_result(id, &lease.hash(), now_ms()),
+            writer.begin_result(id, &lease_hash, now_ms()),
         )
         .await
         .map_err(refused)?;
     // After the lease, so a result for a lost lease gets `409` and is discarded.
-    above_reserve(&workers.state).await?;
+    above_reserve(&state).await?;
     let thumb_key = bench
         .measure_async(
             ResultStage::StoreDerived,
@@ -324,7 +347,10 @@ async fn result(
         )
         .await
         .map_err(internal)?;
-    let content_hash = bench
+    let StoredResult {
+        content_hash,
+        replaced,
+    } = bench
         .measure_async(
             ResultStage::DbComplete,
             job.complete(CodecOutcome {
@@ -336,7 +362,9 @@ async fn result(
         )
         .await
         .map_err(internal)?;
-    events::content_changed(&workers.state, &content_hash).await;
+    background::delete_derived(store, &replaced).await;
+    drop(writer);
+    events::content_changed(&state, &content_hash).await;
     bench.emit_with(|slots, total_us| {
         tracing::info!(
             target: "bench",
@@ -348,7 +376,7 @@ async fn result(
             "bench.result"
         );
     });
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 
 /// `503` while the data disk's actual free space is below `min_free_space`,

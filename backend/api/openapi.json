@@ -10,6 +10,617 @@
     "version": "0.4.0"
   },
   "paths": {
+    "/api/v1/admin/jobs": {
+      "get": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "The job queue: how many jobs are in each state, the workers, the jobs in\nprogress and the ones that failed last.",
+        "description": "# Errors\n\n`500 server.internal` when the database fails.",
+        "operationId": "list_jobs",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Jobs"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid token"
+          },
+          "403": {
+            "description": "user.owner_only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/jobs/reprocess-all": {
+      "post": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Queues every file to be processed again, asking for the owner's current\npassword: each keeps the thumbnail and preview it has until the new ones\nreplace them. Files being deleted are left out.",
+        "description": "# Errors\n\n`400 request.invalid`, `403 auth.wrong_password`, `429\nauth.too_many_attempts`, `auth.locked` or `auth.busy`, `507\nserver.storage_full` below the free-space reserve, or `500\nserver.internal`.",
+        "operationId": "reprocess_all",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CurrentPassword"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Queued"
+          },
+          "400": {
+            "description": "request.invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid token, or it stopped being valid meanwhile"
+          },
+          "403": {
+            "description": "request.origin_invalid, user.owner_only or auth.wrong_password",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "auth.too_many_attempts, auth.locked or auth.busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "507": {
+            "description": "server.storage_full",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/jobs/retry": {
+      "post": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Puts failed jobs back in the queue as new: those of `ids`, or every one\nwith `all_failed`. Ids that are not failed jobs are skipped.",
+        "description": "# Errors\n\n`400 request.invalid` with both, neither or more than 1000 ids, or `500\nserver.internal` when the database fails.",
+        "operationId": "retry_jobs",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Queued again, or nothing to retry"
+          },
+          "400": {
+            "description": "request.invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid token"
+          },
+          "403": {
+            "description": "request.origin_invalid or user.owner_only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/users": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Every user of the instance, the owner first.",
+        "description": "# Errors\n\n`500 server.internal` when the database fails.",
+        "operationId": "list_users",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid token"
+          },
+          "403": {
+            "description": "user.owner_only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Creates a user, asking for the owner's current password. Their library\nstarts empty, and the owner sees nothing of it.",
+        "description": "# Errors\n\n`400 request.invalid`, `user.name_invalid`, `user.name_too_long`,\n`user.password_too_short` or `user.password_too_long`, `403\nauth.wrong_password`, `409 user.name_taken`, `429 auth.too_many_attempts`,\n`auth.locked` or `auth.busy`, `507 server.storage_full` below the\nfree-space reserve, or `500 server.internal`.",
+        "operationId": "create_user",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewUserRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created, as in the list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/User"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "request.invalid, user.name_invalid, user.name_too_long, user.password_too_short or user.password_too_long",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid token, or it stopped being valid meanwhile"
+          },
+          "403": {
+            "description": "request.origin_invalid, user.owner_only or auth.wrong_password",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "user.name_taken, also by a user being deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "auth.too_many_attempts, auth.locked or auth.busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "507": {
+            "description": "server.storage_full",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/users/{id}": {
+      "patch": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Disables or enables a user; nothing changes when they already are.\nDisabling deletes their sessions and API keys and closes their event\nstreams at once; their library stays. Enabling asks for the owner's current\npassword, since it gives access back.",
+        "description": "# Errors\n\n`400 request.invalid`, `403 auth.wrong_password`, `404` for an unknown user\nor the owner, `409 user.deleting`, `429 auth.too_many_attempts`,\n`auth.locked` or `auth.busy`, or `500 server.internal`.",
+        "operationId": "update_user",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The user's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateUserRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "In that state"
+          },
+          "400": {
+            "description": "request.invalid, also when enabling without current_password",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid token, or it stopped being valid meanwhile"
+          },
+          "403": {
+            "description": "request.origin_invalid, user.owner_only or auth.wrong_password",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such user, or the owner"
+          },
+          "409": {
+            "description": "user.deleting",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "auth.too_many_attempts, auth.locked or auth.busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/users/{id}/delete": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Deletes a user and everything of theirs for good, asking for the owner's\ncurrent password. Their sessions and API keys end at once, with their event\nstreams; the rest goes in the background, and the user stays listed as\n`deleting`, with their name taken, until nothing is left. Files other users\nalso have stay in those users' libraries. With `?backup` their originals and\na record of their library are first saved on the server, in the background\ntoo.",
+        "description": "# Errors\n\n`400 request.invalid`, `403 auth.wrong_password`, `404` for an unknown user\nor the owner, `409 user.deleting`, `429 auth.too_many_attempts`,\n`auth.locked` or `auth.busy`, or `500 server.internal`.",
+        "operationId": "delete_user",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The user's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "backup",
+            "in": "query",
+            "description": "Present to write a backup on the server first",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CurrentPassword"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Deleted in the background",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Deletion"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "request.invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid token, or it stopped being valid meanwhile"
+          },
+          "403": {
+            "description": "request.origin_invalid, user.owner_only or auth.wrong_password",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such user, or the owner"
+          },
+          "409": {
+            "description": "user.deleting",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "auth.too_many_attempts, auth.locked or auth.busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/users/{id}/password": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Sets a user's password, asking for the owner's current one, and ends their\nsessions, with their event streams, and their API keys too when\n`revoke_keys` is true. Clears the sign-in waits and locks on their name.",
+        "description": "# Errors\n\n`400 request.invalid`, `user.password_too_short` or\n`user.password_too_long`, `403 auth.wrong_password`, `404` for an unknown\nuser or the owner, `409 user.deleting`, `429 auth.too_many_attempts`,\n`auth.locked` or `auth.busy`, or `500 server.internal`.",
+        "operationId": "reset_user_password",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The user's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResetPasswordRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Set"
+          },
+          "400": {
+            "description": "request.invalid, user.password_too_short or user.password_too_long",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid token, or it stopped being valid meanwhile"
+          },
+          "403": {
+            "description": "request.origin_invalid, user.owner_only or auth.wrong_password",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such user, or the owner"
+          },
+          "409": {
+            "description": "user.deleting",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "auth.too_many_attempts, auth.locked or auth.busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/users/{id}/unlock": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Clears every sign-in wait and lock on a user's name, asking for the owner's\ncurrent password, since it would let a guesser go on.",
+        "description": "# Errors\n\n`400 request.invalid`, `403 auth.wrong_password`, `404` for an unknown user\nor the owner, `409 user.deleting`, `429 auth.too_many_attempts`,\n`auth.locked` or `auth.busy`, or `500 server.internal`.",
+        "operationId": "unlock_user",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The user's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CurrentPassword"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Cleared, even when there was none"
+          },
+          "400": {
+            "description": "request.invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid token"
+          },
+          "403": {
+            "description": "request.origin_invalid, user.owner_only or auth.wrong_password",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such user, or the owner"
+          },
+          "409": {
+            "description": "user.deleting",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "auth.too_many_attempts, auth.locked or auth.busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/albums": {
       "get": {
         "tags": [
@@ -1896,6 +2507,28 @@
         "description": "A BLAKE3 hash in lowercase hex.",
         "pattern": "^[0-9a-f]{64}$"
       },
+      "CurrentPassword": {
+        "type": "object",
+        "description": "The owner's own password, for an action that needs nothing else. `Debug`\nnever shows it.",
+        "required": [
+          "current_password"
+        ],
+        "properties": {
+          "current_password": {
+            "type": "string"
+          }
+        }
+      },
+      "Deletion": {
+        "type": "object",
+        "description": "The deletion of a user, going on in the background.",
+        "properties": {
+          "backup_path": {
+            "type": "string",
+            "description": "Where the backup asked for with `?backup` is written, as the server\nsees it; absent without one."
+          }
+        }
+      },
       "ErrorBody": {
         "type": "object",
         "description": "The body of every error answer.",
@@ -2017,10 +2650,134 @@
           }
         }
       },
+      "FailedJob": {
+        "type": "object",
+        "description": "A job with no attempts left.",
+        "required": [
+          "id",
+          "file_name",
+          "type",
+          "attempts",
+          "error"
+        ],
+        "properties": {
+          "attempts": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "error": {
+            "type": "string",
+            "description": "The last failure, in the worker's words."
+          },
+          "file_name": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "type": {
+            "$ref": "#/components/schemas/AssetType"
+          }
+        }
+      },
       "FileBytes": {
         "type": "string",
         "format": "binary",
         "description": "The raw bytes of a file, streamed as the request body."
+      },
+      "JobCounts": {
+        "type": "object",
+        "description": "How many jobs are in each state.",
+        "required": [
+          "queued",
+          "queued_interactive",
+          "leased",
+          "failed"
+        ],
+        "properties": {
+          "failed": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "leased": {
+            "type": "integer",
+            "format": "int32",
+            "description": "In progress.",
+            "minimum": 0
+          },
+          "queued": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "queued_interactive": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The part of `queued` that comes from uploads in the web, claimed first.",
+            "minimum": 0
+          }
+        }
+      },
+      "Jobs": {
+        "type": "object",
+        "description": "The state of the job queue. The jobs of files being deleted are left out.",
+        "required": [
+          "counts",
+          "workers",
+          "leased",
+          "failed"
+        ],
+        "properties": {
+          "counts": {
+            "$ref": "#/components/schemas/JobCounts"
+          },
+          "failed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FailedJob"
+            },
+            "description": "The 200 that failed last, latest first; `counts.failed` has the total."
+          },
+          "leased": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LeasedJob"
+            },
+            "description": "The jobs in progress, the longest running first."
+          },
+          "workers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Worker"
+            },
+            "description": "Every worker that is alive, by id."
+          }
+        }
+      },
+      "LeasedJob": {
+        "type": "object",
+        "description": "A job in progress.",
+        "required": [
+          "id",
+          "worker_id",
+          "running_ms"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "running_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How long it has been running, in milliseconds.",
+            "minimum": 0
+          },
+          "worker_id": {
+            "type": "string"
+          }
+        }
       },
       "LoginKey": {
         "type": "object",
@@ -2110,6 +2867,70 @@
           "name": {
             "type": "string",
             "description": "A label, up to 255 characters."
+          }
+        }
+      },
+      "NewUserRequest": {
+        "type": "object",
+        "description": "A user to create. `Debug` never shows the passwords.",
+        "required": [
+          "name",
+          "password",
+          "current_password"
+        ],
+        "properties": {
+          "current_password": {
+            "type": "string",
+            "description": "The owner's own."
+          },
+          "name": {
+            "type": "string",
+            "description": "Up to 64 characters, unique ignoring case."
+          },
+          "password": {
+            "type": "string",
+            "description": "The new user's, 15 to 128 characters."
+          }
+        }
+      },
+      "ResetPasswordRequest": {
+        "type": "object",
+        "description": "A new password for a user. `Debug` never shows the passwords.",
+        "required": [
+          "password",
+          "revoke_keys",
+          "current_password"
+        ],
+        "properties": {
+          "current_password": {
+            "type": "string",
+            "description": "The owner's own."
+          },
+          "password": {
+            "type": "string",
+            "description": "The user's new one, 15 to 128 characters."
+          },
+          "revoke_keys": {
+            "type": "boolean",
+            "description": "Whether to revoke the user's API keys too."
+          }
+        }
+      },
+      "RetryRequest": {
+        "type": "object",
+        "description": "The failed jobs to retry: `ids` or `all_failed`, exactly one of them.",
+        "properties": {
+          "all_failed": {
+            "type": "boolean",
+            "description": "True to retry every failed job, listed or not."
+          },
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Up to 1000; those that are not failed jobs are skipped.",
+            "maxItems": 1000
           }
         }
       },
@@ -2239,6 +3060,85 @@
           }
         }
       },
+      "UpdateUserRequest": {
+        "type": "object",
+        "description": "A change of a user. `Debug` never shows the password.",
+        "required": [
+          "disabled"
+        ],
+        "properties": {
+          "current_password": {
+            "type": "string",
+            "description": "The owner's own, required to enable; ignored to disable."
+          },
+          "disabled": {
+            "type": "boolean",
+            "description": "Whether they cannot sign in."
+          }
+        }
+      },
+      "User": {
+        "type": "object",
+        "description": "A user, as the owner sees it.",
+        "required": [
+          "id",
+          "name",
+          "is_owner",
+          "state",
+          "last_used_at",
+          "sign_in_locked"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "is_owner": {
+            "type": "boolean"
+          },
+          "last_used_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "RFC 3339 in UTC, precise to the hour; null before the first sign-in."
+          },
+          "name": {
+            "type": "string"
+          },
+          "sign_in_locked": {
+            "type": "boolean",
+            "description": "Whether signing in with their name is locked from at least one network,\nafter too many wrong passwords."
+          },
+          "state": {
+            "$ref": "#/components/schemas/UserState"
+          }
+        }
+      },
+      "UserList": {
+        "type": "object",
+        "description": "The users of the instance.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/User"
+            },
+            "description": "The owner first, then the others by name, ignoring case."
+          }
+        }
+      },
+      "UserState": {
+        "type": "string",
+        "description": "Whether a user can sign in.",
+        "enum": [
+          "active",
+          "disabled",
+          "deleting"
+        ]
+      },
       "ViewName": {
         "type": "string",
         "description": "A grid view other than the timeline.",
@@ -2248,6 +3148,32 @@
           "recent",
           "trash"
         ]
+      },
+      "Worker": {
+        "type": "object",
+        "description": "A worker waiting for jobs, with jobs in progress, or both.",
+        "required": [
+          "id",
+          "free_slots",
+          "leased"
+        ],
+        "properties": {
+          "free_slots": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The jobs it is waiting for; 0 while it asks for none.",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string"
+          },
+          "leased": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Its jobs in progress.",
+            "minimum": 0
+          }
+        }
       }
     }
   }

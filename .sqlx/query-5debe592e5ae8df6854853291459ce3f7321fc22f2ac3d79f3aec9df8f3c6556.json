@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE assets SET purging = 1\n             WHERE user_id IN (SELECT id FROM users WHERE id = ? AND state = 'deleting')\n               AND purging = 0",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "5debe592e5ae8df6854853291459ce3f7321fc22f2ac3d79f3aec9df8f3c6556"
+}

@@ -9,7 +9,7 @@ use std::{
 use axum::{
     Router,
     extract::DefaultBodyLimit,
-    routing::{delete, get, post},
+    routing::{delete, get, patch, post},
 };
 use http::{HeaderValue, header};
 use tokio::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard, watch};
@@ -29,9 +29,12 @@ use crate::{
     events::Events,
     health, middleware,
     repository::Repository,
-    routes::{account, albums, assets, events, media, session, setup, timeline, tokens},
+    routes::{
+        account, admin, albums, assets, events, jobs, media, session, setup, timeline, tokens,
+    },
     uploads::InProgress,
     web,
+    workers::OpenClaims,
 };
 
 /// Largest request body outside uploads (design/api.md, conventions).
@@ -58,6 +61,8 @@ struct Inner {
     purging: Mutex<()>,
     /// Uploads past their gates and not yet recorded.
     uploads: InProgress,
+    /// The workers waiting for jobs, for the jobs panel.
+    open_claims: OpenClaims,
 }
 
 /// What requests need from `kura.toml`.
@@ -97,6 +102,7 @@ impl AppState {
             finalizing: RwLock::new(()),
             purging: Mutex::new(()),
             uploads: InProgress::default(),
+            open_claims: OpenClaims::default(),
         }))
     }
 
@@ -128,6 +134,11 @@ impl AppState {
     #[must_use]
     pub fn uploads(&self) -> &InProgress {
         &self.0.uploads
+    }
+
+    /// The claims that wait for jobs.
+    pub(crate) fn open_claims(&self) -> &OpenClaims {
+        &self.0.open_claims
     }
 
     /// The `[limits]` of `kura.toml`.
@@ -243,6 +254,23 @@ pub fn router(state: AppState) -> Router {
             get(setup::status).post(setup::create_owner),
         )
         .route("/api/v1/auth/login", post(session::login));
+    let admin = auth::owner_only(
+        Router::new()
+            .route("/api/v1/admin/users", get(admin::list).post(admin::create))
+            .route("/api/v1/admin/users/{id}", patch(admin::update))
+            .route(
+                "/api/v1/admin/users/{id}/password",
+                post(admin::reset_password),
+            )
+            .route("/api/v1/admin/users/{id}/unlock", post(admin::unlock))
+            .route("/api/v1/admin/users/{id}/delete", post(admin::delete))
+            .route("/api/v1/admin/jobs", get(jobs::list))
+            .route("/api/v1/admin/jobs/retry", post(jobs::retry))
+            .route(
+                "/api/v1/admin/jobs/reprocess-all",
+                post(jobs::reprocess_all),
+            ),
+    );
     let json = Router::new()
         .route("/api/v1/assets", post(assets::upload))
         .route("/api/v1/assets/exists", post(assets::exists))
@@ -261,6 +289,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/server", get(account::server))
         .route("/api/v1/timeline/buckets", get(timeline::buckets))
         .route("/api/v1/timeline/buckets/{month}", get(timeline::bucket))
+        .merge(admin)
         .route_layer(middleware::compress_json());
     let media = Router::new()
         .route("/api/v1/assets/{id}/thumb", get(media::thumb))

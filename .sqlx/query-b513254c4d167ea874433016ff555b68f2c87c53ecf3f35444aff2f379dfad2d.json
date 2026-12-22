@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE jobs\n             SET state = 'queued', attempts = 0, queued_at = ?1, run_after = ?1, error = NULL,\n                 failed_at = NULL\n             WHERE state = 'failed'\n               AND (?2 IS NULL OR id IN (SELECT unhex(value, '-') FROM json_each(?2)))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "b513254c4d167ea874433016ff555b68f2c87c53ecf3f35444aff2f379dfad2d"
+}

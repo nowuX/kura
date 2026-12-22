@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT thumb_key, preview_key FROM contents WHERE hash = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "thumb_key",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "contents",
+            "name": "thumb_key"
+          }
+        }
+      },
+      {
+        "name": "preview_key",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "contents",
+            "name": "preview_key"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "03b029ccc6b3f1fa77b0751e7a1c75beeb17962c514db8a2a7e2e97972bfff51"
+}

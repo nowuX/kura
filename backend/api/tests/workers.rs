@@ -677,6 +677,113 @@ async fn a_result_is_stored_with_its_files() {
     assert!(matches!(error, ClientError::LeaseLost), "{error}");
 }
 
+/// The keys of a thumbnail and a preview, as `derived` lists them.
+fn derived_keys(thumb: &[u8], preview: &[u8]) -> Vec<String> {
+    let key = |kind, bytes, extension| {
+        let hash = blake3::hash(bytes).to_hex();
+        format!("derived/{kind}/{}/{hash}.{extension}", &hash[..2])
+    };
+    vec![
+        key("previews", preview, "avif"),
+        key("thumbs", thumb, "webp"),
+    ]
+}
+
+#[tokio::test]
+async fn a_new_result_replaces_the_files_of_the_one_before() {
+    let instance = Instance::new().await;
+    instance.content(1).await;
+    for (thumb, preview) in [
+        (&b"thumb"[..], &b"preview"[..]),
+        (b"new thumb", b"new preview"),
+        (b"new thumb", b"another preview"),
+        // The same files again.
+        (b"new thumb", b"another preview"),
+    ] {
+        instance.enqueue(1).await;
+        let job = instance.claim("w").await;
+        instance
+            .client
+            .result(&job, &codec_result(None), thumb, preview)
+            .await
+            .expect("accepted");
+        let keys = derived_keys(thumb, preview);
+        assert_eq!(instance.derived().await, keys, "only the current ones");
+        let stored: (String, String) =
+            sqlx::query_as("SELECT preview_key, thumb_key FROM contents")
+                .fetch_one(&mut instance.database().await)
+                .await
+                .expect("the content");
+        assert_eq!([stored.0, stored.1], keys[..]);
+    }
+}
+
+#[tokio::test]
+async fn a_replaced_file_another_content_uses_stays() {
+    let instance = Instance::new().await;
+    for content in [1, 2] {
+        let job = instance.leased(content).await;
+        instance
+            .client
+            .result(&job, &codec_result(None), b"thumb", b"preview")
+            .await
+            .expect("accepted");
+    }
+    let mut old = derived_keys(b"thumb", b"preview");
+    let new = derived_keys(b"new thumb", b"new preview");
+    old.extend(new.clone());
+    old.sort();
+    for (content, left) in [(1, old), (2, new)] {
+        instance.enqueue(content).await;
+        let job = instance.claim("w").await;
+        instance
+            .client
+            .result(&job, &codec_result(None), b"new thumb", b"new preview")
+            .await
+            .expect("accepted");
+        assert_eq!(instance.derived().await, left, "after content {content}");
+    }
+}
+
+#[tokio::test]
+async fn a_result_is_stored_whole_even_if_its_worker_hangs_up() {
+    let instance = Instance::new().await;
+    let job = instance.leased(1).await;
+    // Another connection has the writer, so the result waits.
+    let mut busy = instance.database().await;
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut busy)
+        .await
+        .expect("begin");
+    let client = instance.client.clone();
+    let result = tokio::spawn(async move {
+        client
+            .result(&job, &codec_result(None), b"thumb", b"preview")
+            .await
+    });
+    tokio::time::sleep(MOMENT).await;
+    assert!(!result.is_finished(), "it waits");
+    result.abort();
+    tokio::time::sleep(MOMENT).await;
+    sqlx::query("COMMIT")
+        .execute(&mut busy)
+        .await
+        .expect("commit");
+    timeout(SOON, async {
+        let mut left = 1;
+        while left > 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            left = sqlx::query_scalar("SELECT COUNT(*) FROM jobs")
+                .fetch_one(&mut busy)
+                .await
+                .expect("count");
+        }
+    })
+    .await
+    .expect("it is stored");
+    assert_eq!(instance.derived().await, derived_keys(b"thumb", b"preview"));
+}
+
 #[tokio::test]
 async fn a_result_has_exactly_its_parts_within_their_caps() {
     const THUMB_CAP: usize = 2 * 1024 * 1024;

@@ -6,7 +6,7 @@
 //! wrong passwords with the same table, per user instead of per name.
 
 use std::{
-    collections::{HashMap, VecDeque, hash_map::Entry},
+    collections::{HashMap, HashSet, VecDeque, hash_map::Entry},
     net::{IpAddr, Ipv4Addr},
     sync::Mutex,
     time::{Duration, Instant},
@@ -122,6 +122,37 @@ impl FailedSignIns {
             client,
             finished: false,
         })
+    }
+
+    /// The names of `name_keys` locked now from at least one network. A mere
+    /// wait is not a lock.
+    #[must_use]
+    pub fn locked_among<'a>(&self, name_keys: &HashSet<&'a str>, now: Instant) -> HashSet<&'a str> {
+        // One pass over the table, whatever the number of names.
+        self.lock()
+            .keys
+            .iter()
+            .filter(|(_, state)| state.is_locked(now))
+            .filter_map(|(key, _)| match &key.subject {
+                Subject::Name(name) => name_keys.get(name.as_str()).copied(),
+                Subject::User(_) => None,
+            })
+            .collect()
+    }
+
+    /// Clears every wait and lock of `name_key`, from any network. What the
+    /// networks themselves count, whatever the names, stays.
+    pub fn unlock(&self, name_key: &str) {
+        let mut table = self.lock();
+        let keys: Vec<Key> = table
+            .keys
+            .keys()
+            .filter(|key| matches!(&key.subject, Subject::Name(name) if name == name_key))
+            .cloned()
+            .collect();
+        for key in keys {
+            table.reset(&key);
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Table> {
@@ -286,6 +317,11 @@ impl KeyState {
 
     fn is_expired(&self, now: Instant) -> bool {
         !self.checking && self.expires_at().is_none_or(|at| now >= at)
+    }
+
+    fn is_locked(&self, now: Instant) -> bool {
+        self.block
+            .is_some_and(|block| block.kind == BlockKind::Lock && now < block.until)
     }
 
     /// Counts a failure at `now` and returns the wait or lock it brings.
@@ -523,6 +559,20 @@ impl Table {
         }
     }
 
+    /// Starts the key over. One being checked stays, so that it still takes no
+    /// other check, and its failure counts as the first.
+    fn reset(&mut self, key: &Key) {
+        match self.keys.get_mut(key) {
+            Some(state) if state.checking => {
+                *state = KeyState {
+                    checking: true,
+                    ..KeyState::default()
+                };
+            }
+            _ => self.forget(key),
+        }
+    }
+
     /// A check that ended without an outcome: a key it created leaves again.
     pub(super) fn abandon(&mut self, key: &Key) {
         let Some(state) = self.keys.get_mut(key) else {
@@ -682,6 +732,97 @@ mod tests {
             .succeeded();
         fail(&limiter, "ana", HOME, t1);
         assert_eq!(refusal(&limiter, "ana", HOME, t1), Refusal::Wait(secs(5)));
+    }
+
+    #[test]
+    fn a_name_is_locked_while_any_of_its_keys_is() {
+        let limiter = FailedSignIns::default();
+        let names = HashSet::from(["ana", "bea", "eva"]);
+        let locked = |now| {
+            let mut locked: Vec<&str> = limiter.locked_among(&names, now).into_iter().collect();
+            locked.sort_unstable();
+            locked
+        };
+        let t0 = Instant::now();
+        // "zoe" is locked too, but nobody asks for it.
+        for name in ["ana", "zoe"] {
+            fail(&limiter, name, HOME, t0);
+            fail(&limiter, name, HOME, t0 + secs(5));
+        }
+        fail(&limiter, "bea", HOME, t0);
+        fail(&limiter, "ana", "198.51.100.1", t0);
+        assert_eq!(locked(t0 + secs(5)), [""; 0], "waits are not locks");
+        let t1 = t0 + secs(35);
+        for name in ["ana", "zoe"] {
+            fail(&limiter, name, HOME, t1);
+        }
+        assert_eq!(locked(t1), ["ana"], "from one of its two networks");
+        assert_eq!(locked(t1 + secs(15 * 60 - 1)), ["ana"]);
+        assert_eq!(locked(t1 + secs(15 * 60)), [""; 0], "the lock is over");
+    }
+
+    #[test]
+    fn unlocking_starts_every_key_of_the_name_over() {
+        let limiter = FailedSignIns::default();
+        let t0 = Instant::now();
+        let mut now = t0;
+        for wait in [5, 30, 0] {
+            fail(&limiter, "ana", HOME, now);
+            now += secs(wait);
+        }
+        fail(&limiter, "ana", "198.51.100.1", now);
+        fail(&limiter, "bea", HOME, now);
+        limiter.unlock("ana");
+        for client in [HOME, "198.51.100.1"] {
+            fail(&limiter, "ana", client, now);
+            assert_eq!(
+                refusal(&limiter, "ana", client, now),
+                Refusal::Wait(secs(5)),
+                "the first failure again from {client}"
+            );
+        }
+        assert_eq!(
+            refusal(&limiter, "bea", HOME, now),
+            Refusal::Wait(secs(5)),
+            "another name still waits"
+        );
+        limiter.unlock("nobody");
+    }
+
+    #[test]
+    fn unlocking_during_a_check_still_allows_no_other() {
+        let limiter = FailedSignIns::default();
+        let now = Instant::now();
+        fail(&limiter, "ana", HOME, now);
+        let later = now + secs(5);
+        let attempt = limiter
+            .begin("ana", ip(HOME), later)
+            .expect("the wait is over");
+        limiter.unlock("ana");
+        assert_eq!(
+            refusal(&limiter, "ana", HOME, later),
+            Refusal::Wait(PARALLEL_RETRY)
+        );
+        attempt.failed(later);
+        assert_eq!(
+            refusal(&limiter, "ana", HOME, later),
+            Refusal::Wait(secs(5)),
+            "its failure is the first"
+        );
+    }
+
+    #[test]
+    fn unlocking_a_name_leaves_its_networks_blocked() {
+        let limiter = FailedSignIns::default();
+        let now = Instant::now();
+        for n in 0..IP_LIMIT {
+            fail(&limiter, &format!("user {n}"), HOME, now);
+        }
+        limiter.unlock("user 0");
+        assert_eq!(
+            refusal(&limiter, "user 0", HOME, now),
+            Refusal::Wait(NETWORK_BLOCK)
+        );
     }
 
     #[test]

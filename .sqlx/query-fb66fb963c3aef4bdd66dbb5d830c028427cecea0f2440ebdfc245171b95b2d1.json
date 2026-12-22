@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM users\n             WHERE id = ? AND state = 'deleting'\n               AND NOT EXISTS (SELECT 1 FROM assets WHERE user_id = users.id AND purging = 0)\n               AND NOT EXISTS (SELECT 1 FROM assets WHERE user_id = users.id AND purging = 1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "fb66fb963c3aef4bdd66dbb5d830c028427cecea0f2440ebdfc245171b95b2d1"
+}

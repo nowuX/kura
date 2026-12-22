@@ -2,12 +2,17 @@
 //! release and the sweep of expired leases. The rules (lease length, retry
 //! delays) come from [`crate::jobs`].
 
-use sqlx::{Sqlite, SqliteConnection, Transaction};
+use std::collections::BTreeSet;
+
+use sqlx::{Sqlite, SqliteConnection, Transaction, pool::PoolConnection};
 use tokio::sync::futures::Notified;
 
 use common::{id::Id, storage::Key};
 
-use super::{Repository, id_from};
+use super::{
+    AdminError, Repository, Requester, assets::json_ids, id_from, purge::unreferenced,
+    users::check_requester,
+};
 use crate::jobs::{self, AfterFailure, LeaseError, Priority, Stage};
 
 /// A job to queue for one content and stage.
@@ -61,6 +66,14 @@ pub struct Swept {
     pub retried: u64,
     /// The contents whose job has no attempts left and is now `failed`.
     pub failed: Vec<[u8; 32]>,
+}
+
+/// Which failed jobs to retry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Retry {
+    /// Those of these jobs that are failed; the rest are skipped.
+    Jobs(BTreeSet<Id>),
+    AllFailed,
 }
 
 /// A failed attempt of a job.
@@ -257,39 +270,88 @@ impl Repository {
         })
     }
 
-    /// Takes the writer to store a leased job's result, after checking that
-    /// the lease is still active and its content still exists. Until the
-    /// returned job is completed or dropped, nothing else writes.
+    /// Queues failed jobs again as new, with every attempt ahead of them; each
+    /// keeps its priority and the user it takes turns as.
     ///
     /// # Errors
     ///
-    /// [`LeaseError::Expired`] when the lease is no longer active, or an
-    /// SQLite error.
-    pub async fn begin_result(
-        &self,
-        job_id: Id,
-        lease_hash: &[u8; 32],
-        now: i64,
-    ) -> Result<LeasedJob, LeaseError> {
-        let id = job_id.as_bytes().as_slice();
-        let lease_hash = lease_hash.as_slice();
+    /// Any SQLite error.
+    pub async fn retry_jobs(&self, retry: &Retry, now: i64) -> Result<(), sqlx::Error> {
+        let ids = match retry {
+            Retry::Jobs(ids) => Some(json_ids(ids.iter().copied())?),
+            Retry::AllFailed => None,
+        };
         let mut transaction = self.begin_write().await?;
-        let content_hash = sqlx::query_scalar!(
-            "SELECT content_hash FROM jobs
-             JOIN contents ON contents.hash = jobs.content_hash
-             WHERE id = ?1 AND state = 'leased' AND lease_hash = ?2 AND lease_expires_at > ?3",
-            id,
-            lease_hash,
+        sqlx::query!(
+            "UPDATE jobs
+             SET state = 'queued', attempts = 0, queued_at = ?1, run_after = ?1, error = NULL,
+                 failed_at = NULL
+             WHERE state = 'failed'
+               AND (?2 IS NULL OR id IN (SELECT unhex(value, '-') FROM json_each(?2)))",
             now,
+            ids,
         )
-        .fetch_optional(&mut *transaction)
-        .await?
-        .ok_or(LeaseError::Expired)?;
-        Ok(LeasedJob {
-            transaction,
-            id: job_id,
-            content_hash,
-        })
+        .execute(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        self.job_queued.notify_waiters();
+        Ok(())
+    }
+
+    /// Queues every content that has an asset not marked for purge again as
+    /// new, for `requester`: at bulk priority and with no user, unless it has a
+    /// row, which keeps both. A leased one loses its lease, so its result is
+    /// refused.
+    ///
+    /// # Errors
+    ///
+    /// [`AdminError::Unauthorized`] or [`AdminError::Stale`] when the
+    /// requester changed since their password was checked, or an SQLite error.
+    pub async fn reprocess_all(
+        &self,
+        requester: Requester<'_>,
+        now: i64,
+    ) -> Result<(), AdminError> {
+        let stage = Stage::Codec.as_str();
+        let priority = Priority::Bulk.as_str();
+        let mut transaction = self.begin_write().await?;
+        check_requester(&mut transaction, requester, now).await?;
+        // The ids are UUIDv7 as `Id` makes them: 48 bits of time, the version,
+        // 12 random bits, the variant and 62 random bits.
+        sqlx::query!(
+            "INSERT INTO jobs
+                 (id, content_hash, stage, user_id, priority, state, queued_at, run_after)
+             SELECT unhex(printf('%012x', ?1) || '7' || substr(hex(randomblob(2)), 2)
+                          || substr('89AB', 1 + (random() & 3), 1)
+                          || substr(hex(randomblob(8)), 2)),
+                    c.hash, ?2, NULL, ?3, 'queued', ?1, ?1
+             FROM contents c
+             WHERE EXISTS (
+                 SELECT 1 FROM assets a WHERE a.content_hash = c.hash AND a.purging = 0
+             )
+             ON CONFLICT (content_hash, stage) DO UPDATE
+             SET state = 'queued', attempts = 0, queued_at = excluded.queued_at,
+                 run_after = excluded.run_after, worker_id = NULL, lease_hash = NULL,
+                 leased_at = NULL, lease_expires_at = NULL, error = NULL, failed_at = NULL",
+            now,
+            stage,
+            priority,
+        )
+        .execute(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        self.job_queued.notify_waiters();
+        Ok(())
+    }
+
+    /// Takes the writer to store a result; nothing else writes until it is
+    /// dropped.
+    ///
+    /// # Errors
+    ///
+    /// Any SQLite error.
+    pub async fn result_writer(&self) -> Result<ResultWriter, sqlx::Error> {
+        Ok(ResultWriter(self.writer.acquire().await?))
     }
 
     /// Completes when a job is queued or its due time changes.
@@ -355,10 +417,52 @@ impl Repository {
     }
 }
 
-/// A leased job whose result is being stored, holding the writer.
+/// The writer, taken to store a result. Held until the derived files the
+/// result replaced are deleted, so no other result can link one of them
+/// meanwhile.
 #[derive(Debug)]
-pub struct LeasedJob {
-    transaction: Transaction<'static, Sqlite>,
+pub struct ResultWriter(PoolConnection<Sqlite>);
+
+impl ResultWriter {
+    /// Starts storing a leased job's result, after checking that the lease is
+    /// still active and its content still exists.
+    ///
+    /// # Errors
+    ///
+    /// [`LeaseError::Expired`] when the lease is no longer active, or an
+    /// SQLite error.
+    pub async fn begin_result(
+        &mut self,
+        job_id: Id,
+        lease_hash: &[u8; 32],
+        now: i64,
+    ) -> Result<LeasedJob<'_>, LeaseError> {
+        let id = job_id.as_bytes().as_slice();
+        let lease_hash = lease_hash.as_slice();
+        let mut transaction = sqlx::Connection::begin_with(&mut *self.0, "BEGIN IMMEDIATE").await?;
+        let content_hash = sqlx::query_scalar!(
+            "SELECT content_hash FROM jobs
+             JOIN contents ON contents.hash = jobs.content_hash
+             WHERE id = ?1 AND state = 'leased' AND lease_hash = ?2 AND lease_expires_at > ?3",
+            id,
+            lease_hash,
+            now,
+        )
+        .fetch_optional(&mut *transaction)
+        .await?
+        .ok_or(LeaseError::Expired)?;
+        Ok(LeasedJob {
+            transaction,
+            id: job_id,
+            content_hash,
+        })
+    }
+}
+
+/// A leased job whose result is being stored.
+#[derive(Debug)]
+pub struct LeasedJob<'w> {
+    transaction: Transaction<'w, Sqlite>,
     id: Id,
     content_hash: Vec<u8>,
 }
@@ -372,14 +476,32 @@ pub struct CodecOutcome<'a> {
     pub camera: Option<&'a str>,
 }
 
-impl LeasedJob {
-    /// Stores the result and deletes the job's row, so the content is done;
-    /// returns the content's hash.
+/// A stored result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredResult {
+    pub content_hash: [u8; 32],
+    /// The content's previous derived files that no content references any
+    /// more, for the caller to delete before letting the writer go.
+    pub replaced: Vec<Key>,
+}
+
+impl LeasedJob<'_> {
+    /// Stores the result, in place of the one the content had, and deletes the
+    /// job's row, so the content is done.
     ///
     /// # Errors
     ///
     /// Any SQLite error; nothing is stored then.
-    pub async fn complete(mut self, outcome: CodecOutcome<'_>) -> Result<[u8; 32], sqlx::Error> {
+    pub async fn complete(
+        mut self,
+        outcome: CodecOutcome<'_>,
+    ) -> Result<StoredResult, sqlx::Error> {
+        let previous = sqlx::query!(
+            "SELECT thumb_key, preview_key FROM contents WHERE hash = ?",
+            self.content_hash,
+        )
+        .fetch_one(&mut *self.transaction)
+        .await?;
         let thumb_key = outcome.thumb_key.as_str();
         let preview_key = outcome.preview_key.as_str();
         sqlx::query!(
@@ -393,12 +515,21 @@ impl LeasedJob {
         )
         .execute(&mut *self.transaction)
         .await?;
+        let replaced = unreferenced(
+            &mut self.transaction,
+            previous.thumb_key,
+            previous.preview_key,
+        )
+        .await?;
         let id = self.id.as_bytes().as_slice();
         sqlx::query!("DELETE FROM jobs WHERE id = ?", id)
             .execute(&mut *self.transaction)
             .await?;
         self.transaction.commit().await?;
-        hash_from(&self.content_hash)
+        Ok(StoredResult {
+            content_hash: hash_from(&self.content_hash)?,
+            replaced,
+        })
     }
 }
 
@@ -446,20 +577,22 @@ async fn record_failure(
 ) -> Result<AfterFailure, sqlx::Error> {
     let attempts = u32::try_from(attempts.saturating_add(1)).unwrap_or(u32::MAX);
     let next = jobs::after_failure(attempts, now);
-    let (state, run_after) = match next {
-        AfterFailure::Retry { run_after } => ("queued", Some(run_after)),
-        AfterFailure::Fail => ("failed", None),
+    let (state, run_after, failed_at) = match next {
+        AfterFailure::Retry { run_after } => ("queued", Some(run_after), None),
+        AfterFailure::Fail => ("failed", None, Some(now)),
     };
     let stored_attempts = i64::from(attempts);
     sqlx::query!(
         "UPDATE jobs
          SET state = ?1, attempts = ?2, run_after = COALESCE(?3, run_after), error = ?4,
-             worker_id = NULL, lease_hash = NULL, leased_at = NULL, lease_expires_at = NULL
-         WHERE id = ?5",
+             failed_at = ?5, worker_id = NULL, lease_hash = NULL, leased_at = NULL,
+             lease_expires_at = NULL
+         WHERE id = ?6",
         state,
         stored_attempts,
         run_after,
         error,
+        failed_at,
         id,
     )
     .execute(connection)

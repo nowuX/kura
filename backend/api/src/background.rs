@@ -9,13 +9,17 @@ use tokio::{
     time::{self, MissedTickBehavior},
 };
 
-use common::id::Id;
+use common::{
+    id::Id,
+    storage::{Key, Store},
+};
 
 use crate::{
     accounts::auth::now_ms,
     app::AppState,
+    backup::{self, BackupError},
     events::{self, Change},
-    repository::{Checkpoint, ExpiredAsset},
+    repository::{Checkpoint, DeletedUser, ExpiredAsset},
 };
 
 /// How often expired leases are swept, a fraction of the lease length so a
@@ -72,7 +76,7 @@ pub async fn daily(state: AppState) {
 }
 
 /// Marks for purge every trashed asset past the trash retention, of every
-/// user; an asset can stay up to a day past it.
+/// user but those being deleted; an asset can stay up to a day past it.
 async fn purge_expired_trash(state: &AppState) {
     let retention = i64::from(state.trash_retention_days()) * DAY_MS;
     let marked = state
@@ -180,8 +184,8 @@ async fn write_daily_copy(state: &AppState) {
     }
 }
 
-/// Purges what is marked: on start, so a restart resumes, then whenever
-/// assets are marked, and every [`PURGE_RETRY_EVERY`].
+/// Purges what is marked and the users being deleted: on start, so a restart
+/// resumes, then whenever there is more, and every [`PURGE_RETRY_EVERY`].
 async fn purges(state: AppState) {
     let mut stop = state.stopping();
     loop {
@@ -194,8 +198,72 @@ async fn purges(state: AppState) {
         tokio::select! {
             biased;
             _ = stop.wait_for(|stopping| *stopping) => return,
-            () = state.repository().purge_marked() => {}
+            () = state.repository().purge_wanted() => {}
             () = time::sleep(PURGE_RETRY_EVERY) => {}
+        }
+    }
+}
+
+/// Deletes the assets marked for purge, those of the users being deleted
+/// included once their backup is complete, and then each of those users once
+/// nothing of theirs is left; one with anything left, or without the backup
+/// asked for, waits for the next pass.
+pub async fn purge(state: AppState) {
+    let _one_at_a_time = state.purging().await;
+    let deleting = match state.repository().users_being_deleted().await {
+        Ok(users) => users,
+        Err(error) => {
+            tracing::error!(%error, "reading the users being deleted failed; tried again later");
+            Vec::new()
+        }
+    };
+    let mut ready = Vec::with_capacity(deleting.len());
+    for user in &deleting {
+        if back_up_and_mark(&state, user).await {
+            ready.push(user.id);
+        }
+    }
+    purge_marked(&state).await;
+    for user_id in ready {
+        if !state.is_ready() {
+            return;
+        }
+        match state.repository().finish_deleting_user(user_id).await {
+            Ok(true) => tracing::info!(%user_id, "user deleted, with everything of theirs"),
+            Ok(false) => {}
+            Err(error) => {
+                tracing::error!(%user_id, %error, "deleting a user failed; tried again later");
+            }
+        }
+    }
+}
+
+/// Writes the backup of a user being deleted, if one was asked for, and only
+/// then marks their assets for purge, which takes them out of their albums.
+/// Returns whether both are done.
+async fn back_up_and_mark(state: &AppState, user: &DeletedUser) -> bool {
+    let user_id = user.id;
+    if let Some(folder) = &user.backup {
+        match backup::write(state, user, folder).await {
+            Ok(()) => {}
+            Err(BackupError::Stopping) => return false,
+            Err(error) => {
+                let folder = folder.as_str();
+                tracing::error!(%user_id, folder, %error, "the backup of a user failed; nothing of theirs is deleted, tried again later");
+                return false;
+            }
+        }
+    }
+    match state.repository().mark_deleted_users_assets(user_id).await {
+        Ok(marked) => {
+            if marked > 0 {
+                tracing::info!(%user_id, marked, "deleting a user: marked their assets for purge");
+            }
+            true
+        }
+        Err(error) => {
+            tracing::error!(%user_id, %error, "marking a user's assets failed; tried again later");
+            false
         }
     }
 }
@@ -204,12 +272,11 @@ async fn purges(state: AppState) {
 /// one whose original cannot be deleted waits for the next pass without
 /// holding back those after it. Ends when every marked asset was tried, a
 /// batch fails or the instance is stopping.
-pub async fn purge(state: AppState) {
-    let _one_at_a_time = state.purging().await;
+async fn purge_marked(state: &AppState) {
     let stop = state.stopping();
     let mut after = None;
     loop {
-        match purge_batch(&state, after).await {
+        match purge_batch(state, after).await {
             Ok(Batch {
                 last,
                 deleted,
@@ -277,17 +344,23 @@ async fn purge_batch(state: &AppState, after: Option<Id>) -> Result<Batch, sqlx:
     }
     let freed = repository.delete_marked(&gone).await?;
     drop(paused);
-    for key in &freed.derived {
-        if let Err(error) = store.delete(key).await {
-            tracing::warn!(key = key.as_str(), %error, "could not delete a derived file no content uses");
-        }
-    }
+    delete_derived(store, &freed.derived).await;
     drop(freed);
     Ok(Batch {
         last,
         deleted: gone.len(),
         full,
     })
+}
+
+/// Deletes derived files no content references, while the caller holds the
+/// writer connection that found them so.
+pub(crate) async fn delete_derived(store: &Store, keys: &[Key]) {
+    for key in keys {
+        if let Err(error) = store.delete(key).await {
+            tracing::warn!(key = key.as_str(), %error, "could not delete a derived file no content uses");
+        }
+    }
 }
 
 /// Ends the expired leases and logs what it did.

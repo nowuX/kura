@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "UPDATE assets SET purging = 1\n               WHERE trashed_at IS NOT NULL AND trashed_at <= ? AND purging = 0\n               RETURNING user_id AS \"user_id: Vec<u8>\",\n                         id AS \"id: Vec<u8>\",\n                         substr(captured_at, 1, 7) AS \"capture_month!: String\",\n                         strftime('%Y-%m', uploaded_at / 1000 - (uploaded_at % 1000 < 0), 'unixepoch')\n                             AS \"upload_month!: String\",\n                         strftime('%Y-%m', trashed_at / 1000 - (trashed_at % 1000 < 0), 'unixepoch')\n                             AS \"trashed_month?: String\"",
+  "query": "UPDATE assets SET purging = 1\n               WHERE trashed_at IS NOT NULL AND trashed_at <= ? AND purging = 0\n                 AND user_id NOT IN (SELECT id FROM users WHERE state = 'deleting')\n               RETURNING user_id AS \"user_id: Vec<u8>\",\n                         id AS \"id: Vec<u8>\",\n                         substr(captured_at, 1, 7) AS \"capture_month!: String\",\n                         strftime('%Y-%m', uploaded_at / 1000 - (uploaded_at % 1000 < 0), 'unixepoch')\n                             AS \"upload_month!: String\",\n                         strftime('%Y-%m', trashed_at / 1000 - (trashed_at % 1000 < 0), 'unixepoch')\n                             AS \"trashed_month?: String\"",
   "describe": {
     "columns": [
       {
@@ -55,5 +55,5 @@
       true
     ]
   },
-  "hash": "1e7447c550ac561836013a94896c751347511469b1148cd12c3aa88e2826c8a8"
+  "hash": "bae4d8bbef7cf08b761eaac2fb0213c7d95ae887d2e383b2390b42151cc5cdec"
 }

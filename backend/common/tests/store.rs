@@ -510,3 +510,82 @@ fn keys_from_outside_are_checked() {
     assert!(Key::parse("library/../db/kura.sqlite").is_err());
     assert!(Path::new(Key::parse("staging/x").expect("valid").as_str()).is_relative());
 }
+
+/// An original in `library/` and where a backup puts it.
+async fn original(root: &Root, name: &str, content: &'static [u8]) -> (Key, Key) {
+    let store = root.store();
+    let key = photo_key(name);
+    let staging = staged(&store, content).await;
+    store.commit(&staging, &key).await.expect("commit");
+    let dest = format!("exports/user-2026-11-17/library/2026/2026-11-17/{name}");
+    (key, Key::parse(dest).expect("a key"))
+}
+
+#[tokio::test]
+async fn export_links_originals_and_reports_the_missing_ones() {
+    use std::os::unix::fs::MetadataExt;
+
+    let root = Root::new();
+    let store = root.store();
+    let (first, first_dest) = original(&root, "a.jpg", b"first").await;
+    let (second, second_dest) = original(&root, "b.jpg", b"second").await;
+    let missing = photo_key("missing.jpg");
+    let missing_dest = Key::parse("exports/user-2026-11-17/library/x/missing.jpg").expect("key");
+    let links = vec![
+        (first.clone(), first_dest.clone()),
+        (missing.clone(), missing_dest.clone()),
+        (second.clone(), second_dest.clone()),
+    ];
+    // Again, as a backup cut short does: the links there count as done.
+    for _ in 0..2 {
+        let not_found = store.export(links.clone()).await.expect("export");
+        assert_eq!(not_found, std::slice::from_ref(&missing));
+    }
+    let inode = |key: &Key| std::fs::metadata(root.file(key)).expect("a file").ino();
+    assert_eq!(inode(&first), inode(&first_dest), "no copy");
+    assert!(!root.file(&missing_dest).exists());
+
+    store.delete(&second).await.expect("delete the original");
+    let kept = std::fs::read(root.file(&second_dest)).expect("the backup's");
+    assert_eq!(kept, b"second", "it outlives the original");
+}
+
+#[tokio::test]
+async fn export_never_overwrites_another_file() {
+    let root = Root::new();
+    let store = root.store();
+    let (key, dest) = original(&root, "a.jpg", b"original").await;
+    let file = root.file(&dest);
+    std::fs::create_dir_all(file.parent().expect("a folder")).expect("create it");
+    std::fs::write(&file, b"another file").expect("write it");
+    let result = store.export(vec![(key, dest.clone())]).await;
+    assert!(
+        matches!(&result, Err(StoreError::KeyExists(taken)) if *taken == dest),
+        "{result:?}"
+    );
+    assert_eq!(std::fs::read(file).expect("read"), b"another file");
+}
+
+#[tokio::test]
+#[should_panic(expected = "export writes exports keys")]
+async fn export_links_only_into_a_backup() {
+    let root = Root::new();
+    let (key, _) = original(&root, "a.jpg", b"original").await;
+    let _ = root.store().export(vec![(key, photo_key("b.jpg"))]).await;
+}
+
+#[tokio::test]
+async fn commit_writes_a_backups_record_once() {
+    let root = Root::new();
+    let store = root.store();
+    let key = Key::parse("exports/user-2026-11-17/user.json").expect("key");
+    let staging = staged(&store, b"first").await;
+    store.commit(&staging, &key).await.expect("commit");
+    let staging = staged(&store, b"second").await;
+    let result = store.commit(&staging, &key).await;
+    assert!(
+        matches!(result, Err(StoreError::KeyExists(_))),
+        "{result:?}"
+    );
+    assert_eq!(std::fs::read(root.file(&key)).expect("read"), b"first");
+}

@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS \"id!: Vec<u8>\", worker_id AS \"worker_id!\", leased_at AS \"leased_at!\"\n               FROM jobs j\n               WHERE state = 'leased' AND EXISTS (\n                   SELECT 1 FROM assets a WHERE a.content_hash = j.content_hash AND a.purging = 0\n               )\n               ORDER BY leased_at, id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: Vec<u8>",
+        "ordinal": 0,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "worker_id!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "worker_id"
+          }
+        }
+      },
+      {
+        "name": "leased_at!",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "leased_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "2f01f3c5e667d66de3ae871fb04bd196fb969f2da754b6a97d2c7b55b1070f51"
+}

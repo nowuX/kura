@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use api::{
     accounts::token::Secret,
     jobs::{AfterFailure, LEASE, LEASE_EXPIRED_ERROR, LeaseError, MAX_ATTEMPTS, Priority, Stage},
-    repository::{Claim, ClaimedJob, CodecOutcome, Enqueued, NewJob, Repository, Swept},
+    repository::{Claim, ClaimedJob, CodecOutcome, Enqueued, NewJob, Repository, Retry, Swept},
 };
 use common::{id::Id, storage::Key};
 use http::StatusCode;
@@ -137,7 +137,8 @@ impl Queue {
 
     /// Delivers a result for a job.
     async fn complete(&self, id: Id, lease_hash: &[u8; 32], now: i64) -> Result<(), LeaseError> {
-        let job = self.repository.begin_result(id, lease_hash, now).await?;
+        let mut writer = self.repository.result_writer().await?;
+        let job = writer.begin_result(id, lease_hash, now).await?;
         job.complete(CodecOutcome {
             thumb_key: &Key::parse("derived/thumbs/a").expect("key"),
             preview_key: &Key::parse("derived/previews/a").expect("key"),
@@ -163,6 +164,14 @@ impl Queue {
             error,
             worker_id,
         })
+    }
+
+    async fn failed_at(&self, content: u8) -> Option<i64> {
+        sqlx::query_scalar("SELECT failed_at FROM jobs WHERE content_hash = ?")
+            .bind([content; 32].as_slice())
+            .fetch_one(&mut self.connection().await)
+            .await
+            .expect("read the row")
     }
 }
 
@@ -424,6 +433,7 @@ async fn failures_retry_with_growing_delays_then_stay_failed() {
         match next {
             AfterFailure::Retry { run_after } => {
                 assert_eq!((row.state.as_str(), row.run_after), ("queued", run_after));
+                assert_eq!(queue.failed_at(1).await, None, "it may still work");
                 delays.push(run_after - now);
                 assert!(
                     queue
@@ -437,6 +447,7 @@ async fn failures_retry_with_growing_delays_then_stay_failed() {
             AfterFailure::Fail => {
                 assert_eq!(attempt, MAX_ATTEMPTS);
                 assert_eq!(row.state, "failed");
+                assert_eq!(queue.failed_at(1).await, Some(now));
             }
         }
     }
@@ -533,4 +544,46 @@ async fn a_job_whose_leases_keep_expiring_ends_failed() {
         (row.state.as_str(), row.attempts, row.error.as_deref()),
         ("failed", i64::from(MAX_ATTEMPTS), Some(LEASE_EXPIRED_ERROR))
     );
+    assert_eq!(queue.failed_at(1).await, Some(now));
+}
+
+#[tokio::test]
+async fn a_retried_job_is_as_new_with_its_priority_and_user() {
+    let queue = Queue::new().await;
+    let ana = queue.user("ana").await;
+    queue.enqueue(1, Some(ana), Priority::Interactive, T0).await;
+    sqlx::query(
+        "UPDATE jobs SET state = 'failed', attempts = 3, error = 'x', failed_at = ?1, run_after = ?1",
+    )
+    .bind(T0 + MINUTE_MS)
+    .execute(&mut queue.connection().await)
+    .await
+    .expect("a failed job");
+
+    let now = T0 + 10 * MINUTE_MS;
+    queue
+        .repository
+        .retry_jobs(&Retry::AllFailed, now)
+        .await
+        .expect("retry");
+    let row = queue.row(1).await.expect("row");
+    let expected = Row {
+        state: "queued".to_owned(),
+        attempts: 0,
+        run_after: now,
+        error: None,
+        worker_id: None,
+    };
+    assert_eq!(row, expected);
+    assert_eq!(queue.failed_at(1).await, None);
+    let kept: (Vec<u8>, String, i64) =
+        sqlx::query_as("SELECT user_id, priority, queued_at FROM jobs")
+            .fetch_one(&mut queue.connection().await)
+            .await
+            .expect("read the row");
+    assert_eq!(
+        kept,
+        (ana.as_bytes().to_vec(), "interactive".to_owned(), now)
+    );
+    assert_eq!(queue.claim_contents(1, now).await, [1], "due at once");
 }

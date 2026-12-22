@@ -24,10 +24,11 @@ impl Store {
     /// Called only by `api`, with the bytes a worker sent in its result.
     /// An existing key counts as success (same bytes, same key).
     async fn put_derived(&self, kind: DerivedKind, ext: &str, bytes: Bytes) -> Result<Key>;
-    /// Puts an original into a deleted user's backup under `exports/`.
+    /// Puts originals into a deleted user's backup under `exports/`, a batch of
+    /// (key, destination) at a time, and returns those missing from the disk.
     /// An existing link to the same file counts as done (a resumed backup);
     /// any other existing file fails. Never overwrites.
-    async fn export(&self, key: &Key, dest: &Key) -> Result<()>;
+    async fn export(&self, links: Vec<(Key, Key)>) -> Result<Vec<Key>>;
     /// A local file for tools that need a path (libvips, ffmpeg).
     async fn local_file(&self, key: &Key) -> Result<LocalFile>;
     /// HTTP response with Range support (media routes set their own `ETag`).
@@ -48,7 +49,7 @@ impl Store {
 - **Mounts.** `link()` fails with `EXDEV` across two mount points even when both are the same filesystem, so every link stays inside one mount:
   - `api` mounts the whole `/data` read-write: `staging/` → `library/` and `staging/` → `derived/` links stay inside it.
   - `codec` mounts only `/data/library`, read-only. It writes nothing to the disk.
-- `export`: `hard_link(key, dest)`, instant and with no extra space; `EEXIST` on a link to the same inode counts as done, so a backup cut by a restart resumes; `exports/` sits in `api`'s `/data` mount, so the link never leaves it. On S3 it would be a server-side copy.
+- `export`: `hard_link(key, dest)` for each pair, instant and with no extra space; `EEXIST` on a link to the same inode counts as done, so a backup cut by a restart resumes; a missing original is skipped and returned. It then fsyncs once each folder it linked into, and those above it, so a power cut after the purge cannot lose the links; `exports/` sits in `api`'s `/data` mount, so the link never leaves it. On S3 it would be a server-side copy.
 - `local_file`: `root.join(key)`, the real path, no copy.
 - `serve`: tower-http `ServeFile` on that path, which handles Range at plain `tokio::fs` speed (~6 GB/s). Its own `ETag` is derived from size and modification time (tower-http 0.7), not from the content, so media routes set the `ETag` themselves (see [media](media.md)).
 - Why not [`object_store`](https://crates.io/crates/object_store) for the local backend: Kura only needs its `rename_if_not_exists` (the two calls above), and `serve` and `local_file` had to bypass it anyway (its stream reads 8 KiB chunks at ~1.4 GB/s). It added 44 crates and 11 s of clean build (55 → 99 crates, 21 → 32 s on an axum stand-in for `api`). It comes in with the S3 backend, behind the facade, so callers do not change.

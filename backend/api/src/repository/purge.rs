@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use common::{id::Id, storage::Key};
-use sqlx::{Sqlite, pool::PoolConnection};
+use sqlx::{Sqlite, SqliteConnection, pool::PoolConnection};
 use tokio::sync::futures::Notified;
 
 use super::{
@@ -73,7 +73,7 @@ impl Repository {
         .await?;
         transaction.commit().await?;
         if !rows.is_empty() {
-            self.purge_marked.notify_one();
+            self.purge_wanted.notify_one();
         }
         rows.into_iter()
             .map(|row| {
@@ -90,8 +90,9 @@ impl Repository {
     }
 
     /// Marks for purge every trashed asset moved to the trash at or before
-    /// `trashed_until` (Unix milliseconds), of every user. Wakes nobody: the
-    /// daily pass that marks them deletes them itself.
+    /// `trashed_until` (Unix milliseconds), of every user but those being
+    /// deleted, whose deletion purges them. Wakes nobody: the daily pass that
+    /// marks them deletes them itself.
     ///
     /// # Errors
     ///
@@ -104,6 +105,7 @@ impl Repository {
         let rows = sqlx::query!(
             r#"UPDATE assets SET purging = 1
                WHERE trashed_at IS NOT NULL AND trashed_at <= ? AND purging = 0
+                 AND user_id NOT IN (SELECT id FROM users WHERE state = 'deleting')
                RETURNING user_id AS "user_id: Vec<u8>",
                          id AS "id: Vec<u8>",
                          substr(captured_at, 1, 7) AS "capture_month!: String",
@@ -133,10 +135,10 @@ impl Repository {
             .collect()
     }
 
-    /// Completes when assets are marked for purge; a mark made while nobody
-    /// waits completes the next wait.
-    pub fn purge_marked(&self) -> Notified<'_> {
-        self.purge_marked.notified()
+    /// Completes when assets are marked for purge or a user is to be deleted;
+    /// what happens while nobody waits completes the next wait.
+    pub fn purge_wanted(&self) -> Notified<'_> {
+        self.purge_wanted.notified()
     }
 
     /// Up to `limit` assets marked for purge, oldest first, after `after`
@@ -211,37 +213,50 @@ impl Repository {
             sqlx::query!("DELETE FROM jobs WHERE content_hash = ?", hash)
                 .execute(&mut *transaction)
                 .await?;
-            if let Some(key) = content.thumb_key {
-                let used = sqlx::query_scalar!(
-                    r#"SELECT EXISTS (SELECT 1 FROM contents WHERE thumb_key = ?) AS "used!: bool""#,
-                    key,
-                )
-                .fetch_one(&mut *transaction)
-                .await?;
-                if !used {
-                    derived.push(key);
-                }
-            }
-            if let Some(key) = content.preview_key {
-                let used = sqlx::query_scalar!(
-                    r#"SELECT EXISTS (SELECT 1 FROM contents WHERE preview_key = ?) AS "used!: bool""#,
-                    key,
-                )
-                .fetch_one(&mut *transaction)
-                .await?;
-                if !used {
-                    derived.push(key);
-                }
-            }
+            derived.extend(
+                unreferenced(&mut transaction, content.thumb_key, content.preview_key).await?,
+            );
         }
-        let derived = derived
-            .into_iter()
-            .map(|key| Key::parse(key).map_err(|error| sqlx::Error::Decode(error.into())))
-            .collect::<Result<_, _>>()?;
         transaction.commit().await?;
         Ok(FreedFiles {
             _writer: writer,
             derived,
         })
     }
+}
+
+/// Which of the derived files a content just stopped using no content
+/// references, so they can be deleted: two contents may share one.
+pub(super) async fn unreferenced(
+    connection: &mut SqliteConnection,
+    thumb_key: Option<String>,
+    preview_key: Option<String>,
+) -> Result<Vec<Key>, sqlx::Error> {
+    let mut unreferenced = Vec::new();
+    if let Some(key) = thumb_key {
+        let used = sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM contents WHERE thumb_key = ?) AS "used!: bool""#,
+            key,
+        )
+        .fetch_one(&mut *connection)
+        .await?;
+        if !used {
+            unreferenced.push(key);
+        }
+    }
+    if let Some(key) = preview_key {
+        let used = sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM contents WHERE preview_key = ?) AS "used!: bool""#,
+            key,
+        )
+        .fetch_one(&mut *connection)
+        .await?;
+        if !used {
+            unreferenced.push(key);
+        }
+    }
+    unreferenced
+        .into_iter()
+        .map(|key| Key::parse(key).map_err(|error| sqlx::Error::Decode(error.into())))
+        .collect()
 }
