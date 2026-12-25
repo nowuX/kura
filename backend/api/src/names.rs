@@ -86,16 +86,6 @@ impl Name {
     }
 }
 
-/// The key a sign-in looks the user up by: the name as typed, NFC, trimmed
-/// and folded like stored names, so padding or case cannot dodge a match.
-/// `None` when nothing is left.
-#[must_use]
-pub fn lookup_key(raw: &str) -> Option<String> {
-    let normalized: String = raw.nfc().collect();
-    let trimmed = normalized.trim();
-    (!trimmed.is_empty()).then(|| fold(trimmed))
-}
-
 /// The comparison key of an already trimmed name.
 fn fold(name: &str) -> String {
     name.chars().default_case_fold().nfc().collect()
@@ -145,16 +135,6 @@ mod tests {
             assert_eq!(code(raw, &USER), Some("user.name_invalid"), "{raw:?}");
             assert_eq!(code(raw, &ALBUM), Some("album.name_invalid"), "{raw:?}");
         }
-    }
-
-    #[test]
-    fn sign_ins_look_names_up_by_the_same_key() {
-        let stored = Name::parse("José", &USER, "name").expect("valid");
-        assert_eq!(
-            lookup_key(" jose\u{301} ").as_deref(),
-            Some(stored.key.as_str())
-        );
-        assert_eq!(lookup_key("  "), None);
     }
 
     #[test]

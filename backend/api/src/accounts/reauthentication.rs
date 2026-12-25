@@ -18,7 +18,10 @@ use super::{
     failed_sign_ins::{Key, PARALLEL_RETRY, Refusal, Subject, Table},
     password::store_rehash,
 };
-use crate::{app::AppState, error::ApiError};
+use crate::{
+    app::AppState,
+    error::{ApiError, run_to_end},
+};
 
 /// Wrong passwords in a row that revoke the token that sent them.
 const WRONG_PER_TOKEN: u32 = 5;
@@ -40,6 +43,17 @@ pub async fn check_password(
     client: IpAddr,
     current_password: &str,
 ) -> Result<String, ApiError> {
+    // To the end even if the client goes away, so it always counts.
+    let current_password = current_password.to_owned();
+    run_to_end(check(state.clone(), auth, client, current_password)).await
+}
+
+async fn check(
+    state: AppState,
+    auth: Auth,
+    client: IpAddr,
+    current_password: String,
+) -> Result<String, ApiError> {
     let attempt =
         state
             .reauthentications()
@@ -52,11 +66,11 @@ pub async fn check_password(
         .ok_or_else(|| ApiError::internal("an authenticated user has no row"))?;
     let verification = state
         .hasher()
-        .verify(&user.password_hash, current_password)
+        .verify(&user.password_hash, &current_password)
         .await?;
     if verification.matches {
         attempt.succeeded();
-        return Ok(store_rehash(state, auth.user_id, user.password_hash, verification).await);
+        return Ok(store_rehash(&state, auth.user_id, user.password_hash, verification).await);
     }
 
     let failure = attempt.failed(Instant::now());
@@ -150,7 +164,7 @@ impl Reauthentications {
         {
             return Err(Refusal::Wait(PARALLEL_RETRY));
         }
-        counts.table.begin(&key, client, now)?;
+        counts.table.begin(&key, now)?;
         counts.tokens.entry(token_id).or_default().checking = true;
         Ok(Attempt {
             reauthentications: self,
@@ -214,7 +228,7 @@ impl Attempt<'_> {
     fn succeeded(mut self) {
         self.finished = true;
         let mut counts = self.reauthentications.lock();
-        counts.table.forget(&self.key);
+        counts.table.succeed(&self.key);
         counts.tokens.remove(&self.token_id);
     }
 }

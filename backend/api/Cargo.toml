@@ -48,3 +48,5 @@ utoipa.workspace = true
 http-body-util.workspace = true
 # Paused time for the stalled-upload tests.
 tokio = { workspace = true, features = ["test-util"] }
+# What the failed sign-ins log.
+tracing-subscriber.workspace = true

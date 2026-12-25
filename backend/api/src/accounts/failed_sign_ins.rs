@@ -38,10 +38,13 @@ const SLASH_48_LIMIT: usize = 200;
 /// Keys per IP: above the 40 an hour the per-IP limit lets in.
 const KEYS_PER_IP: usize = 64;
 /// Keys in total.
-const KEYS_TOTAL: usize = 100_000;
+const KEYS_TOTAL: usize = 38_000;
+/// Networks one key counts in at most: an IPv6 `/64`, its `/56` and its `/48`.
+const NETWORKS_PER_KEY: usize = 3;
 /// What a refused new key is told when its IP or the table is full.
 const FULL_RETRY: Duration = Duration::from_secs(60);
-/// What a second attempt for a key already being checked is told.
+/// What a second attempt for a key already being checked is told, or one whose
+/// network could reach its limit with the checks still running.
 pub(super) const PARALLEL_RETRY: Duration = Duration::from_secs(1);
 /// Expired entries are also swept at most this often while the table has room.
 const SWEEP_EVERY: Duration = Duration::from_secs(60);
@@ -115,7 +118,7 @@ impl FailedSignIns {
         now: Instant,
     ) -> Result<Attempt<'_>, Refusal> {
         let key = Key::new(Subject::Name(name_key.to_owned()), client);
-        self.lock().begin(&key, client, now)?;
+        self.lock().begin(&key, now)?;
         Ok(Attempt {
             failed_sign_ins: self,
             key,
@@ -187,7 +190,7 @@ impl Attempt<'_> {
     /// The password was right: the key starts over.
     pub fn succeeded(mut self) {
         self.finished = true;
-        self.failed_sign_ins.lock().forget(&self.key);
+        self.failed_sign_ins.lock().succeed(&self.key);
     }
 }
 
@@ -235,18 +238,16 @@ impl Key {
         ScopedNetwork { user, network }
     }
 
-    /// Every network limit the key's failures from `client` count in. A
-    /// re-authentication has none for its IP, which its own waits and locks
-    /// already cover.
-    fn limits(&self, client: IpAddr) -> Vec<(ScopedNetwork, usize)> {
-        let mut limits = Vec::with_capacity(3);
+    /// Every network limit the key's failures count in. A re-authentication
+    /// has none for its IP, which its own waits and locks already cover.
+    fn limits(&self) -> Vec<(ScopedNetwork, usize)> {
+        let mut limits = Vec::with_capacity(NETWORKS_PER_KEY);
         if matches!(self.subject, Subject::Name(_)) {
             limits.push((self.scoped(self.ip), IP_LIMIT));
         }
-        if let IpAddr::V6(address) = client.to_canonical() {
-            let bits = address.to_bits();
-            limits.push((self.scoped(Network::v6(bits, 56)), SLASH_56_LIMIT));
-            limits.push((self.scoped(Network::v6(bits, 48)), SLASH_48_LIMIT));
+        if let Network::V6 { prefix, .. } = self.ip {
+            limits.push((self.scoped(Network::v6(prefix, 56)), SLASH_56_LIMIT));
+            limits.push((self.scoped(Network::v6(prefix, 48)), SLASH_48_LIMIT));
         }
         limits
     }
@@ -356,6 +357,8 @@ struct NetworkState {
     blocked_until: Option<Instant>,
     /// Keys from it in the table (only for an IP).
     keys: usize,
+    /// Password checks running that its limit counts.
+    checking: usize,
     /// The names it locked recently, and when (only for an IP).
     locked_names: Vec<(String, Instant)>,
     /// When it was last warned about for locking several names.
@@ -363,9 +366,12 @@ struct NetworkState {
 }
 
 impl NetworkState {
-    /// When nothing about it matters any more, unless it has keys; `None`
-    /// when it holds nothing with a time.
+    /// When nothing about it matters any more; `None` while its keys or checks
+    /// hold it, and when it has nothing with a time.
     fn expires_at(&self) -> Option<Instant> {
+        if self.is_held() {
+            return None;
+        }
         [
             self.blocked_until,
             self.failures.back().map(|at| *at + NETWORK_WINDOW),
@@ -380,8 +386,22 @@ impl NetworkState {
         .max()
     }
 
+    fn is_held(&self) -> bool {
+        self.keys > 0 || self.checking > 0
+    }
+
     fn is_expired(&self, now: Instant) -> bool {
-        self.keys == 0 && self.expires_at().is_none_or(|at| now >= at)
+        !self.is_held() && self.expires_at().is_none_or(|at| now >= at)
+    }
+
+    /// Whether the checks running would reach `limit` if they all failed.
+    fn could_reach(&self, limit: usize, now: Instant) -> bool {
+        let recent = self
+            .failures
+            .iter()
+            .filter(|at| now < **at + NETWORK_WINDOW)
+            .count();
+        recent + self.checking >= limit
     }
 
     fn blocked(&self, now: Instant) -> Option<Duration> {
@@ -435,8 +455,8 @@ impl Table {
     }
 
     /// Starts a check for `key`, or says why it must wait. It ends with
-    /// [`Self::fail`], [`Self::forget`] (it succeeded) or [`Self::abandon`].
-    pub(super) fn begin(&mut self, key: &Key, client: IpAddr, now: Instant) -> Result<(), Refusal> {
+    /// [`Self::fail`], [`Self::succeed`] or [`Self::abandon`].
+    pub(super) fn begin(&mut self, key: &Key, now: Instant) -> Result<(), Refusal> {
         let full = self.keys.len() >= self.keys_total;
         let sweep_due = self.last_sweep.is_none_or(|at| now >= at + SWEEP_EVERY);
         if (full || sweep_due) && self.next_expiry.is_some_and(|at| now >= at) {
@@ -459,34 +479,45 @@ impl Table {
                 });
             }
         }
-        let blocked = key
-            .limits(client)
+        let limits = key.limits();
+        let blocked = limits
             .iter()
             .filter_map(|(network, _)| self.networks.get(network)?.blocked(now))
             .max();
         if let Some(remaining) = blocked {
             return Err(Refusal::Wait(remaining));
         }
+        // Checks at once from one network cannot buy guesses past its limit.
+        if limits.iter().any(|(network, limit)| {
+            self.networks
+                .get(network)
+                .is_some_and(|state| state.could_reach(*limit, now))
+        }) {
+            return Err(Refusal::Wait(PARALLEL_RETRY));
+        }
 
+        let ip = key.scoped(key.ip);
         if let Some(state) = self.keys.get_mut(key) {
             if state.is_expired(now) {
                 *state = KeyState::default();
             }
             state.checking = true;
-            return Ok(());
+        } else {
+            if !self.has_room(ip, now) {
+                return Err(Refusal::Wait(FULL_RETRY));
+            }
+            self.keys.insert(
+                key.clone(),
+                KeyState {
+                    checking: true,
+                    ..KeyState::default()
+                },
+            );
+            self.networks.entry(ip).or_default().keys += 1;
         }
-        let ip = key.scoped(key.ip);
-        if !self.has_room(ip, now) {
-            return Err(Refusal::Wait(FULL_RETRY));
+        for (network, _) in limits {
+            self.networks.entry(network).or_default().checking += 1;
         }
-        self.keys.insert(
-            key.clone(),
-            KeyState {
-                checking: true,
-                ..KeyState::default()
-            },
-        );
-        self.networks.entry(ip).or_default().keys += 1;
         Ok(())
     }
 
@@ -495,6 +526,8 @@ impl Table {
     fn has_room(&mut self, ip: ScopedNetwork, now: Instant) -> bool {
         let fits = |table: &Self| {
             table.keys.len() < table.keys_total
+                // Networks outlive the keys a right password clears.
+                && table.networks.len() < table.keys_total.saturating_mul(NETWORKS_PER_KEY)
                 && table
                     .networks
                     .get(&ip)
@@ -511,13 +544,13 @@ impl Table {
 
     /// Counts a failure; returns how long it locked the key, if it did.
     pub(super) fn fail(&mut self, key: &Key, client: IpAddr, now: Instant) -> Option<Duration> {
+        self.end_check(key);
         let state = self.keys.get_mut(key)?;
-        state.checking = false;
         let block = state.fail(now);
         let expires_at = state.expires_at();
         self.note_expiry(expires_at);
 
-        for (scoped, limit) in key.limits(client) {
+        for (scoped, limit) in key.limits() {
             let state = self.networks.entry(scoped).or_default();
             if state.fail(now, limit) {
                 let ScopedNetwork { user, network } = scoped;
@@ -553,9 +586,20 @@ impl Table {
     }
 
     /// The password was right: the key starts over.
-    pub(super) fn forget(&mut self, key: &Key) {
-        if self.keys.remove(key).is_some() {
-            self.release(key.scoped(key.ip));
+    pub(super) fn succeed(&mut self, key: &Key) {
+        self.end_check(key);
+        self.remove(key);
+    }
+
+    /// The key's check is over, whatever its outcome.
+    fn end_check(&mut self, key: &Key) {
+        if let Some(state) = self.keys.get_mut(key) {
+            state.checking = false;
+        }
+        for (network, _) in key.limits() {
+            if let Some(state) = self.networks.get_mut(&network) {
+                state.checking = state.checking.saturating_sub(1);
+            }
         }
     }
 
@@ -569,32 +613,46 @@ impl Table {
                     ..KeyState::default()
                 };
             }
-            _ => self.forget(key),
+            _ => self.remove(key),
         }
     }
 
     /// A check that ended without an outcome: a key it created leaves again.
     pub(super) fn abandon(&mut self, key: &Key) {
-        let Some(state) = self.keys.get_mut(key) else {
-            return;
-        };
-        state.checking = false;
-        if state.block.is_none() {
-            self.forget(key);
+        self.end_check(key);
+        match self.keys.get(key) {
+            Some(state) if state.block.is_some() => self.release_networks(key),
+            _ => self.remove(key),
         }
     }
 
-    /// One key from `ip` left the table; the IP leaves too when nothing else
-    /// is known of it, since no expiry would ever sweep it.
-    fn release(&mut self, ip: ScopedNetwork) {
-        if let Entry::Occupied(mut network) = self.networks.entry(ip) {
-            let state = network.get_mut();
-            state.keys = state.keys.saturating_sub(1);
-            let expires_at = state.expires_at();
-            if state.keys == 0 && expires_at.is_none() {
-                network.remove();
+    fn remove(&mut self, key: &Key) {
+        if self.keys.remove(key).is_some()
+            && let Some(ip) = self.networks.get_mut(&key.scoped(key.ip))
+        {
+            ip.keys = ip.keys.saturating_sub(1);
+        }
+        self.release_networks(key);
+    }
+
+    /// The networks `key` counts in leave the table when nothing else is known
+    /// of them, since no expiry would ever sweep them.
+    fn release_networks(&mut self, key: &Key) {
+        let ip = key.scoped(key.ip);
+        for network in key
+            .limits()
+            .into_iter()
+            .map(|(network, _)| network)
+            .chain([ip])
+        {
+            if let Entry::Occupied(entry) = self.networks.entry(network) {
+                let state = entry.get();
+                let expires_at = state.expires_at();
+                if !state.is_held() && expires_at.is_none() {
+                    entry.remove();
+                }
+                self.note_expiry(expires_at);
             }
-            self.note_expiry(expires_at);
         }
     }
 
@@ -627,6 +685,8 @@ impl Table {
 
 #[cfg(test)]
 mod tests {
+    use std::{io, sync::Arc};
+
     use super::*;
 
     fn ip(text: &str) -> IpAddr {
@@ -893,6 +953,46 @@ mod tests {
     }
 
     #[test]
+    fn checks_at_once_cannot_pass_the_limit_of_their_network() {
+        // One key per /64, so only the wider limits count them together.
+        let slash_64 = |n: usize| format!("2001:db8:0:{n:x}::1");
+        let cases: [(usize, &dyn Fn(usize) -> String); 2] = [
+            (IP_LIMIT, &|_| HOME.to_owned()),
+            (SLASH_56_LIMIT, &slash_64),
+        ];
+        for (limit, client) in cases {
+            let limiter = FailedSignIns::default();
+            let now = Instant::now();
+            let mut checks: Vec<Attempt<'_>> = (0..limit)
+                .map(|n| {
+                    limiter
+                        .begin(&format!("name{n}"), ip(&client(n)), now)
+                        .expect("under the limit")
+                })
+                .collect();
+            assert_eq!(
+                refusal(&limiter, "one more", &client(limit), now),
+                Refusal::Wait(PARALLEL_RETRY)
+            );
+            checks.pop().expect("a check").succeeded();
+            drop(checks.pop());
+            let room = [0, 1].map(|n| {
+                limiter
+                    .begin(&format!("more{n}"), ip(&client(limit)), now)
+                    .expect("two ended without a failure")
+            });
+            for check in checks.into_iter().chain(room) {
+                check.failed(now);
+            }
+            assert_eq!(
+                refusal(&limiter, "one more", &client(limit), now),
+                Refusal::Wait(NETWORK_BLOCK),
+                "all {limit} failed"
+            );
+        }
+    }
+
+    #[test]
     fn failures_older_than_15_minutes_leave_the_ip_count() {
         let limiter = FailedSignIns::default();
         let now = Instant::now();
@@ -1000,6 +1100,51 @@ mod tests {
     }
 
     #[test]
+    fn a_full_table_looks_for_expired_entries_only_when_there_may_be_some() {
+        let limiter = FailedSignIns::with_caps(64, 1);
+        let now = Instant::now();
+        fail(&limiter, "ana", "2001:db8::1", now);
+        // Its networks forgot the failure long ago; the key is still there.
+        let later = now + NETWORK_WINDOW + secs(60);
+        for _ in 0..2 {
+            assert_eq!(
+                refusal(&limiter, "bea", HOME, later),
+                Refusal::Wait(FULL_RETRY)
+            );
+        }
+        let table = limiter.lock();
+        assert_eq!(table.networks.len(), 1, "only the one with the key");
+        assert_eq!(
+            table.next_expiry,
+            Some(now + WAITS[0] + FORGET_AFTER),
+            "nothing to look for until the key expires"
+        );
+    }
+
+    #[test]
+    fn networks_left_by_right_passwords_fill_the_table_too() {
+        let limiter = FailedSignIns::with_caps(64, 2);
+        let now = Instant::now();
+        // A wrong password and then the right one, each time from elsewhere.
+        for n in 1..=2 {
+            let client = format!("2001:db8:{n}::1");
+            fail(&limiter, "ana", &client, now);
+            limiter
+                .begin("ana", ip(&client), now + WAITS[0])
+                .expect("the wait is over")
+                .succeeded();
+        }
+        assert!(limiter.lock().keys.is_empty(), "no key is left");
+        assert_eq!(
+            refusal(&limiter, "ana", "2001:db8:3::1", now + WAITS[0]),
+            Refusal::Wait(FULL_RETRY)
+        );
+        limiter
+            .begin("ana", ip("2001:db8:3::1"), now + NETWORK_WINDOW)
+            .expect("their failures expired");
+    }
+
+    #[test]
     fn an_attempt_without_an_outcome_leaves_no_key() {
         let limiter = FailedSignIns::with_caps(1, 1);
         let now = Instant::now();
@@ -1013,6 +1158,90 @@ mod tests {
             "nothing is kept of the IP"
         );
         limiter.begin("cid", ip(HOME), now).expect("nor bea's");
+    }
+
+    /// A log kept in memory.
+    #[derive(Clone, Default)]
+    struct Log(Arc<Mutex<Vec<u8>>>);
+
+    impl io::Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().expect("lock poisoned").write(bytes)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// What `work` logs, one line per event.
+    fn logged(work: impl FnOnce()) -> Vec<String> {
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, work);
+        let bytes = log.0.lock().expect("lock poisoned");
+        String::from_utf8_lossy(&bytes)
+            .lines()
+            .map(ToOwned::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn each_lock_is_logged_with_its_name_and_ip() {
+        let limiter = FailedSignIns::default();
+        let now = Instant::now();
+        let lines = logged(|| {
+            fail(&limiter, "ana", HOME, now);
+            fail(&limiter, "ana", HOME, now + secs(5));
+        });
+        assert_eq!(lines, [""; 0], "a wait is not a lock");
+        let lines = logged(|| fail(&limiter, "ana", HOME, now + secs(35)));
+        let [line] = lines.as_slice() else {
+            panic!("one line: {lines:?}");
+        };
+        for part in [
+            "WARN",
+            "sign-in locked",
+            "name=ana",
+            "client=203.0.113.7",
+            "minutes=15",
+        ] {
+            assert!(line.contains(part), "{part}: {line}");
+        }
+    }
+
+    #[test]
+    fn an_ip_that_locks_several_names_is_logged_once_an_hour() {
+        const WARNING: &str = "one IP locked several user names";
+        let limiter = FailedSignIns::default();
+        // Locks `name` 35 s after `start`.
+        let lock = |name: &str, client: &str, start: Instant| -> usize {
+            let lines = logged(|| {
+                for after in [0, 5, 35] {
+                    fail(&limiter, name, client, start + secs(after));
+                }
+            });
+            lines.iter().filter(|line| line.contains(WARNING)).count()
+        };
+        let t0 = Instant::now();
+        assert_eq!(lock("ana", HOME, t0), 0, "one name");
+        assert_eq!(lock("eva", "198.51.100.1", t0), 0, "from another IP");
+        assert_eq!(lock("bea", HOME, t0 + secs(20 * 60)), 1, "two names");
+        assert_eq!(lock("cid", HOME, t0 + secs(40 * 60)), 0, "warned already");
+        assert_eq!(
+            lock("dan", HOME, t0 + secs(80 * 60)),
+            1,
+            "an hour after the last warning"
+        );
+        assert_eq!(
+            lock("fay", HOME, t0 + secs(300 * 60)),
+            0,
+            "the others were over an hour ago"
+        );
     }
 
     #[test]

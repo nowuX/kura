@@ -2,7 +2,7 @@
 //! `{ "errors": [{ "code", "field"?, "message", … }] }`. Clients branch on
 //! `code` only; `message` is English for logs and the CLI.
 
-use std::fmt::Display;
+use std::{fmt::Display, future::Future};
 
 use axum::response::{IntoResponse, Response};
 use http::{StatusCode, header};
@@ -22,6 +22,24 @@ pub fn request_id() -> String {
     REQUEST_ID
         .try_with(Clone::clone)
         .unwrap_or_else(|_| Id::generate().to_string())
+}
+
+/// Runs `work` in its own task, under the current request's id, so a client
+/// that goes away never stops it halfway.
+///
+/// # Errors
+///
+/// What `work` answers, or `500 server.internal` when it panics.
+pub async fn run_to_end<T, E>(
+    work: impl Future<Output = Result<T, E>> + Send + 'static,
+) -> Result<T, E>
+where
+    T: Send + 'static,
+    E: From<ApiError> + Send + 'static,
+{
+    tokio::spawn(REQUEST_ID.scope(request_id(), work))
+        .await
+        .map_err(ApiError::internal)?
 }
 
 /// An API error: a status and the one entry of the body.

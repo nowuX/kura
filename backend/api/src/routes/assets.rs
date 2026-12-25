@@ -20,7 +20,7 @@ use crate::{
     accounts::auth::{Auth, now_ms, unauthorized},
     albums::ENTRIES_PER_USER,
     app::AppState,
-    error::{ApiError, REQUEST_ID, request_id},
+    error::{ApiError, run_to_end},
     events::Change,
     extract::{Json, Path},
     ingest::{self, Refused, Stored, Upload, UploadBench, UploadStage},
@@ -602,9 +602,7 @@ async fn store_upload(state: &AppState, auth: Auth, request: Request) -> Result<
             ingest::finalize(&state, received, upload, bench).await
         }
     };
-    tokio::spawn(REQUEST_ID.scope(request_id(), finalize))
-        .await
-        .map_err(ApiError::internal)?
+    run_to_end(finalize).await
 }
 
 /// The length the client declared, at least 1.

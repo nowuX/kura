@@ -1,6 +1,6 @@
 //! Signing in and out (design/api.md, "Session and server").
 
-use std::{fmt, time::Instant};
+use std::{fmt, net::IpAddr, time::Instant};
 
 use axum::{
     Extension,
@@ -22,7 +22,7 @@ use crate::{
     },
     app::AppState,
     client_ip::ClientIp,
-    error::ApiError,
+    error::{ApiError, run_to_end},
     extract::Json,
     names::{self, Name},
     repository::NewSession,
@@ -110,51 +110,75 @@ pub async fn login(
             Some(Name::parse(name, &names::TOKEN, "name")?)
         }
     };
-    let key = names::lookup_key(&body.user)
-        .ok_or_else(|| ApiError::invalid("The user name is empty", Some("user".to_owned())))?;
-    let attempt = state
-        .failed_sign_ins()
-        .begin(&key, client, Instant::now())?;
-    let user = state
-        .repository()
-        .find_user_for_login(&key)
-        .await
-        .map_err(ApiError::internal)?;
-    let user = match user {
-        Some(user) if user.active => user,
-        _ => {
-            state.hasher().verify(DUMMY_HASH, &body.password).await?;
-            // Even with the right password, so the waits never tell it apart.
+    // A name no user can have is refused before anything is kept of it.
+    let user = Name::parse(&body.user, &names::USER, "user")
+        .map_err(|error| ApiError::invalid(error.message(), Some("user".to_owned())))?;
+    let sign_in = SignIn {
+        user_key: user.key,
+        password: body.password,
+        key_name,
+        client,
+        user_agent: headers
+            .get(header::USER_AGENT)
+            .and_then(|value| value.to_str().ok())
+            .map(ToOwned::to_owned),
+    };
+    // To the end even if the client goes away: a wrong password that was
+    // hashed always counts, so hanging up early cannot buy free hashing.
+    run_to_end(sign_in.run(state)).await
+}
+
+/// A sign-in whose request was fine: its name and password are still to check.
+struct SignIn {
+    user_key: String,
+    password: String,
+    /// The name of the API key to create, or `None` for a session.
+    key_name: Option<Name>,
+    client: IpAddr,
+    user_agent: Option<String>,
+}
+
+impl SignIn {
+    async fn run(self, state: AppState) -> Result<Response, ApiError> {
+        let attempt = state
+            .failed_sign_ins()
+            .begin(&self.user_key, self.client, Instant::now())?;
+        let user = state
+            .repository()
+            .find_user_for_login(&self.user_key)
+            .await
+            .map_err(ApiError::internal)?;
+        let user = match user {
+            Some(user) if user.active => user,
+            _ => {
+                state.hasher().verify(DUMMY_HASH, &self.password).await?;
+                // Even with the right password, so the waits never tell it apart.
+                attempt.failed(Instant::now());
+                return Err(invalid_credentials());
+            }
+        };
+        let verification = state
+            .hasher()
+            .verify(&user.password_hash, &self.password)
+            .await?;
+        if !verification.matches {
             attempt.failed(Instant::now());
             return Err(invalid_credentials());
         }
-    };
-    let verification = state
-        .hasher()
-        .verify(&user.password_hash, &body.password)
-        .await?;
-    if !verification.matches {
-        attempt.failed(Instant::now());
-        return Err(invalid_credentials());
+        let password_hash = store_rehash(&state, user.id, user.password_hash, verification).await;
+        let signed_in = match self.key_name {
+            None => signed_in(&state, user.id, &password_hash, self.user_agent.as_deref()).await,
+            Some(name) => signed_in_with_key(&state, user.id, &password_hash, &name.display).await,
+        };
+        let Some(response) = signed_in.transpose() else {
+            // The password was changed since it was checked.
+            attempt.failed(Instant::now());
+            return Err(invalid_credentials());
+        };
+        // The password was right, even when there is no room for one more key.
+        attempt.succeeded();
+        response
     }
-    let password_hash = store_rehash(&state, user.id, user.password_hash, verification).await;
-    let signed_in = match key_name {
-        None => {
-            let user_agent = headers
-                .get(header::USER_AGENT)
-                .and_then(|value| value.to_str().ok());
-            signed_in(&state, user.id, &password_hash, user_agent).await
-        }
-        Some(name) => signed_in_with_key(&state, user.id, &password_hash, &name.display).await,
-    };
-    let Some(response) = signed_in.transpose() else {
-        // The password was changed since it was checked.
-        attempt.failed(Instant::now());
-        return Err(invalid_credentials());
-    };
-    // The password was right, even when there is no room for one more key.
-    attempt.succeeded();
-    response
 }
 
 /// Creates an API key for `user_id` and answers `201` with its secret. `None`

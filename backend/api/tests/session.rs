@@ -1,10 +1,17 @@
 //! Setup, sign-in, sign-out, `/me` and `/server` through the real router, and
 //! the rule that every route outside the public list needs a token.
 
-use std::{net::Ipv4Addr, path::PathBuf, time::Duration};
+use std::{
+    fs,
+    io::Write,
+    net::Ipv4Addr,
+    path::PathBuf,
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
 
 use api::{
-    accounts::{setup_code::SetupCode, token::Secret},
+    accounts::{failed_sign_ins::FailedSignIns, setup_code::SetupCode, token::Secret},
     app::{AppState, Settings, router},
     openapi::ApiDoc,
     repository::{NewSession, PasswordChange, PasswordChanged, Repository},
@@ -111,6 +118,21 @@ impl Instance {
             .headers_mut()
             .insert("x-forwarded-for", client.parse().expect("a header value"));
         self.send(request).await
+    }
+
+    /// Locks a name's sign-in from `client`, as if each wait had passed.
+    fn lock_sign_in(&self, name: &str, client: &str) {
+        let now = Instant::now();
+        for ago in [120, 60, 0] {
+            let at = now
+                .checked_sub(Duration::from_secs(ago))
+                .expect("the machine started before");
+            self.state
+                .failed_sign_ins()
+                .begin(name, client.parse().expect("an address"), at)
+                .expect("the wait is over")
+                .failed(at);
+        }
     }
 
     /// Signs in and returns the session's cookie.
@@ -412,25 +434,23 @@ async fn wrong_credentials_all_answer_alike() {
         assert!(response.headers().get(header::SET_COOKIE).is_none());
     }
     let mut database = instance.database().await;
-    sqlx::query("UPDATE users SET state = 'disabled'")
-        .execute(&mut database)
-        .await
-        .expect("disable");
-    let (response, body) = instance
-        .sign_in_from("198.51.100.3", "owner", PASSWORD)
-        .await;
-    assert_eq!(
-        response.status(),
-        StatusCode::UNAUTHORIZED,
-        "a disabled user"
-    );
-    assert_eq!(code_of(&body), "auth.invalid_credentials");
+    for (client, state) in [("198.51.100.3", "disabled"), ("198.51.100.4", "deleting")] {
+        sqlx::query("UPDATE users SET state = ?")
+            .bind(state)
+            .execute(&mut database)
+            .await
+            .expect("change the state");
+        let (response, body) = instance.sign_in_from(client, "owner", PASSWORD).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{state}");
+        assert_eq!(code_of(&body), "auth.invalid_credentials", "{state}");
+    }
 
-    // Every one of them counted, the right password of a disabled user too.
+    // Every one of them counted, the right password of an inactive user too.
     for (client, user) in [
         ("198.51.100.1", "owner"),
         ("198.51.100.2", "nobody"),
         ("198.51.100.3", "owner"),
+        ("198.51.100.4", "owner"),
     ] {
         let (response, body) = instance.sign_in_from(client, user, PASSWORD).await;
         assert_eq!(
@@ -485,6 +505,94 @@ async fn a_failed_sign_in_makes_that_name_and_ip_wait() {
         StatusCode::UNAUTHORIZED,
         "the right password started the count over"
     );
+}
+
+#[tokio::test]
+async fn a_name_no_user_can_have_is_refused_and_leaves_nothing() {
+    let instance = Instance::with_owner().await;
+    let long = "a".repeat(65);
+    for user in ["", "  ", &long, "own\u{1b}er", "owner\u{202e}", "\nowner"] {
+        for kind in ["session", "api_key"] {
+            let body = json!({ "user": user, "password": PASSWORD, "kind": kind, "name": "nas" });
+            let (response, body) = instance
+                .send(post("/api/v1/auth/login", Some(ORIGIN), &body))
+                .await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{user:?}");
+            assert_eq!(code_of(&body), "request.invalid", "{user:?}");
+            assert_eq!(body["errors"][0]["field"], "user", "{user:?}");
+        }
+    }
+    assert_eq!(
+        format!("{:?}", instance.state.failed_sign_ins()),
+        format!("{:?}", FailedSignIns::default()),
+        "as empty as a new one"
+    );
+    // The longest name a user can have is looked up, and counts.
+    let (response, _) = instance.sign_in(&long[1..], PASSWORD).await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn hanging_up_does_not_stop_a_wrong_password_from_counting() {
+    const CHECKING: &str = "checking: true";
+    async fn until(is_so: impl Fn() -> bool) {
+        while !is_so() {
+            tokio::task::yield_now().await;
+        }
+    }
+    let instance = Instance::with_owner().await;
+    let cookie = instance.session().await;
+    let wrong = "wrong password, long enough";
+    let login = json!({ "user": "owner", "password": wrong, "kind": "session" });
+    let body = change(wrong, "a brand new password");
+    let state = &instance.state;
+    // Dropped while its password is being checked, as when a client leaves.
+    tokio::select! {
+        biased;
+        () = until(|| format!("{:?}", state.failed_sign_ins()).contains(CHECKING)) => {}
+        _ = instance.send(post("/api/v1/auth/login", Some(ORIGIN), &login)) => {
+            panic!("answered before it could leave");
+        }
+    }
+    tokio::select! {
+        biased;
+        () = until(|| format!("{:?}", state.reauthentications()).contains(CHECKING)) => {}
+        _ = instance.change_password(&cookie, &body) => {
+            panic!("answered before it could leave");
+        }
+    }
+
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let (response, body) = instance.sign_in("owner", PASSWORD).await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS, "{body}");
+    let (response, body) = instance
+        .change_password(&cookie, &change(PASSWORD, "a brand new password"))
+        .await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS, "{body}");
+}
+
+#[tokio::test]
+async fn waits_and_locks_answer_before_any_hashing() {
+    let instance = Instance::with_owner().await;
+    // Checking any password against this answers 500.
+    sqlx::query("UPDATE users SET password_hash = 'not a hash'")
+        .execute(&mut instance.database().await)
+        .await
+        .expect("break the hash");
+    instance.lock_sign_in("owner", "198.51.100.1");
+    let (response, body) = instance
+        .sign_in_from("198.51.100.1", "owner", PASSWORD)
+        .await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(code_of(&body), "auth.locked");
+    let retry_after = body["errors"][0]["retry_after"]
+        .as_u64()
+        .expect("retry_after");
+    assert!((890..=900).contains(&retry_after), "{retry_after}");
+    let (response, _) = instance
+        .sign_in_from("198.51.100.2", "owner", PASSWORD)
+        .await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
 
 #[tokio::test]
@@ -669,6 +777,41 @@ async fn resetting_the_owner_password_revokes_every_owner_token() {
             .status(),
         StatusCode::NO_CONTENT
     );
+}
+
+#[tokio::test]
+async fn the_recovery_command_says_that_locks_stay() {
+    let instance = Instance::with_owner().await;
+    let token_file = instance.data.join("codec.token");
+    fs::write(&token_file, "a".repeat(64)).expect("write the token");
+    let config = instance.data.join("kura.toml");
+    fs::write(
+        &config,
+        format!(
+            "public_url = {ORIGIN:?}\ndata_dir = {:?}\n[workers.codec]\ntoken_file = {token_file:?}\n",
+            instance.data
+        ),
+    )
+    .expect("write the configuration");
+    let new_password = "a brand new owner password";
+    let mut command = Command::new(env!("CARGO_BIN_EXE_api"))
+        .arg("--config")
+        .arg(&config)
+        .arg("reset-owner-password")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("run it");
+    writeln!(command.stdin.take().expect("its input"), "{new_password}").expect("type it");
+    let output = command.wait_with_output().expect("its output");
+    let log = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{log}");
+    assert!(
+        log.contains("sign-in waits and locks are not cleared: restart api to clear them"),
+        "{log}"
+    );
+    let (response, _) = instance.sign_in("owner", new_password).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
 }
 
 #[tokio::test]
