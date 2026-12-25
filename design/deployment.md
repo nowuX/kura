@@ -85,6 +85,7 @@ flowchart LR
 - Every proxy on the path needs a long read timeout so large uploads are not cut off (Traefik: `respondingTimeouts.readTimeout`, 60 s by default). In profile B that means both proxies. Likewise no proxy may cap the total time of a response, since a ZIP download (1.0) can stream for a long time.
 - **Backups**: back up all of `/data`. It can be copied while `api` runs: originals appear whole and never change, and `db/backups/kura-latest.sqlite` is a consistent copy of the DB from the last daily pass that wrote it ([maintenance](maintenance.md#daily-db-copy)). A copy of `db/kura.sqlite` and its `-wal` file taken while `api` writes can be corrupt or miss recent changes, so a live backup restores from `kura-latest.sqlite`, losing what changed after that pass; a backup taken with `api` stopped (`docker compose stop api`) holds the current DB as well.
   - To restore, with `api` stopped, put the copy in place as `db/kura.sqlite` and remove `kura.sqlite-wal` and `kura.sqlite-shm`. Originals uploaded after that copy have no row; the integrity check (1.0) lists them. Restoring from the admin panel is [planned](roadmap.md#in-the-roadmap).
+  - The backup of a [deleted user](deletion.md#deleting-a-user) is in `/data/exports/<user id>-<date>/` as `api` sees it, which is `./data/exports/…` next to the example `compose.yaml`. Its originals take no extra space until the user's are purged; deleting the folder frees it.
 
 **Container images**
 

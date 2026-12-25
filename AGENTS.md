@@ -83,7 +83,6 @@ too and publishes the images (`.github/workflows/release.yml`).
 - Each phase is split into sub-steps in `./tmp/phase-<version>-steps.md`. Do only the
   current sub-step and leave every test green.
 - Build what `design/` says for that phase and nothing from a later one.
-- If the code exposes a gap or a contradiction in the spec, stop and ask.
 - Agents never commit, push or tag; the owner does.
 
 ## Benchmarks
