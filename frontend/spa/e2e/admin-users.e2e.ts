@@ -1,24 +1,12 @@
 import type { Page } from "@playwright/test";
 import { expect, OWNER, photos, signIn, test } from "./instance";
+import { listed, openUsers, row, table, USERS } from "./users";
 
-const USERS = "**/api/v1/admin/users";
-
-const table = (page: Page) => page.getByRole("table", { name: "Users" });
-const row = (page: Page, name: string) =>
-  table(page)
-    .getByRole("row")
-    .filter({ has: page.getByRole("rowheader", { name }) });
 const dialog = (page: Page) => page.getByRole("dialog", { name: "New user" });
 const password = (page: Page) =>
   dialog(page).getByLabel("Password", { exact: true });
 const button = (page: Page, name: string) =>
   dialog(page).getByRole("button", { name, exact: true });
-
-async function openUsers(page: Page, kura: string) {
-  await page.goto(`${kura}/login?next=/admin/users`);
-  await signIn(page);
-  await expect(row(page, OWNER.name)).toBeVisible();
-}
 
 async function openNewUser(page: Page) {
   await page.getByRole("button", { name: "New user" }).click();
@@ -70,6 +58,9 @@ test("the owner creates a user, who signs in and sees no administration", async 
   await expect(
     theirs.getByRole("menuitem", { name: "Administration" }),
   ).toHaveCount(0);
+  await theirs.getByRole("menuitem", { name: "Account" }).click();
+  await expect(theirs.getByRole("heading", { name: "Bea" })).toBeVisible();
+  await expect(theirs.getByRole("main").getByText("owner")).toHaveCount(0);
   await theirs.goto(`${kura}/admin/users`);
   await expect(
     theirs.getByRole("heading", { name: "Nothing here" }),
@@ -162,23 +153,14 @@ test("the state of each user shows, in the server's order", async ({
   page,
   kura,
 }) => {
-  const user = (name: string, rest: object) => ({
-    id: name,
-    name,
-    is_owner: false,
-    state: "active",
-    sign_in_locked: false,
-    last_used_at: null,
-    ...rest,
-  });
   await page.route(USERS, (route) =>
     route.fulfill({
       json: {
         items: [
-          user(OWNER.name, { is_owner: true, sign_in_locked: true }),
-          user("zoe", { state: "disabled" }),
-          user("Bea", { sign_in_locked: true }),
-          user("Carl", { state: "deleting" }),
+          listed(OWNER.name, { is_owner: true, sign_in_locked: true }),
+          listed("zoe", { state: "disabled" }),
+          listed("Bea", { sign_in_locked: true }),
+          listed("Carl", { state: "deleting" }),
         ],
       },
     }),

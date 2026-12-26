@@ -122,24 +122,38 @@ impl Repository {
                    WHERE state = 'leased' AND stage = ?1
                    GROUP BY user_id
                ),
+               -- None for the jobs of no user, which take turns as one more.
+               takers AS (SELECT id AS user_id FROM users UNION ALL SELECT NULL),
                ranked AS (
-                   SELECT j.id, j.priority = 'bulk' AS bulk, j.queued_at,
+                   SELECT j.rowid AS job, j.priority = 'bulk' AS bulk, j.queued_at,
                           COALESCE(b.leased, 0) + ROW_NUMBER() OVER (
-                              PARTITION BY j.user_id ORDER BY j.priority = 'bulk', j.queued_at, j.id
+                              PARTITION BY j.user_id
+                              ORDER BY j.priority = 'bulk', j.queued_at, j.rowid
                           ) AS turn
-                   FROM jobs j LEFT JOIN busy b ON b.user_id IS j.user_id
-                   WHERE j.state = 'queued' AND j.stage = ?1 AND j.run_after <= ?2
-                     -- A content whose only assets are being purged waits for
-                     -- the purge, which deletes its job, or for a new upload.
-                     AND EXISTS (
-                         SELECT 1 FROM assets a
-                         WHERE a.content_hash = j.content_hash AND a.purging = 0
-                     )
+                   FROM takers t
+                   -- A claim cannot take more of a user than its slots, so the
+                   -- rest of a long queue is never read.
+                   CROSS JOIN jobs j ON j.rowid IN (
+                       SELECT q.rowid FROM jobs q INDEXED BY jobs_by_turn
+                       WHERE q.state = 'queued' AND q.stage = ?1 AND q.user_id IS t.user_id
+                         AND q.run_after <= ?2
+                         -- A content whose only assets are being purged waits for
+                         -- the purge, which deletes its job, or for a new upload.
+                         AND EXISTS (
+                             SELECT 1 FROM assets a
+                             WHERE a.content_hash = q.content_hash AND a.purging = 0
+                         )
+                       ORDER BY q.priority DESC, q.queued_at, q.rowid
+                       LIMIT ?6
+                   )
+                   LEFT JOIN busy b ON b.user_id IS j.user_id
                )
                UPDATE jobs
                SET state = 'leased', worker_id = ?3, lease_hash = ?4, leased_at = ?2,
                    lease_expires_at = ?5
-               WHERE id IN (SELECT id FROM ranked ORDER BY bulk, turn, queued_at, id LIMIT ?6)
+               WHERE rowid IN (
+                   SELECT job FROM ranked ORDER BY bulk, turn, queued_at, job LIMIT ?6
+               )
                RETURNING id AS "id!: Vec<u8>", content_hash AS "content_hash!: Vec<u8>",
                          lease_expires_at AS "lease_expires_at!: i64""#,
             stage,

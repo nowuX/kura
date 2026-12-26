@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { me } from "@/api/sdk.gen";
 import { overwriteGetLocale } from "@/paraglide/runtime";
+import openapi from "../../../../backend/api/openapi.json";
 import { configureApi } from "../query";
 import { ApiError } from "./api-error";
 import {
@@ -37,46 +38,29 @@ test("the code of the answer is translated", async () => {
   expect(errorMessage(error)).toBe("Demasiados intentos, espera un momento.");
 });
 
-test.each([
-  "server.storage_full",
-  "asset.too_large",
-  "asset.too_many_pixels",
-  "asset.too_many_uploads",
-  "asset.upload_stalled",
-])("the upload code %s is translated in every language", (code) => {
-  for (const locale of ["en", "es"] as const) {
-    overwriteGetLocale(() => locale);
-    expect(entryMessage({ code, message: "" })).not.toContain(code);
-  }
-});
+/** Every code the document of the API names in the answer of a failure. */
+function documentedCodes(): string[] {
+  const codes = Object.values(openapi.paths)
+    .flatMap((methods) => Object.values(methods))
+    .flatMap(({ responses }) => Object.entries(responses))
+    .filter(([status]) => Number(status) >= 400)
+    .flatMap(([, answer]) =>
+      JSON.stringify(answer).match(/\b[a-z]+\.[a-z]+(_[a-z]+)*\b/g),
+    );
+  return [...new Set(codes)].filter((code) => code !== null).sort();
+}
 
-test.each([
-  "album.name_invalid",
-  "album.name_too_long",
-  "album.name_taken",
-  "album.limit_reached",
-])("the album code %s is translated in every language", (code) => {
-  for (const locale of ["en", "es"] as const) {
-    overwriteGetLocale(() => locale);
-    expect(entryMessage({ code, message: "" })).not.toContain(code);
-  }
-});
-
-test.each([
-  "auth.wrong_password",
-  "token.limit_reached",
-  "token.name_invalid",
-  "token.name_too_long",
-  "user.name_taken",
-  "user.password_unchanged",
-  "user.owner_only",
-  "user.deleting",
-])("the account code %s is translated in every language", (code) => {
-  for (const locale of ["en", "es"] as const) {
-    overwriteGetLocale(() => locale);
-    expect(entryMessage({ code, message: "" })).not.toContain(code);
-  }
-});
+test.each([...documentedCodes(), "server.internal"])(
+  "the code %s is translated in every language",
+  (code) => {
+    const texts = (["en", "es"] as const).map((locale) => {
+      overwriteGetLocale(() => locale);
+      return entryMessage({ code, message: "" });
+    });
+    expect(new Set(texts).size).toBe(2);
+    expect(texts.join()).not.toContain(code);
+  },
+);
 
 test.each([
   ["auth.too_many_attempts", 1, "Try again in 1 second.", "1 second."],

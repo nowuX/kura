@@ -10,15 +10,13 @@ import { HandedPasswordField } from "@/components/new-password-field";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
-  DialogClose,
   DialogContent,
-  DialogFooter,
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
-import { fieldMessage, reauthenticationMessage } from "@/errors/messages";
+import { fieldMessage } from "@/errors/messages";
 import { m } from "@/paraglide/messages";
-import { YourPasswordField } from "./your-password-field";
+import { ReauthenticatedForm } from "./reauthenticated-form";
 
 /** The button that creates a user, and its dialog. */
 export function NewUser() {
@@ -26,17 +24,12 @@ export function NewUser() {
   const [isOpen, setIsOpen] = useState(false);
   const create = useMutation({
     ...createUserMutation(),
+    // The passwords are not kept once they are no longer shown.
+    gcTime: 0,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: listUsersQueryKey() });
     },
   });
-  const nameError = fieldMessage(create.error, "name");
-  const passwordError = fieldMessage(create.error, "password");
-  const yourPasswordError = fieldMessage(create.error, "current_password");
-  const hasFieldError =
-    nameError !== undefined ||
-    passwordError !== undefined ||
-    yourPasswordError !== undefined;
   return (
     <Dialog
       open={isOpen}
@@ -53,26 +46,27 @@ export function NewUser() {
       </DialogTrigger>
       <DialogContent aria-describedby={undefined}>
         <DialogTitle>{m.new_user()}</DialogTitle>
-        <form
-          className="grid gap-4"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const form = new FormData(event.currentTarget);
+        <ReauthenticatedForm
+          error={create.error}
+          fields={["name", "password"]}
+          submitLabel={m.create()}
+          isDisabled={create.isPending}
+          onSubmit={(form, current_password) =>
             create.mutate(
               {
                 body: {
                   name: String(form.get("name")),
                   password: String(form.get("password")),
-                  current_password: String(form.get("current_password")),
+                  current_password,
                 },
               },
               { onSuccess: () => setIsOpen(false) },
-            );
-          }}
+            )
+          }
         >
           <Field
             label={m.user_name()}
-            error={nameError}
+            error={fieldMessage(create.error, "name")}
             name="name"
             autoComplete="off"
             autoCapitalize="none"
@@ -82,21 +76,9 @@ export function NewUser() {
           <HandedPasswordField
             label={m.password()}
             name="password"
-            error={passwordError}
+            error={fieldMessage(create.error, "password")}
           />
-          <YourPasswordField error={yourPasswordError} />
-          {create.isError && !hasFieldError && (
-            <p role="alert" className="text-destructive text-sm">
-              {reauthenticationMessage(create.error)}
-            </p>
-          )}
-          <DialogFooter>
-            <DialogClose>{m.cancel()}</DialogClose>
-            <Button type="submit" disabled={create.isPending}>
-              {m.create()}
-            </Button>
-          </DialogFooter>
-        </form>
+        </ReauthenticatedForm>
       </DialogContent>
     </Dialog>
   );

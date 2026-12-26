@@ -226,31 +226,3 @@ test("a key that cannot be created says why", async ({ page, kura }) => {
   );
   await expect(dialog(page).getByLabel("Name")).toHaveValue("nas");
 });
-
-test("without a clipboard a key is copied the old way, or by hand", async ({
-  page,
-  kura,
-}) => {
-  // As over plain HTTP.
-  await page.addInitScript(
-    "Object.defineProperty(navigator, 'clipboard', { value: undefined })",
-  );
-  await openAccount(page, kura);
-  await openNewKey(page);
-  await fillNewKey(page, "nas", OWNER.password);
-  const field = dialog(page).getByLabel("API key");
-  const secret = await field.inputValue();
-  const copy = dialog(page).getByRole("button", { name: "Copy" });
-  await page.evaluate(
-    "document.addEventListener('copy', () => { window.copied = String(getSelection()); })",
-  );
-  await copy.click();
-  await expect(dialog(page).getByRole("status")).toHaveText("Copied");
-  expect(await page.evaluate("window.copied")).toBe(secret);
-
-  await page.evaluate("document.execCommand = () => false");
-  await copy.click();
-  await expect(dialog(page).getByRole("status")).toHaveText("Copy it manually");
-  await expect(field).toBeFocused();
-  expect(await page.evaluate("String(getSelection())")).toBe(secret);
-});

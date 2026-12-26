@@ -71,7 +71,7 @@ Visible only to the owner. It is the only admin client: `kura-cli` has no admin 
 Two tabs, Users and Jobs (Integrity joins in 1.0), reached from the avatar menu.
 
 - **Users** (`/admin/users`, MVP):
-  - Table with user name, state and last use ("never" before the first), in the server's order: the owner first, then by name (from 1.0 also storage used / quota and photo and video counts, with a totals row on top summed by the web from the same rows); each row has a menu (reset password, disable/enable, delete).
+  - Table with user name, state and last use ("never" before the first), in the server's order: the owner first, then by name (from 1.0 also storage used / quota and photo and video counts, with a totals row on top summed by the web from the same rows); each row has a menu (reset password, disable or enable by its state, delete). After an action its dialog closes with the list up to date, and the focus goes back to the row's menu, or to the table when the row has none left. An action on a user who is already gone, deleted from another tab, closes its dialog too, and the row goes.
   - Creating a user, enabling a disabled one, resetting a password and deleting ask for "Your password" in the same dialog ([re-authentication](accounts.md#roles-and-re-authentication)); a wrong one marks that field.
   - "Disable" asks for confirmation, with no password: the user's sessions end and their API keys are deleted, which enabling them does not bring back; their library stays.
   - The owner's row is marked "owner" and offers no menu: the owner changes its own password from `/account` ([accounts](accounts.md#owner-and-setup)).

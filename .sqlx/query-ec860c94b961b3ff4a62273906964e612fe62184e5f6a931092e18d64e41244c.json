@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "WITH busy AS (\n                   SELECT user_id, COUNT(*) AS leased FROM jobs\n                   WHERE state = 'leased' AND stage = ?1\n                   GROUP BY user_id\n               ),\n               -- None for the jobs of no user, which take turns as one more.\n               takers AS (SELECT id AS user_id FROM users UNION ALL SELECT NULL),\n               ranked AS (\n                   SELECT j.rowid AS job, j.priority = 'bulk' AS bulk, j.queued_at,\n                          COALESCE(b.leased, 0) + ROW_NUMBER() OVER (\n                              PARTITION BY j.user_id\n                              ORDER BY j.priority = 'bulk', j.queued_at, j.rowid\n                          ) AS turn\n                   FROM takers t\n                   -- A claim cannot take more of a user than its slots, so the\n                   -- rest of a long queue is never read.\n                   CROSS JOIN jobs j ON j.rowid IN (\n                       SELECT q.rowid FROM jobs q INDEXED BY jobs_by_turn\n                       WHERE q.state = 'queued' AND q.stage = ?1 AND q.user_id IS t.user_id\n                         AND q.run_after <= ?2\n                         -- A content whose only assets are being purged waits for\n                         -- the purge, which deletes its job, or for a new upload.\n                         AND EXISTS (\n                             SELECT 1 FROM assets a\n                             WHERE a.content_hash = q.content_hash AND a.purging = 0\n                         )\n                       ORDER BY q.priority DESC, q.queued_at, q.rowid\n                       LIMIT ?6\n                   )\n                   LEFT JOIN busy b ON b.user_id IS j.user_id\n               )\n               UPDATE jobs\n               SET state = 'leased', worker_id = ?3, lease_hash = ?4, leased_at = ?2,\n                   lease_expires_at = ?5\n               WHERE rowid IN (\n                   SELECT job FROM ranked ORDER BY bulk, turn, queued_at, job LIMIT ?6\n               )\n               RETURNING id AS \"id!: Vec<u8>\", content_hash AS \"content_hash!: Vec<u8>\",\n                         lease_expires_at AS \"lease_expires_at!: i64\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: Vec<u8>",
+        "ordinal": 0,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "content_hash!: Vec<u8>",
+        "ordinal": 1,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "content_hash"
+          }
+        }
+      },
+      {
+        "name": "lease_expires_at!: i64",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "lease_expires_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "ec860c94b961b3ff4a62273906964e612fe62184e5f6a931092e18d64e41244c"
+}

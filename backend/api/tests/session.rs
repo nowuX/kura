@@ -1181,6 +1181,9 @@ async fn re_authentication_locks_and_revocations_are_logged_without_the_password
         .with_writer(move || writer.clone())
         .with_ansi(false)
         .finish();
+    // With only one subscriber, the first thread to reach a log line decides for
+    // all whether it is logged: a test without one would silence it.
+    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     // The runtime has one thread, so it also covers the check's own task.
     let logging = tracing::subscriber::set_default(subscriber);
     let (response, _) = instance

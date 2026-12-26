@@ -26,6 +26,7 @@ The base every screen shares: technologies, navigation and routes, session, pref
 **Navigation**:
 - Desktop: a flat sidebar (collapsing to a rail of icons on medium widths, under 1024 px) with **Photos** and **Albums**, then a **Library** group (Favorites, Recently added, Archive, Trash) and, from 1.0, a **Utilities** group for rarely used screens (Shared links; later, duplicates). A group with no screens yet is not shown.
 - Phones (under 768 px): a bottom bar with three destinations, **Photos**, **Albums** and **Library**. Library opens a page listing the Library and Utilities screens. Anything added later goes into Library or Utilities, so the bar stays at three (Material guidance: 3 to 5).
+- What takes the focus with the keyboard scrolls clear of the top bar and the bottom one, never under them.
 - The logo and the name "Kura" head the sidebar; the rail shows the logo alone, and on phones both are in the top bar. The logo is also the icon of the tab.
 - Top bar: upload button, search field (1.0, `/` focuses it from anywhere), the [notifications](notifications.md) bell (1.0) and the avatar menu with Account, Administration (owner only), Keyboard shortcuts (1.0, the same dialog as `?`, [frontend-grid](frontend-grid.md)) and Log out. Account and admin never take sidebar space.
 - Upload is not a screen: the button and dropping files on a grid open a progress panel that stays visible while navigating.
@@ -47,7 +48,7 @@ The base every screen shares: technologies, navigation and routes, session, pref
 | `/search?…` | Search results, in the same grid; the viewer nests at `/search/photos/<assetId>?…` so arrows follow the results ([screens](frontend-screens.md)) | 1.0 |
 | `*` | Not found. Also shown when a route points to something that does not exist or the user cannot see (`404` or `403` from `api`), so the web never reveals whether it exists | MVP |
 
-**Preferences**: language and theme follow the browser and the system; the language is matched by the browser's base tag (`es-MX` → `es`), with `en` when none matches. A choice made in the UI is stored in `localStorage`, per device (Automatic stores nothing; where the browser blocks storage the choice lasts until the page closes), followed by the other tabs and applied without a reload, with no DB table, the same reasoning as the time zone ([data model](data-model.md#dates-and-time-zones)).
+**Preferences**: language and theme follow the browser and the system; the language is matched by the browser's base tag (`es-MX` → `es`), with `en` when none matches. A choice made in the UI is stored in `localStorage`, per device (Automatic stores nothing; where the browser blocks storage the choice lasts until the page closes), followed by the other tabs and applied without a reload, with no DB table, the same reasoning as the time zone ([data model](data-model.md#dates-and-time-zones)). Changing the language draws the app again, and the focus stays on the selector.
 
 **Forced password change** (1.0): when `GET /api/v1/me` reports `must_change_password`, a "Choose your password" screen gates the whole app before it opens SSE or fetches `/server`: current and new password, the rule, and Log out; then the user goes on to the route they were heading to. Public pages (`/s/*`) are outside the gate ([accounts](accounts.md#passwords-and-user-names)).
 

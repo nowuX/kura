@@ -314,6 +314,36 @@ async fn regenerations_take_their_own_turn() {
 }
 
 #[tokio::test]
+async fn a_claim_looks_past_the_jobs_it_cannot_take() {
+    let queue = Queue::new().await;
+    let user = queue.user("user").await;
+    for taker in [Some(user), None] {
+        // Ahead in the line: more than the claim's slots, not due yet, and one
+        // whose only asset is being purged.
+        for content in 1..=3 {
+            queue
+                .enqueue(content, taker, Priority::Interactive, T0 + 1000)
+                .await;
+        }
+        queue.enqueue(4, taker, Priority::Bulk, T0).await;
+        queue.enqueue(5, taker, Priority::Bulk, T0 + 1).await;
+        let mut connection = queue.connection().await;
+        sqlx::query("UPDATE assets SET purging = 1 WHERE content_hash = ?")
+            .bind([4; 32].as_slice())
+            .execute(&mut connection)
+            .await
+            .expect("mark for purge");
+        assert_eq!(queue.claim_contents(1, T0 + 10).await, [5], "{taker:?}");
+        for table in ["DELETE FROM jobs", "DELETE FROM assets"] {
+            sqlx::query(table)
+                .execute(&mut connection)
+                .await
+                .expect("start again");
+        }
+    }
+}
+
+#[tokio::test]
 async fn an_active_lease_is_extended_and_an_expired_one_is_refused() {
     let queue = Queue::new().await;
     queue.enqueue(1, None, Priority::Bulk, T0).await;

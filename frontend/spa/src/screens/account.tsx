@@ -10,6 +10,7 @@ import {
   meOptions,
 } from "@/api/@tanstack/react-query.gen";
 import { Badge } from "@/components/badge";
+import { Checkbox } from "@/components/checkbox";
 import { CurrentPasswordField } from "@/components/current-password-field";
 import { LanguageSelector } from "@/components/language-selector";
 import { NewPasswordField } from "@/components/new-password-field";
@@ -153,16 +154,13 @@ function RevokeKeys() {
   ).length;
   return (
     <div className="grid gap-1 text-sm">
-      <label className="flex items-center gap-2">
-        <input
-          type="checkbox"
-          name="revoke_keys"
-          aria-describedby={hint}
-          className="size-4 accent-primary"
-        />
-        {m.revoke_keys()}
-      </label>
-      <p id={hint} className="pl-6 text-muted-foreground empty:hidden">
+      <Checkbox
+        label={m.revoke_keys()}
+        name="revoke_keys"
+        aria-describedby={hint}
+      />
+      {/* Its line is kept, so the page does not move when the count comes. */}
+      <p id={hint} className="min-h-5 pl-6 text-muted-foreground">
         {count !== undefined && m.key_count({ count })}
       </p>
     </div>

@@ -22,6 +22,8 @@ export interface Instance {
 }
 
 interface Fixtures {
+  /** The host of its address, which the browser must find on this machine. */
+  host: string;
   /** Not set up yet. */
   instance: Instance;
   /** The address of an instance with `OWNER`, whom no browser has signed in. */
@@ -29,13 +31,13 @@ interface Fixtures {
 }
 
 export const test = base.extend<Fixtures>({
-  // biome-ignore lint/correctness/noEmptyPattern: Playwright reads the fixtures from the pattern
-  instance: async ({}, use) => {
+  host: ["localhost", { option: true }],
+  instance: async ({ host }, use) => {
     const folder = await mkdtemp(join(tmpdir(), "kura-e2e-"));
     let api: ChildProcess | undefined;
     let codec: ChildProcess | undefined;
     try {
-      const { config, url } = await writeConfig(folder);
+      const { config, url } = await writeConfig(folder, host);
       api = start("api", config.api);
       const [setupCode] = await Promise.all([
         output(api, /\b[0-9a-f]{32}\b/),
@@ -53,7 +55,8 @@ export const test = base.extend<Fixtures>({
   },
   kura: async ({ instance, playwright }, use) => {
     const request = await playwright.request.newContext();
-    const answer = await request.post(`${instance.url}/api/v1/setup`, {
+    const { port } = new URL(instance.url);
+    const answer = await request.post(`http://localhost:${port}/api/v1/setup`, {
       headers: { origin: instance.url },
       data: { code: instance.setupCode, ...OWNER },
     });
@@ -86,10 +89,10 @@ export function photos(page: Page) {
   return page.getByRole("heading", { name: "Photos" });
 }
 
-async function writeConfig(folder: string) {
+async function writeConfig(folder: string, host: string) {
   const path = (name: string) => JSON.stringify(join(folder, name));
   const port = await freePort();
-  const url = `http://localhost:${port}`;
+  const url = `http://${host}:${port}`;
   const config = {
     api: join(folder, "api.toml"),
     codec: join(folder, "codec.toml"),

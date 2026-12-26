@@ -3,15 +3,19 @@
 //! password, unlocking sign-in, and each user's library kept apart.
 
 use std::{
+    fs::File,
+    future::poll_fn,
     net::Ipv4Addr,
     path::{Path, PathBuf},
+    pin::pin,
+    task::Poll,
     time::{Duration, Instant},
 };
 
 use api::{
     accounts::{auth::now_ms, token::Secret},
     app::{AppState, Settings, router},
-    background,
+    background, ingest,
     openapi::ApiDoc,
     repository::{AdminError, NewSession, NewUser, Repository, Requester, Revoke},
 };
@@ -55,17 +59,7 @@ impl Instance {
     async fn with(upload_limits: UploadLimits) -> Self {
         let data = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("admin-{}", Id::generate()));
         let repository = Repository::open(&data).await.expect("open the database");
-        let settings = Settings {
-            public_url: PublicUrl::parse(ORIGIN).expect("public_url"),
-            // The router's peer without a connection, so tests can pick the
-            // client's address with `X-Forwarded-For`.
-            trusted_proxies: vec![Ipv4Addr::UNSPECIFIED.into()],
-            upload_limits,
-            limits: Limits::default(),
-            trash_retention_days: DEFAULT_TRASH_RETENTION_DAYS,
-            web_dir: "no SPA build".into(),
-        };
-        let state = AppState::new(repository, Store::new(data.clone()), settings, None);
+        let state = app(repository, &data, upload_limits);
         let hash = state.hasher().hash(PASSWORD).await.expect("hash");
         let owner = Id::generate();
         state
@@ -90,6 +84,16 @@ impl Instance {
         instance
     }
 
+    /// Starts `api` again on the same data, once the previous one ended.
+    async fn restart(&mut self) {
+        self.state.repository().close().await;
+        let repository = Repository::open(&self.data).await.expect("open again");
+        ingest::empty_staging(self.state.store())
+            .await
+            .expect("empty staging, as api does when it starts");
+        self.state = app(repository, &self.data, UploadLimits::default());
+    }
+
     /// A session of `user_id` last used `age_ms` ago: its id and cookie.
     async fn session_of(&self, user_id: Id, age_ms: i64) -> (Id, String) {
         let secret = Secret::generate();
@@ -110,6 +114,62 @@ impl Instance {
             .await
             .expect("create a session");
         (id, format!("__Host-kura_session={}", secret.expose()))
+    }
+
+    /// Stores `assets` photos of `user`, `0.jpg` on, each with its number as
+    /// its bytes, and the album "Trip" with them all.
+    async fn insert_library(&self, user: Id, assets: usize) {
+        let mut database = self.database().await;
+        let folder = format!("library/{user}/2024/2024-06-15");
+        std::fs::create_dir_all(self.data.join(&folder)).expect("create it");
+        for number in 0..assets {
+            let file = self.data.join(format!("{folder}/{number}.jpg"));
+            std::fs::write(file, number.to_string()).expect("write it");
+        }
+        let last = i64::try_from(assets).expect("small") - 1;
+        sqlx::query(
+            "INSERT INTO contents (hash, format)
+             WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+             SELECT CAST(printf('%032d', i) AS BLOB), 'jpeg' FROM n",
+        )
+        .bind(last)
+        .execute(&mut database)
+        .await
+        .expect("insert the contents");
+        sqlx::query(
+            "INSERT INTO assets (id, user_id, content_hash, key, file_name, search_text, size,
+                                 width, height, uploaded_at, captured_at, captured_at_file)
+             WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+             SELECT randomblob(16), ?, CAST(printf('%032d', i) AS BLOB), ? || '/' || i || '.jpg',
+                    i || '.jpg', '', 1, 1, 1, 0, '2024-06-15T00:00:00.000',
+                    '2024-06-15T00:00:00.000'
+             FROM n",
+        )
+        .bind(last)
+        .bind(user.as_bytes().as_slice())
+        .bind(&folder)
+        .execute(&mut database)
+        .await
+        .expect("insert the assets");
+        let album = Id::generate();
+        sqlx::query(
+            "INSERT INTO albums (id, user_id, name, name_key, created_at, changed_at)
+             VALUES (?, ?, 'Trip', 'trip', 0, 0)",
+        )
+        .bind(album.as_bytes().as_slice())
+        .bind(user.as_bytes().as_slice())
+        .execute(&mut database)
+        .await
+        .expect("insert the album");
+        sqlx::query(
+            "INSERT INTO album_entries (album_id, asset_id, added_at)
+             SELECT ?, id, 0 FROM assets WHERE user_id = ?",
+        )
+        .bind(album.as_bytes().as_slice())
+        .bind(user.as_bytes().as_slice())
+        .execute(&mut database)
+        .await
+        .expect("fill the album");
     }
 
     /// Stores a user who cannot sign in, in that state.
@@ -347,6 +407,44 @@ impl Instance {
         .expect("the pass ends");
     }
 
+    /// Ends `api` as `end` says as soon as `reached` holds during a purge pass.
+    async fn end_purge_when(&self, end: End, reached: impl Fn() -> bool) {
+        let mut pass = pin!(background::purge(self.state.clone()));
+        // Asked again each time the pass goes on.
+        let reached = poll_fn(|_| {
+            if reached() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        });
+        let ending = async {
+            tokio::select! {
+                biased;
+                () = reached => {}
+                () = &mut pass => panic!("the pass ended first"),
+            }
+            if end == End::Stopped {
+                self.state.stop();
+                pass.await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(60), ending)
+            .await
+            .expect("the pass gets there");
+    }
+
+    /// Waits until the background loop has left only the owner.
+    async fn until_only_the_owner(&self) {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while self.user_count().await > 1 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("deleted without waiting for another retry");
+    }
+
     async fn count(&self, table: &str) -> i64 {
         let query = format!("SELECT COUNT(*) FROM {table}");
         sqlx::query_scalar(sqlx::AssertSqlSafe(query))
@@ -401,6 +499,30 @@ impl Instance {
         }
         ids
     }
+}
+
+/// How `api` ends in the middle of a pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    /// On `SIGTERM`: the pass sees it and leaves the rest.
+    Stopped,
+    /// Killed: nothing after that point runs.
+    Killed,
+}
+
+/// `api` over that data folder.
+fn app(repository: Repository, data: &Path, upload_limits: UploadLimits) -> AppState {
+    let settings = Settings {
+        public_url: PublicUrl::parse(ORIGIN).expect("public_url"),
+        // The router's peer without a connection, so tests can pick the
+        // client's address with `X-Forwarded-For`.
+        trusted_proxies: vec![Ipv4Addr::UNSPECIFIED.into()],
+        upload_limits,
+        limits: Limits::default(),
+        trash_retention_days: DEFAULT_TRASH_RETENTION_DAYS,
+        web_dir: "no SPA build".into(),
+    };
+    AppState::new(repository, Store::new(data.to_owned()), settings, None)
 }
 
 fn post(client: &str, cookie: &str, path: &str, body: &Value) -> Request<Body> {
@@ -1553,8 +1675,9 @@ async fn deleting_a_user_ends_their_access_at_once_and_removes_everything_after(
     let session = instance.ana().await;
     let key = instance.anas_key().await;
     let shared = fixture("full-exif.jpg");
-    let olgas = instance.upload(&olga, "olga.jpg", &shared).await;
+    // Hers first, so the content's job is hers.
     instance.upload(&session, "ana.jpg", &shared).await;
+    let olgas = instance.upload(&olga, "olga.jpg", &shared).await;
     let trashed = instance
         .upload(&session, "trashed.jpg", &fixture("plain.jpg"))
         .await;
@@ -1605,6 +1728,12 @@ async fn deleting_a_user_ends_their_access_at_once_and_removes_everything_after(
     for table in ["assets", "contents", "jobs"] {
         assert_eq!(instance.count(table).await, 1, "the owner's {table}");
     }
+    let nobodys = instance.count("jobs WHERE user_id IS NULL").await;
+    assert_eq!(nobodys, 1, "the job goes on without her");
+    assert!(
+        !instance.data.join("exports").exists(),
+        "no backup was asked for"
+    );
     for table in ["albums", "album_entries"] {
         assert_eq!(instance.count(table).await, 0, "{table}");
     }
@@ -2029,37 +2158,7 @@ async fn a_library_of_several_pages_is_backed_up_whole() {
     const ASSETS: usize = 2001;
     let instance = Instance::new().await;
     let ana = instance.insert_user("ana", "active").await;
-    let mut database = instance.database().await;
-    let folder = format!("library/{ana}/2024/2024-06-15");
-    std::fs::create_dir_all(instance.data.join(&folder)).expect("create it");
-    for number in 0..ASSETS {
-        let file = instance.data.join(format!("{folder}/{number}.jpg"));
-        std::fs::write(file, number.to_string()).expect("write it");
-    }
-    let last = i64::try_from(ASSETS).expect("small") - 1;
-    sqlx::query(
-        "INSERT INTO contents (hash, format)
-         WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
-         SELECT CAST(printf('%032d', i) AS BLOB), 'jpeg' FROM n",
-    )
-    .bind(last)
-    .execute(&mut database)
-    .await
-    .expect("insert the contents");
-    sqlx::query(
-        "INSERT INTO assets (id, user_id, content_hash, key, file_name, search_text, size, width,
-                             height, uploaded_at, captured_at, captured_at_file)
-         WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
-         SELECT randomblob(16), ?, CAST(printf('%032d', i) AS BLOB), ? || '/' || i || '.jpg',
-                i || '.jpg', '', 1, 1, 1, 0, '2024-06-15T00:00:00.000', '2024-06-15T00:00:00.000'
-         FROM n",
-    )
-    .bind(last)
-    .bind(ana.as_bytes().as_slice())
-    .bind(&folder)
-    .execute(&mut database)
-    .await
-    .expect("insert the assets");
+    instance.insert_library(ana, ASSETS).await;
     let backup = instance.delete_with_backup(&ana.to_string()).await;
     instance.purge().await;
     assert_eq!(instance.user_count().await, 1);
@@ -2092,4 +2191,190 @@ async fn a_stopping_instance_leaves_the_backup_for_the_next_start() {
     assert_eq!(instance.count("assets WHERE purging = 0").await, 1);
     assert_eq!(instance.user_count().await, 2);
     assert_eq!(instance.files("staging").await, [""; 0]);
+}
+
+#[tokio::test]
+async fn a_backup_and_a_purge_cut_short_end_well_after_a_restart() {
+    // More than a page of the backup, and than a batch of the purge.
+    const ASSETS: usize = 1001;
+    for end in [End::Stopped, End::Killed] {
+        let mut instance = Instance::new().await;
+        let ana = instance.insert_user("ana", "active").await;
+        instance.insert_library(ana, ASSETS).await;
+        let originals = instance.data.join(format!("library/{ana}"));
+        let folder = instance.delete_with_backup(&ana.to_string()).await;
+        let (links, complete) = (folder.join("library"), folder.join("user.json"));
+
+        // During the backup.
+        instance
+            .end_purge_when(end, || links.exists() && !files_in(&links).is_empty())
+            .await;
+        assert!(!complete.exists(), "{end:?}: cut short");
+        assert_eq!(files_in(&originals).len(), ASSETS, "{end:?}: all in place");
+        for table in ["assets WHERE purging = 0", "album_entries"] {
+            let left = usize::try_from(instance.count(table).await).expect("a count");
+            assert_eq!(left, ASSETS, "{end:?}: {table}");
+        }
+
+        // During the purge, at its first original.
+        instance.restart().await;
+        instance
+            .end_purge_when(end, || files_in(&originals).len() < ASSETS)
+            .await;
+        let written = std::fs::read(&complete).expect("complete before any original goes");
+        let rows = usize::try_from(instance.count("assets").await).expect("a count");
+        let gone = ASSETS - files_in(&originals).len();
+        match end {
+            // The batch under way ends, and no other one starts.
+            End::Stopped => assert_eq!((gone, rows), (100, ASSETS - 100), "{end:?}"),
+            // The originals of the batch go before its rows: one or, on a
+            // busy machine, a few of them.
+            End::Killed => {
+                assert!((1..=100).contains(&gone), "{end:?}: {gone} gone");
+                assert_eq!(rows, ASSETS, "{end:?}: {gone} gone");
+            }
+        }
+        assert_eq!(instance.user("ana").await["state"], "deleting");
+
+        instance.restart().await;
+        let passes = tokio::spawn(background::run(instance.state.clone()));
+        instance.until_only_the_owner().await;
+        instance.state.stop();
+        passes.await.expect("the background loop");
+        for table in ["assets", "contents", "albums"] {
+            assert_eq!(instance.count(table).await, 0, "{end:?}: {table}");
+        }
+        for prefix in ["library", "staging"] {
+            assert_eq!(instance.files(prefix).await, [""; 0], "{end:?}: {prefix}");
+        }
+        let kept = std::fs::read(&complete).expect("read");
+        assert_eq!(kept, written, "{end:?}: written once");
+        let mut expected: Vec<String> = (0..ASSETS)
+            .map(|number| format!("library/2024/2024-06-15/{number}.jpg"))
+            .collect();
+        expected.sort();
+        let record = record(&folder);
+        assert_eq!(
+            record["albums"],
+            json!([{ "name": "Trip", "assets": expected }])
+        );
+        assert_eq!(record["assets"].as_array().map(Vec::len), Some(ASSETS));
+        for path in &expected {
+            let number = std::fs::read_to_string(folder.join(path)).expect("a photo");
+            assert!(path.ends_with(&format!("/{number}.jpg")), "{path}");
+        }
+        expected.push("user.json".to_owned());
+        assert_eq!(files_in(&folder), expected, "{end:?}");
+        let exports = std::fs::read_dir(instance.data.join("exports")).expect("exports");
+        assert_eq!(exports.count(), 1, "{end:?}: one folder");
+    }
+}
+
+#[tokio::test]
+async fn a_failed_backup_is_logged_and_tried_again_by_itself() {
+    const FAILED: &str = "the backup of a user failed";
+    let instance = Instance::new().await;
+    let session = instance.ana().await;
+    let photo = instance
+        .upload(&session, "a.jpg", &fixture("plain.jpg"))
+        .await;
+    let trip = json!({ "name": "Trip" });
+    let (_, album) = instance.post(&session, "/api/v1/albums", &trip).await;
+    let add = json!({ "ids": [photo], "action": "album_add", "album": album["id"] });
+    let (status, body) = instance.post(&session, "/api/v1/assets/bulk", &add).await;
+    assert!(status.is_success(), "{body}");
+    let id = instance.id_of("Ana").await;
+    let originals = instance.files("library").await;
+    // A file where the folder of the backups goes.
+    let in_the_way = instance.data.join("exports");
+    std::fs::write(&in_the_way, b"in the way").expect("write it");
+
+    let log = instance.data.join("log");
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(File::create(&log).expect("create the log"))
+        .with_ansi(false)
+        .finish();
+    // With only one subscriber, the first thread to reach a log line decides for
+    // all whether it is logged: a test without one would silence it.
+    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    // The runtime has one thread, so it also covers the background loop.
+    let _logging = tracing::subscriber::set_default(subscriber);
+    let logged = || std::fs::read_to_string(&log).expect("read the log");
+    let passes = tokio::spawn(background::run(instance.state.clone()));
+    let folder = instance.delete_with_backup(&id).await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !logged().contains(FAILED) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("it fails and says so");
+    // One more, which waits for the loop's own to end.
+    instance.purge().await;
+    let line = logged();
+    let line = line.lines().find(|line| line.contains(FAILED));
+    let line = line.expect("the failure");
+    for part in ["ERROR", &format!("user_id={id}"), "folder=\"exports/"] {
+        assert!(line.contains(part), "{part}: {line}");
+    }
+    assert_eq!(instance.user("Ana").await["state"], "deleting");
+    assert_eq!(instance.files("library").await, originals);
+    for table in ["assets WHERE purging = 0", "albums", "album_entries"] {
+        assert_eq!(instance.count(table).await, 1, "{table}");
+    }
+
+    std::fs::remove_file(&in_the_way).expect("out of the way");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(instance.user_count().await, 2, "not before its minute");
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(60)).await;
+    tokio::time::resume();
+    instance.until_only_the_owner().await;
+    instance.state.stop();
+    passes.await.expect("the background loop");
+    let inside = originals[0].replace(&format!("library/{id}/"), "library/");
+    assert_eq!(files_in(&folder), [inside.as_str(), "user.json"]);
+    assert_eq!(
+        record(&folder)["albums"],
+        json!([{ "name": "Trip", "assets": [inside] }])
+    );
+    assert_eq!(instance.files("library").await, [""; 0]);
+}
+
+#[tokio::test]
+async fn a_backups_record_is_the_example_of_the_spec() {
+    let spec = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../design/deletion.md");
+    let spec = std::fs::read_to_string(spec).expect("the spec");
+    let (_, example) = spec.split_once("```json").expect("an example");
+    let (example, _) = example.split_once("```").expect("its end");
+    let photo = fixture("full-exif.jpg");
+    let hash = blake3::hash(&photo).to_hex();
+    let example = example.replace("<BLAKE3, hex>", &hash);
+    let example: Value = serde_json::from_str(&example).expect("valid JSON");
+
+    let instance = Instance::new().await;
+    let session = instance.ana().await;
+    let asset = instance.upload(&session, "IMG_0001.jpg", &photo).await;
+    let trip = json!({ "name": "Trip" });
+    let (_, album) = instance.post(&session, "/api/v1/albums", &trip).await;
+    let add = json!({ "ids": [asset], "action": "album_add", "album": album["id"] });
+    let (status, body) = instance.post(&session, "/api/v1/assets/bulk", &add).await;
+    assert!(status.is_success(), "{body}");
+    // The fixture's date, but for its seconds.
+    let changed = sqlx::query(
+        "UPDATE assets SET captured_at = '2024-06-15T14:30:00.000',
+                           captured_at_file = '2024-06-15T14:30:00.000'
+         WHERE capture_offset = 7200 AND capture_offset_file = 7200",
+    )
+    .execute(&mut instance.database().await)
+    .await
+    .expect("the example's date");
+    assert_eq!(changed.rows_affected(), 1, "the offset is the file's");
+    let folder = instance
+        .delete_with_backup(&instance.id_of("Ana").await)
+        .await;
+    instance.purge().await;
+    assert_eq!(record(&folder), example);
+    let path = example["assets"][0]["path"].as_str().expect("a path");
+    assert_eq!(files_in(&folder), [path, "user.json"]);
 }

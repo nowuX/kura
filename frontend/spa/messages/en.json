@@ -304,5 +304,16 @@
   "user_deleting": "Deleting",
   "sign_in_locked": "Sign-in locked",
   "last_use": "Last use",
-  "never": "never"
+  "never": "never",
+  "user_menu": "Actions for {name}",
+  "disable": "Disable",
+  "disable_confirm": "Disable «{name}»?",
+  "disable_detail": "Their sessions will end and their API keys will be deleted. Enabling them later does not bring the keys back. Their library stays.",
+  "enable": "Enable",
+  "enable_user": "Enable «{name}»",
+  "reset_password": "Reset password",
+  "reset_password_of": "Reset the password of «{name}»",
+  "reset_password_note": "Their sessions will end.",
+  "unlock_sign_in": "Unlock sign-in",
+  "unlock_sign_in_of": "Unlock the sign-in of «{name}»"
 }

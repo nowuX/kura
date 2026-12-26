@@ -1,13 +1,15 @@
-import { useSyncExternalStore } from "react";
+import { type Ref, useSyncExternalStore } from "react";
 import { m } from "@/paraglide/messages";
 import type { Preference } from "@/preferences/preference";
 
 /** Stores a choice on this device; Automatic stores nothing. */
 export function PreferenceSelect<Choice extends string>({
+  ref,
   preference,
   label,
   options,
 }: {
+  ref?: Ref<HTMLSelectElement>;
   preference: Preference<Choice>;
   label: string;
   options: readonly { choice: Choice; name: string; lang?: string }[];
@@ -15,6 +17,7 @@ export function PreferenceSelect<Choice extends string>({
   const current = useSyncExternalStore(preference.subscribe, preference.get);
   return (
     <select
+      ref={ref}
       aria-label={label}
       value={current ?? ""}
       onChange={({ target: { value } }) =>

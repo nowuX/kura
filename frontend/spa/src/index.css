@@ -114,4 +114,10 @@
   .dark {
     @apply bg-background text-foreground;
   }
+
+  /* What takes the focus scrolls clear of the top bar and, on phones, of the
+     bottom one (shell/frame.tsx). */
+  main :is(a, button, input, select, textarea, [tabindex]) {
+    scroll-margin-block: 4rem calc(4rem + env(safe-area-inset-bottom));
+  }
 }

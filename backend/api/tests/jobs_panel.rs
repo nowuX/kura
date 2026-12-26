@@ -2,6 +2,8 @@
 //! in progress, the failed ones, retrying them, and reprocessing everything.
 
 use std::{
+    collections::BTreeSet,
+    fmt::Write as _,
     fs,
     path::{Path, PathBuf},
     time::Duration,
@@ -19,7 +21,9 @@ use common::{
     config::{DEFAULT_TRASH_RETENTION_DAYS, Limits, PublicUrl, UploadLimits, WorkerToken},
     id::Id,
     storage::Store,
+    worker::{CodecResult, DerivedFormat, LEASE_HEADER, PREVIEW_PART, RESULT_PART, THUMB_PART},
 };
+use futures_util::StreamExt;
 use http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
@@ -249,6 +253,42 @@ impl Instance {
         workers::router(self.state.clone(), &token)
     }
 
+    /// The derived files on the disk, checking that they are exactly the ones
+    /// the contents use.
+    async fn derived(&self) -> BTreeSet<String> {
+        let used: Vec<String> = sqlx::query_scalar(
+            "SELECT thumb_key FROM contents WHERE thumb_key IS NOT NULL
+             UNION SELECT preview_key FROM contents WHERE preview_key IS NOT NULL",
+        )
+        .fetch_all(&mut self.database().await)
+        .await
+        .expect("read the keys");
+        let files: BTreeSet<String> = self
+            .state
+            .store()
+            .list("derived")
+            .map(|key| key.expect("list").to_string())
+            .collect()
+            .await;
+        assert_eq!(files, BTreeSet::from_iter(used), "no more and no less");
+        files
+    }
+
+    /// The states of the assets in the timeline's only month.
+    async fn asset_states(&self) -> Vec<String> {
+        let request = Request::get("/api/v1/timeline/buckets/2024-06")
+            .header(header::COOKIE, &self.cookie)
+            .body(Body::empty())
+            .expect("request");
+        let (status, page) = send(router(self.state.clone()), request).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let items = page["items"].as_array().expect("items");
+        items
+            .iter()
+            .map(|item| item["state"].as_str().expect("a state").to_owned())
+            .collect()
+    }
+
     /// The panel once it lists `count` workers.
     async fn panel_with_workers(&self, count: usize) -> Value {
         tokio::time::timeout(SOON, async {
@@ -302,6 +342,38 @@ fn claim(worker_id: &str, slots: u32) -> Request<Body> {
         .body(Body::from(
             json!({ "worker_id": worker_id, "slots": slots }).to_string(),
         ))
+        .expect("request")
+}
+
+/// A claimed job's result, with these bytes as its thumbnail and its preview.
+fn result(job: &Value, thumb: &str, preview: &str) -> Request<Body> {
+    let payload = CodecResult {
+        thumbhash: vec![1, 2, 3, 4, 5],
+        camera: None,
+        thumb: DerivedFormat::Webp,
+        preview: DerivedFormat::Avif,
+    };
+    let payload = serde_json::to_string(&payload).expect("json");
+    let parts = [
+        (RESULT_PART, payload.as_str()),
+        (THUMB_PART, thumb),
+        (PREVIEW_PART, preview),
+    ];
+    let mut body = String::new();
+    for (name, bytes) in parts {
+        write!(
+            body,
+            "--b\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{bytes}\r\n"
+        )
+        .expect("a String takes it");
+    }
+    body += "--b--\r\n";
+    let id = job["id"].as_str().expect("an id");
+    Request::post(format!("/internal/v1/jobs/{id}/result"))
+        .header(header::CONTENT_TYPE, "multipart/form-data; boundary=b")
+        .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+        .header(LEASE_HEADER, job["lease"].as_str().expect("a lease"))
+        .body(Body::from(body))
         .expect("request")
 }
 
@@ -705,6 +777,61 @@ async fn an_asset_stays_ready_while_it_is_reprocessed_and_if_that_fails() {
         assert_eq!(status, StatusCode::OK, "{page}");
         assert_eq!(page["items"][0]["state"], "ready", "{change}: {page}");
         assert_eq!(page["items"][0]["v"], "abc", "{change}: {page}");
+    }
+}
+
+#[tokio::test]
+async fn reprocessing_replaces_every_derived_file_and_deletes_only_the_unused_ones() {
+    let instance = Instance::new().await;
+    let api = instance.worker_api();
+    for content in 1..=3 {
+        instance.content(content, "jpeg").await;
+        let name = format!("{content}.jpg");
+        instance.asset(content, instance.owner, &name, 0).await;
+    }
+    // By content, its thumbnail and its preview after each round: some are
+    // shared, some stay the same, and some move from one content to another.
+    let rounds = [
+        [("a", "p"), ("a", "q"), ("b", "r")],
+        [("c", "p"), ("a", "s"), ("a", "r")],
+        [("d", "t"), ("d", "t"), ("d", "t")],
+    ];
+    for (round, files) in rounds.into_iter().enumerate() {
+        let (status, body) = instance.reprocess(PASSWORD).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        let (_, late) = send(api.clone(), claim("late", 1)).await;
+        // Again, so that job's lease is lost.
+        let (status, body) = instance.reprocess(PASSWORD).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        let before = instance.derived().await;
+        let (status, _) = send(api.clone(), result(&late["jobs"][0], "late", "late")).await;
+        assert_eq!(status, StatusCode::CONFLICT, "round {round}");
+        assert_eq!(instance.derived().await, before, "it leaves nothing");
+
+        // Queued together, they are claimed in the order of their contents.
+        for (thumb, preview) in files {
+            if round > 0 {
+                assert_eq!(instance.asset_states().await, ["ready"; 3], "{round}");
+            }
+            let (status, claimed) = send(api.clone(), claim("w", 1)).await;
+            assert_eq!(status, StatusCode::OK, "{claimed}");
+            let (status, _) = send(api.clone(), result(&claimed["jobs"][0], thumb, preview)).await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "round {round}");
+            instance.derived().await;
+        }
+        assert_eq!(instance.asset_states().await, ["ready"; 3], "{round}");
+        let mut expected = BTreeSet::new();
+        for (thumb, preview) in files {
+            for (kind, bytes, extension) in
+                [("thumbs", thumb, "webp"), ("previews", preview, "avif")]
+            {
+                let hash = blake3::hash(bytes.as_bytes()).to_hex();
+                expected.insert(format!("derived/{kind}/{}/{hash}.{extension}", &hash[..2]));
+            }
+        }
+        assert_eq!(instance.derived().await, expected, "round {round}");
+        let counts = &instance.panel().await["counts"];
+        assert_eq!(counts["queued"], 0, "round {round}: all done");
     }
 }
 

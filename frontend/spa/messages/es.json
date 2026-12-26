@@ -304,5 +304,16 @@
   "user_deleting": "Eliminando",
   "sign_in_locked": "Inicio de sesión bloqueado",
   "last_use": "Último uso",
-  "never": "nunca"
+  "never": "nunca",
+  "user_menu": "Acciones para {name}",
+  "disable": "Desactivar",
+  "disable_confirm": "¿Desactivar a «{name}»?",
+  "disable_detail": "Sus sesiones se cerrarán y sus claves de API se eliminarán. Volver a activar la cuenta no recupera las claves. Su biblioteca se conserva.",
+  "enable": "Activar",
+  "enable_user": "Activar a «{name}»",
+  "reset_password": "Restablecer contraseña",
+  "reset_password_of": "Restablecer la contraseña de «{name}»",
+  "reset_password_note": "Sus sesiones se cerrarán.",
+  "unlock_sign_in": "Desbloquear inicio de sesión",
+  "unlock_sign_in_of": "Desbloquear el inicio de sesión de «{name}»"
 }

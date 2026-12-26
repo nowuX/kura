@@ -35,8 +35,8 @@ docker compose logs api
 ```
 
 - `data/` must be on a local disk: the database refuses a network share. To keep it
-  elsewhere, change `./data` in both services of `compose.yaml`; `library/`, `staging/` and
-  `derived/` must stay in the same filesystem.
+  elsewhere, change `./data` in both services of `compose.yaml`; `library/`, `staging/`,
+  `derived/` and `exports/` must stay in the same filesystem, none of them a mount of its own.
 - A forgotten owner password: `docker compose exec api api reset-owner-password`.
 
 ## Upgrade
@@ -67,6 +67,23 @@ docker compose start api
 ```
 
 Originals uploaded after that copy have no row in it, and Kura does not show them.
+
+## Backups of deleted users
+
+Deleting a user with a backup leaves it in `data/exports/<user id>-<date>/`, which the web and
+the log show as `/data/exports/…`: their originals in `library/`, and `user.json` with their
+albums, favorites and dates. `user.json` is written last, so without it the backup is not
+complete. One that fails, for example with the disk full, is tried again every minute, and until
+it is complete nothing of the user is deleted; `docker compose logs api` says why.
+
+Kura never reads or deletes a backup. While it is there, the user's photos and videos still take
+their space. To free it, once the user is gone from the list of users, copy the folder elsewhere if
+you want to keep it, and delete it:
+
+```sh
+sudo ls data/exports
+sudo rm -r data/exports/<user id>-<date>
+```
 
 ## Reverse proxy
 
