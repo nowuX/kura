@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use sqlx::{Sqlite, SqliteConnection, Transaction, pool::PoolConnection};
 use tokio::sync::futures::Notified;
 
-use common::{id::Id, storage::Key};
+use common::{id::Id, metadata::Format, storage::Key};
 
 use super::{
     AdminError, Repository, Requester,
@@ -458,10 +458,10 @@ impl ResultWriter {
         let id = job_id.as_bytes().as_slice();
         let lease_hash = lease_hash.as_slice();
         let mut transaction = sqlx::Connection::begin_with(&mut *self.0, "BEGIN IMMEDIATE").await?;
-        let content_hash = sqlx::query_scalar!(
-            "SELECT content_hash FROM jobs
+        let job = sqlx::query!(
+            r#"SELECT content_hash, leased_at AS "leased_at!" FROM jobs
              JOIN contents ON contents.hash = jobs.content_hash
-             WHERE id = ?1 AND state = 'leased' AND lease_hash = ?2 AND lease_expires_at > ?3",
+             WHERE id = ?1 AND state = 'leased' AND lease_hash = ?2 AND lease_expires_at > ?3"#,
             id,
             lease_hash,
             now,
@@ -472,7 +472,8 @@ impl ResultWriter {
         Ok(LeasedJob {
             transaction,
             id: job_id,
-            content_hash,
+            content_hash: job.content_hash,
+            leased_at: job.leased_at,
             now,
         })
     }
@@ -484,6 +485,8 @@ pub struct LeasedJob<'w> {
     transaction: Transaction<'w, Sqlite>,
     id: Id,
     content_hash: Vec<u8>,
+    /// Unix milliseconds.
+    leased_at: i64,
     /// When its result arrived, Unix milliseconds.
     now: i64,
 }
@@ -501,6 +504,9 @@ pub struct CodecOutcome<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredResult {
     pub content_hash: [u8; 32],
+    pub format: Format,
+    /// When its job was claimed, Unix milliseconds.
+    pub leased_at: i64,
     /// The content's previous derived files that no content references any
     /// more, for the caller to delete before letting the writer go.
     pub replaced: Vec<Key>,
@@ -546,7 +552,8 @@ impl LeasedJob<'_> {
         sqlx::query!("DELETE FROM jobs WHERE id = ?", id)
             .execute(&mut *self.transaction)
             .await?;
-        let ended = if format_from(&previous.format)?.is_video() {
+        let format = format_from(&previous.format)?;
+        let ended = if format.is_video() {
             Ended::VideoProcessed
         } else {
             Ended::PhotoProcessed
@@ -555,6 +562,8 @@ impl LeasedJob<'_> {
         self.transaction.commit().await?;
         Ok(StoredResult {
             content_hash: hash_from(&self.content_hash)?,
+            format,
+            leased_at: self.leased_at,
             replaced,
         })
     }

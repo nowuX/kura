@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Page } from "@playwright/test";
-import type { FailedJob, Jobs } from "../src/api/types.gen";
+import type { FailedJob, Jobs, QueuedJob } from "../src/api/types.gen";
 import { catalog } from "./catalog";
 import {
   COMMON,
@@ -34,6 +34,9 @@ const count = (page: Page, state: string) =>
     .getByRole("definition")
     .first();
 const dialog = (page: Page) => page.getByRole("dialog");
+const show = (page: Page, view: string) =>
+  page.getByRole("button", { name: view, exact: true }).click();
+const speed = (page: Page) => page.getByRole("main").locator("dl > div");
 
 /** Signs in without the form, on the jobs screen. */
 async function openJobs(page: Page, kura: string) {
@@ -54,6 +57,14 @@ const failed = (id: string, rest: Partial<FailedJob> = {}): FailedJob => ({
   ...rest,
 });
 
+const queued = (id: string, rest: Partial<QueuedJob> = {}): QueuedJob => ({
+  id,
+  file_name: `${id}.jpg`,
+  type: "photo",
+  retry_in_ms: null,
+  ...rest,
+});
+
 /** An answer of `api`, with nothing going on unless told. */
 const answered = ({ counts, ...rest }: Answer = {}): Jobs => ({
   counts: {
@@ -65,8 +76,15 @@ const answered = ({ counts, ...rest }: Answer = {}): Jobs => ({
   },
   workers: [{ id: "nas-1", free_slots: 4, leased: 0 }],
   leased: [],
+  queued: [],
   failed: [],
   history: [],
+  speed: {
+    files_per_second: null,
+    average_ms: null,
+    photo_average_ms: null,
+    video_average_ms: null,
+  },
   ...rest,
 });
 type Answer = Partial<Omit<Jobs, "counts">> & {
@@ -122,6 +140,13 @@ test("an upload that fails shows up, and goes back to the queue, without reloadi
   await expect(row).toHaveCount(1, { timeout: 15_000 });
   await expect(row).toContainText("broken.webpPhoto · 3 attempts");
   await expect(row.locator("p").last()).toHaveText(/\w+/);
+  // The other one alone was processed.
+  await expect(section(page, "Queue")).toContainText("Nothing to process.");
+  await expect(speed(page)).toHaveText([
+    /^Speed in the last minute[\d.]+ files\/s$/,
+    /^Average of the last 100[\d.]+s per file$/,
+  ]);
+  await show(page, "7 days");
   await expect(count(page, "Failed")).toHaveText("1");
   // Its earlier attempts do not count.
   const week = section(page, "Last 7 days");
@@ -139,13 +164,14 @@ test("an upload that fails shows up, and goes back to the queue, without reloadi
   await expect(count(page, "Failed")).toHaveText("0");
   // It fails again, and waits for its second attempt.
   await expect(count(page, "Queued")).toHaveText("1", { timeout: 15_000 });
-  await expect(section(page, "In progress")).toContainText(
-    "No jobs in progress.",
-  );
+  await show(page, "Live");
+  await expect(rows(page, "Queue")).toHaveText([
+    /^1broken\.webpPhoto · tries again in (0:\d\d|1:00)$/,
+  ]);
   expect(await page.evaluate("window.isSame")).toBe(true);
 });
 
-test("the counts, the workers and each list show, and no photo", async ({
+test("the live queue, the counts, the workers and each list show, and no photo", async ({
   page,
   kura,
 }) => {
@@ -156,9 +182,32 @@ test("the counts, the workers and each list show, and no photo", async ({
       { id: "nas-1", free_slots: 1, leased: 1 },
     ],
     leased: [
-      { id: "a", worker_id: "attic-2", running_ms: 3_723_000 },
-      { id: "b", worker_id: "nas-1", running_ms: 7_400 },
+      {
+        id: "a",
+        worker_id: "attic-2",
+        file_name: "stuck.mp4",
+        type: "video",
+        running_ms: 3_723_000,
+      },
+      {
+        id: "b",
+        worker_id: "nas-1",
+        file_name: "<i>sea</i>.jpg",
+        type: "photo",
+        running_ms: 7_440,
+      },
     ],
+    queued: [
+      queued("c"),
+      queued("d", { type: "video" }),
+      queued("e", { retry_in_ms: 227_000 }),
+    ],
+    speed: {
+      files_per_second: 0.8166,
+      average_ms: 1_240,
+      photo_average_ms: 233,
+      video_average_ms: 65_000,
+    },
     failed: [
       failed("x", { file_name: "<b>beach</b>.jpg" }),
       failed("y", { type: "video", attempts: 1, error: "timed out" }),
@@ -166,6 +215,28 @@ test("the counts, the workers and each list show, and no photo", async ({
   });
   await page.route(JOBS, (route) => route.fulfill({ json: jobs }));
   await openJobs(page, kura);
+  const view = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  await expect(view("Live")).toHaveAttribute("aria-pressed", "true");
+  await expect(view("7 days")).toHaveAttribute("aria-pressed", "false");
+  const queue = section(page, "Queue");
+  await expect(queue).toContainText("98,767 files left");
+  await expect(rows(page, "Queue")).toHaveText([
+    "In progressstuck.mp41:02:03",
+    "In progress<i>sea</i>.jpg7.4s",
+    "1c.jpgPhoto",
+    "2d.jpgVideo",
+    "3e.jpgPhoto · tries again in 3:47",
+  ]);
+  await expect(queue).toContainText("… and 98,762 more");
+  await expect(speed(page)).toHaveText([
+    "Speed in the last minute0.82 files/s",
+    "Average of the last 1001.2s per filephoto 0.23s · video 1:05",
+  ]);
+  await expect(section(page, "Last 7 days")).toHaveCount(0);
+  await show(page, "7 days");
+  await expect(view("7 days")).toHaveAttribute("aria-pressed", "true");
+  await expect(queue).toHaveCount(0);
   await expect(section(page, "Now").locator("dl > div")).toHaveText([
     "Queued98,7651,234 from the web, done first",
     "In progress2",
@@ -174,10 +245,6 @@ test("the counts, the workers and each list show, and no photo", async ({
   await expect(rows(page, "Workers")).toHaveText([
     "attic-20 free slots · 1 job in progress",
     "nas-11 free slot · 1 job in progress",
-  ]);
-  await expect(rows(page, "In progress")).toHaveText([
-    "attic-2Running for 1:02:03",
-    "nas-1Running for 0:07",
   ]);
   await expect(section(page, "Failed")).toContainText("The latest 2 of 3.");
   await expect(rows(page, "Failed")).toHaveText([
@@ -194,7 +261,32 @@ test("the counts, the workers and each list show, and no photo", async ({
   ]);
 });
 
-test("it is asked for again every 5 s while it is open, and says what is empty", async ({
+test("a long queue scrolls on its own, over its speed", async ({
+  page,
+  kura,
+}) => {
+  const jobs = answered({
+    counts: { queued: 50 },
+    queued: Array.from({ length: 50 }, (_, index) => queued(`${index + 1}`)),
+  });
+  await page.route(JOBS, (route) => route.fulfill({ json: jobs }));
+  await openJobs(page, kura);
+  await expect(rows(page, "Queue")).toHaveCount(50);
+  await expect(section(page, "Queue")).not.toContainText("more");
+  await expect(speed(page)).toHaveText([
+    "Speed in the last minute— files/s",
+    "Average of the last 100— per file",
+  ]);
+  await expect(speed(page).first()).toBeInViewport({ ratio: 1 });
+  const last = rows(page, "Queue").last();
+  await expect(last).not.toBeInViewport();
+  // With the keyboard too.
+  await goTo(page, section(page, "Queue").getByRole("list"));
+  await page.keyboard.press("End");
+  await expect(last).toBeInViewport({ ratio: 1 });
+});
+
+test("it is asked for again while it is open, and says what is empty", async ({
   page,
   kura,
 }) => {
@@ -209,10 +301,20 @@ test("it is asked for again every 5 s while it is open, and says what is empty",
   await expect(section(page, "Workers")).toContainText(
     "No worker connected: nothing is processed until codec runs.",
   );
-  await expect(section(page, "In progress")).toContainText(
-    "No jobs in progress.",
-  );
+  await expect(section(page, "Queue")).toContainText("Nothing to process.");
+  await expect(section(page, "Queue")).not.toContainText("left");
   await expect(section(page, "Failed")).toContainText("No failed jobs.");
+  await expect(page.getByRole("main").getByRole("listitem")).toHaveCount(0);
+
+  // Every 2 s the live view.
+  const live = requests;
+  await page.clock.runFor(1_500);
+  expect(requests).toBe(live);
+  await page.clock.runFor(600);
+  await expect.poll(() => requests).toBe(live + 1);
+
+  // Every 5 s the other one.
+  await show(page, "7 days");
   await expect(section(page, "Last 7 days")).toContainText(
     "Nothing processed in the last 7 days.",
   );
@@ -256,6 +358,7 @@ test("a job is retried alone, or every one, listed or not", async ({
     await route.fulfill({ status: 204 });
   });
   await openJobs(page, kura);
+  await show(page, "7 days");
   const retry = (name: string) =>
     page.getByRole("button", { name: `Retry ${name}`, exact: true });
   await goTo(page, retry("y.jpg"));
@@ -291,6 +394,7 @@ test("everything is queued again, with the password", async ({
   let jobs = answered();
   await page.route(JOBS, (route) => route.fulfill({ json: jobs }));
   await openJobs(page, kura);
+  await show(page, "7 days");
   const button = page.getByRole("button", { name: "Reprocess everything" });
   const submit = dialog(page).getByRole("button", {
     name: "Reprocess everything",
@@ -348,6 +452,7 @@ test.describe("the last 7 days", () => {
     const jobs = answered({ history: WEEK });
     await page.route(JOBS, (route) => route.fulfill({ json: jobs }));
     await openJobs(page, kura);
+    await show(page, "7 days");
     const week = section(page, "Last 7 days");
     await expect(week).toContainText("10,248photos and videos processed");
     await expect(week.locator("dl > div")).toHaveText([
@@ -409,6 +514,7 @@ test.describe("the last 7 days", () => {
     const jobs = answered({ history: WEEK });
     await page.route(JOBS, (route) => route.fulfill({ json: jobs }));
     await openJobs(page, kura);
+    await show(page, "7 days");
     const days = section(page, "Last 7 days").locator("tbody th");
     await expect(days.last()).toHaveText("Jun 11");
     await page.clock.fastForward("12:00:00");
@@ -483,6 +589,7 @@ for (const locale of ["en", "es"] as const) {
       });
       await page.route(JOBS, (route) => route.fulfill({ json: jobs }));
       await openJobs(page, kura);
+      await show(page, text("seven_days"));
       const box = await chart(page).boundingBox();
       if (!box) {
         throw new Error("no chart");
@@ -507,7 +614,22 @@ for (const locale of ["en", "es"] as const) {
       const jobs = answered({
         counts: { queued: 1_000_000, queued_interactive: 99_999, failed: 900 },
         workers: [{ id: worker, free_slots: 1, leased: 1 }],
-        leased: [{ id: "a", worker_id: worker, running_ms: 36_000_000 }],
+        leased: [
+          {
+            id: "a",
+            worker_id: worker,
+            file_name: name,
+            type: "video",
+            running_ms: 36_000_000,
+          },
+        ],
+        queued: [queued("b", { file_name: name, retry_in_ms: 240_000 })],
+        speed: {
+          files_per_second: 123,
+          average_ms: 3_599_000,
+          photo_average_ms: 59_000,
+          video_average_ms: 3_599_000,
+        },
         failed: [
           failed("x", { file_name: name, error: "e".repeat(1024) }),
           failed("y"),
@@ -520,12 +642,18 @@ for (const locale of ["en", "es"] as const) {
         name: text("retry_upload", { name }),
       });
       await expect(retry).toBeVisible();
-      expect(await page.evaluate(IS_TOO_WIDE)).toBe(false);
-      for (const box of await page.locator("main dl > div").all()) {
-        expect(
-          await box.evaluate((node) => node.scrollWidth <= node.clientWidth),
-        ).toBe(true);
-      }
+      const itFits = async () => {
+        expect(await page.evaluate(IS_TOO_WIDE)).toBe(false);
+        const boxes = page.locator("main dl > div, main ul > li");
+        for (const box of await boxes.all()) {
+          expect(
+            await box.evaluate((node) => node.scrollWidth <= node.clientWidth),
+          ).toBe(true);
+        }
+      };
+      await itFits();
+      await show(page, text("seven_days"));
+      await itFits();
       const action = { method: "POST", text } as const;
       await failsSaying(page, {
         ...action,

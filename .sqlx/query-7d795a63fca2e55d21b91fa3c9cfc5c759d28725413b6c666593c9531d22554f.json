@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "WITH busy AS (\n               SELECT user_id, COUNT(*) AS leased FROM jobs\n               WHERE state = 'leased' AND stage = ?1\n               GROUP BY user_id\n           ),\n           takers AS (SELECT id AS user_id FROM users UNION ALL SELECT NULL),\n           ranked AS (\n               SELECT j.rowid AS job, j.priority = 'bulk' AS bulk, j.queued_at,\n                      COALESCE(b.leased, 0) + ROW_NUMBER() OVER (\n                          PARTITION BY j.user_id\n                          ORDER BY j.priority = 'bulk', j.queued_at, j.rowid\n                      ) AS turn\n               FROM takers t\n               CROSS JOIN jobs j ON j.rowid IN (\n                   SELECT q.rowid FROM jobs q INDEXED BY jobs_by_turn\n                   WHERE q.state = 'queued' AND q.stage = ?1 AND q.user_id IS t.user_id\n                     AND q.run_after <= ?2\n                     AND EXISTS (\n                         SELECT 1 FROM assets a\n                         WHERE a.content_hash = q.content_hash AND a.purging = 0\n                     )\n                   ORDER BY q.priority DESC, q.queued_at, q.rowid\n                   LIMIT ?3\n               )\n               LEFT JOIN busy b ON b.user_id IS j.user_id\n           ),\n           next AS (SELECT * FROM ranked ORDER BY bulk, turn, queued_at, job LIMIT ?3)\n           SELECT j.id AS \"id!: Vec<u8>\", a.file_name AS \"file_name!\", c.format AS \"format!\",\n                  j.run_after AS \"run_after!\"\n           FROM next n\n           JOIN jobs j ON j.rowid = n.job\n           JOIN contents c ON c.hash = j.content_hash\n           JOIN assets a ON a.id = (\n               SELECT o.id FROM assets o\n               WHERE o.content_hash = j.content_hash AND o.purging = 0\n               ORDER BY o.uploaded_at, o.id LIMIT 1\n           )\n           ORDER BY n.bulk, n.turn, n.queued_at, n.job",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: Vec<u8>",
+        "ordinal": 0,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "file_name!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "file_name"
+          }
+        }
+      },
+      {
+        "name": "format!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "contents",
+            "name": "format"
+          }
+        }
+      },
+      {
+        "name": "run_after!",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "run_after"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "7d795a63fca2e55d21b91fa3c9cfc5c759d28725413b6c666593c9531d22554f"
+}

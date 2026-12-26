@@ -34,7 +34,7 @@ use crate::{
     },
     uploads::InProgress,
     web,
-    workers::OpenClaims,
+    workers::{OpenClaims, Processed},
 };
 
 /// Largest request body outside uploads (design/api.md, conventions).
@@ -63,6 +63,8 @@ struct Inner {
     uploads: InProgress,
     /// The workers waiting for jobs, for the jobs panel.
     open_claims: OpenClaims,
+    /// The files processed last, for the jobs panel's speed.
+    processed: Processed,
 }
 
 /// What requests need from `kura.toml`.
@@ -103,6 +105,7 @@ impl AppState {
             purging: Mutex::new(()),
             uploads: InProgress::default(),
             open_claims: OpenClaims::default(),
+            processed: Processed::default(),
         }))
     }
 
@@ -139,6 +142,11 @@ impl AppState {
     /// The claims that wait for jobs.
     pub(crate) fn open_claims(&self) -> &OpenClaims {
         &self.0.open_claims
+    }
+
+    /// The files processed last.
+    pub(crate) fn processed(&self) -> &Processed {
+        &self.0.processed
     }
 
     /// The `[limits]` of `kura.toml`.

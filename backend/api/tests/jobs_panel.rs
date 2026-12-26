@@ -377,11 +377,30 @@ fn result(job: &Value, thumb: &str, preview: &str) -> Request<Body> {
         .expect("request")
 }
 
+/// The speed when nothing was processed.
+fn no_speed() -> Value {
+    json!({
+        "files_per_second": null,
+        "average_ms": null,
+        "photo_average_ms": null,
+        "video_average_ms": null,
+    })
+}
+
+/// A photo in the queue that can be claimed now, as listed.
+fn queued(id: Id, file_name: &str) -> Value {
+    json!({ "id": id.to_string(), "file_name": file_name, "type": "photo", "retry_in_ms": null })
+}
+
 /// The file names of the failed jobs, in their order.
 fn failed_names(panel: &Value) -> Vec<&str> {
-    let failed = panel["failed"].as_array().expect("failed");
-    failed
-        .iter()
+    names(panel, "failed")
+}
+
+/// The file names of one of the panel's lists, in its order.
+fn names<'a>(panel: &'a Value, list: &str) -> Vec<&'a str> {
+    let jobs = panel[list].as_array().expect("a list");
+    jobs.iter()
         .map(|job| job["file_name"].as_str().expect("a name"))
         .collect()
 }
@@ -395,8 +414,10 @@ async fn an_idle_queue_shows_nothing() {
             "counts": { "queued": 0, "queued_interactive": 0, "leased": 0, "failed": 0 },
             "workers": [],
             "leased": [],
+            "queued": [],
             "failed": [],
             "history": [],
+            "speed": no_speed(),
         })
     );
 }
@@ -406,9 +427,9 @@ async fn the_panel_shows_the_queue_and_no_way_to_the_photos() {
     let instance = Instance::new().await;
     let ana = instance.user("ana").await;
     let now = now_ms();
-    instance.photo(1, "interactive", "queued", 0).await;
-    instance.photo(2, "bulk", "queued", 0).await;
-    instance.photo(3, "bulk", "queued", 0).await;
+    let first = instance.photo(1, "bulk", "queued", 0).await;
+    let second = instance.photo(2, "bulk", "queued", 0).await;
+    let web = instance.photo(3, "interactive", "queued", 0).await;
     let recent = instance.photo(4, "bulk", "leased", now - 1000).await;
     let stuck = instance
         .photo(5, "interactive", "leased", now - HOUR_MS)
@@ -433,8 +454,25 @@ async fn the_panel_shows_the_queue_and_no_way_to_the_photos() {
             "counts": { "queued": 3, "queued_interactive": 1, "leased": 2, "failed": 2 },
             "workers": [{ "id": "w", "free_slots": 0, "leased": 2 }],
             "leased": [
-                { "id": stuck.to_string(), "worker_id": "w", "running_ms": null },
-                { "id": recent.to_string(), "worker_id": "w", "running_ms": null },
+                {
+                    "id": stuck.to_string(),
+                    "worker_id": "w",
+                    "file_name": "5.jpg",
+                    "type": "photo",
+                    "running_ms": null,
+                },
+                {
+                    "id": recent.to_string(),
+                    "worker_id": "w",
+                    "file_name": "4.jpg",
+                    "type": "photo",
+                    "running_ms": null,
+                },
+            ],
+            "queued": [
+                queued(web, "3.jpg"),
+                queued(first, "1.jpg"),
+                queued(second, "2.jpg"),
             ],
             "failed": [
                 {
@@ -453,8 +491,151 @@ async fn the_panel_shows_the_queue_and_no_way_to_the_photos() {
                 },
             ],
             "history": [],
+            "speed": no_speed(),
         })
     );
+}
+
+#[tokio::test]
+async fn the_queue_is_listed_in_the_order_it_is_claimed() {
+    let instance = Instance::new().await;
+    let ana = instance.user("ana").await;
+    let bea = instance.user("bea").await;
+    let now = now_ms();
+    // The owner has a batch and one in progress, Ana a few, Bea one from the
+    // web and an older one, and two are of no user.
+    let jobs = [
+        (1, Some(instance.owner), "bulk", 10),
+        (2, Some(instance.owner), "bulk", 10),
+        (3, Some(instance.owner), "bulk", 11),
+        (4, Some(instance.owner), "interactive", 90),
+        (5, Some(ana), "bulk", 50),
+        (6, Some(ana), "bulk", 40),
+        (7, Some(bea), "interactive", 95),
+        (8, Some(bea), "bulk", 5),
+        (9, None, "bulk", 1),
+        (10, None, "bulk", 60),
+        (11, Some(instance.owner), "bulk", 0),
+    ];
+    for (content, user, priority, queued_at) in jobs {
+        let state = if content == 11 { "leased" } else { "queued" };
+        let id = instance.photo(content, priority, state, now).await;
+        sqlx::query("UPDATE jobs SET user_id = ?, queued_at = ? WHERE id = ?")
+            .bind(user.map(|user| user.as_bytes().to_vec()))
+            .bind(queued_at)
+            .bind(id.as_bytes().as_slice())
+            .execute(&mut instance.database().await)
+            .await
+            .expect("place it in the queue");
+    }
+    let panel = instance.panel().await;
+    let listed = names(&panel, "queued");
+    assert_eq!(names(&panel, "leased"), ["11.jpg"]);
+
+    let mut claimed = Vec::new();
+    while claimed.len() < listed.len() {
+        let lease = Secret::generate();
+        let jobs = instance
+            .state
+            .repository()
+            .claim_jobs(Claim {
+                stage: Stage::Codec,
+                worker_id: "w",
+                slots: 1,
+                lease_hash: &lease.hash(),
+                now,
+            })
+            .await
+            .expect("claim");
+        let job = jobs.first().expect("one more");
+        claimed.push(format!("{}.jpg", job.content_hash[0]));
+    }
+    assert_eq!(listed, claimed);
+    assert_eq!(listed.len(), 10, "every one: {listed:?}");
+}
+
+#[tokio::test]
+async fn the_next_50_are_listed_and_what_waits_for_a_retry_comes_last() {
+    let instance = Instance::new().await;
+    let now = now_ms();
+    for content in 1..=51 {
+        instance.photo(content, "bulk", "queued", 0).await;
+    }
+    // The first two wait: the second one for less.
+    for (content, minutes) in [(1_u8, 4), (2, 1)] {
+        sqlx::query("UPDATE jobs SET run_after = ? WHERE content_hash = ?")
+            .bind(now + minutes * 60_000)
+            .bind([content; 32].as_slice())
+            .execute(&mut instance.database().await)
+            .await
+            .expect("make it wait");
+    }
+    let panel = instance.panel().await;
+    assert_eq!(panel["counts"]["queued"], 51, "the total");
+    let mut expected: Vec<String> = (3..=51).map(|content| format!("{content}.jpg")).collect();
+    expected.push("2.jpg".to_owned());
+    assert_eq!(names(&panel, "queued"), expected);
+    let queued = panel["queued"].as_array().expect("queued");
+    assert_eq!(queued[48]["retry_in_ms"], Value::Null, "it can be claimed");
+    let wait = queued[49]["retry_in_ms"].as_u64().expect("it waits");
+    assert!((1..=60_000).contains(&wait), "{wait}");
+
+    // With more room, the other one follows.
+    instance
+        .execute("DELETE FROM jobs WHERE hex(content_hash) LIKE '03%'")
+        .await;
+    let panel = instance.panel().await;
+    assert_eq!(names(&panel, "queued")[48..], ["2.jpg", "1.jpg"]);
+}
+
+#[tokio::test]
+async fn the_speed_is_of_what_was_processed() {
+    let instance = Instance::new().await;
+    let api = instance.worker_api();
+    for (content, format) in [(1, "jpeg"), (2, "mp4"), (3, "webp")] {
+        instance.content(content, format).await;
+        instance.asset(content, instance.owner, "a", 0).await;
+        instance.job(content, "bulk", "queued", 0).await;
+    }
+    let (_, claimed) = send(api.clone(), claim("w", 3)).await;
+    // The photo has run for 2 s and the video for 20.
+    instance
+        .execute(
+            "UPDATE jobs SET leased_at = leased_at
+                 - iif(hex(content_hash) LIKE '02%', 20000, 2000)",
+        )
+        .await;
+    assert_eq!(instance.panel().await["speed"], no_speed());
+    for job in claimed["jobs"].as_array().expect("jobs") {
+        let request = if job["format"] == "webp" {
+            // A failure is not a file processed.
+            let id = job["id"].as_str().expect("an id");
+            Request::post(format!("/internal/v1/jobs/{id}/fail"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+                .header(LEASE_HEADER, job["lease"].as_str().expect("a lease"))
+                .body(Body::from(json!({ "error": "x" }).to_string()))
+                .expect("request")
+        } else {
+            result(job, "a", "b")
+        };
+        let (status, body) = send(api.clone(), request).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{job}: {body}");
+    }
+    let speed = &instance.panel().await["speed"];
+    let millis = |average: &str| speed[average].as_u64().expect("an average");
+    assert!(
+        (2_000..10_000).contains(&millis("photo_average_ms")),
+        "{speed}"
+    );
+    assert!(
+        (20_000..28_000).contains(&millis("video_average_ms")),
+        "{speed}"
+    );
+    assert!((11_000..19_000).contains(&millis("average_ms")), "{speed}");
+    // Two since the video was claimed, some 20 s ago.
+    let rate = speed["files_per_second"].as_f64().expect("a rate");
+    assert!((0.07..=0.1).contains(&rate), "{speed}");
 }
 
 #[tokio::test]

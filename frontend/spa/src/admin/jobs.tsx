@@ -1,59 +1,90 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { RotateCw } from "lucide-react";
-import { type ReactNode, type Ref, useId, useRef } from "react";
+import { useId, useRef, useState } from "react";
 import {
   listJobsOptions,
   listJobsQueryKey,
   retryJobsMutation,
 } from "@/api/@tanstack/react-query.gen";
 import type {
-  AssetType,
   FailedJob,
   JobCounts,
-  LeasedJob,
   RetryRequest,
   Worker,
 } from "@/api/types.gen";
 import { ErrorNotice } from "@/components/error-notice";
 import { Button } from "@/components/ui/button";
 import { errorMessage } from "@/errors/messages";
-import { durationLabel } from "@/grid/dates";
 import { numberLabel } from "@/lib/numbers";
 import { m } from "@/paraglide/messages";
 import { Loading } from "@/screens/loading";
 import { History } from "./history-chart";
 import { lastDays } from "./job-history";
+import { Empty, Section, TYPES } from "./job-section";
+import { LiveQueue } from "./live-queue";
 import { ReprocessAll } from "./reprocess-all";
 
-const REFRESH_MS = 5_000;
+type View = "live" | "week";
 
-const TYPES: Record<AssetType, () => string> = {
-  photo: m.photo,
-  video: m.video,
-};
+const VIEWS: readonly { view: View; label: () => string }[] = [
+  { view: "live", label: m.live },
+  { view: "week", label: m.seven_days },
+];
+
+const REFRESH_MS: Record<View, number> = { live: 2_000, week: 5_000 };
 
 /**
  * Whether the queue is moving, and what failed in it. File names and errors
  * only: the owner has no access to the photos of others.
  */
 export function Jobs() {
+  const [view, setView] = useState<View>("live");
   return (
     <>
-      <div>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <ViewSwitch view={view} onChange={setView} />
         <ReprocessAll />
       </div>
-      <Queue />
+      <Queue view={view} />
     </>
   );
 }
 
-function Queue() {
+function ViewSwitch({
+  view,
+  onChange,
+}: {
+  view: View;
+  onChange: (view: View) => void;
+}) {
+  return (
+    <fieldset
+      aria-label={m.jobs_view()}
+      className="flex gap-1 rounded-lg border p-1"
+    >
+      {VIEWS.map(({ view: id, label }) => (
+        <button
+          key={id}
+          type="button"
+          aria-pressed={id === view}
+          className="rounded-md px-3 py-1 font-medium text-muted-foreground text-sm outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 aria-pressed:bg-muted aria-pressed:text-foreground"
+          onClick={() => onChange(id)}
+        >
+          {label()}
+        </button>
+      ))}
+    </fieldset>
+  );
+}
+
+function Queue({ view }: { view: View }) {
   const jobs = useQuery({
     ...listJobsOptions(),
     // No event tells of them.
     staleTime: 0,
     // With nothing to show yet, the error stays until it is tried again.
-    refetchInterval: ({ state }) => state.data !== undefined && REFRESH_MS,
+    refetchInterval: ({ state }) =>
+      state.data !== undefined && REFRESH_MS[view],
   });
   if (jobs.isPending) {
     return <Loading />;
@@ -61,19 +92,24 @@ function Queue() {
   if (jobs.data === undefined) {
     return <ErrorNotice error={jobs.error} onRetry={() => jobs.refetch()} />;
   }
-  const { counts, workers, leased, failed, history } = jobs.data;
+  const { counts, workers, failed, history } = jobs.data;
   return (
     <div className="flex flex-col gap-8">
-      <div className="flex flex-col gap-4">
-        <Section title={m.last_7_days()}>
-          {/* Up to the last answer, so a new day comes with the next one. */}
-          <History days={lastDays(history, jobs.dataUpdatedAt)} />
-        </Section>
-        <Counts counts={counts} />
+      {view === "live" ? (
+        <LiveQueue jobs={jobs.data} />
+      ) : (
+        <div className="flex flex-col gap-4">
+          <Section title={m.last_7_days()}>
+            {/* Up to the last answer, so a new day comes with the next one. */}
+            <History days={lastDays(history, jobs.dataUpdatedAt)} />
+          </Section>
+          <Counts counts={counts} />
+        </div>
+      )}
+      <div className="grid gap-8 md:grid-cols-2">
+        <Workers workers={workers} />
+        <Failed jobs={failed} total={counts.failed} />
       </div>
-      <Workers workers={workers} />
-      <InProgress jobs={leased} />
-      <Failed jobs={failed} total={counts.failed} />
     </div>
   );
 }
@@ -123,37 +159,6 @@ function Count({
   );
 }
 
-function Section({
-  ref,
-  title,
-  action,
-  children,
-}: {
-  /** To move the focus to it. */
-  ref?: Ref<HTMLElement>;
-  title: string;
-  action?: ReactNode;
-  children: ReactNode;
-}) {
-  const id = useId();
-  return (
-    <section
-      ref={ref}
-      tabIndex={ref ? -1 : undefined}
-      aria-labelledby={id}
-      className="text-sm outline-none"
-    >
-      <div className="flex min-h-9 items-center justify-between gap-4">
-        <h2 id={id} className="font-medium text-base">
-          {title}
-        </h2>
-        {action}
-      </div>
-      {children}
-    </section>
-  );
-}
-
 function Workers({ workers }: { workers: Worker[] }) {
   return (
     <Section title={m.workers()}>
@@ -169,28 +174,6 @@ function Workers({ workers }: { workers: Worker[] }) {
                 {" · "}
                 {m.jobs_running({ count: leased })}
               </p>
-            </li>
-          ))}
-        </ul>
-      )}
-    </Section>
-  );
-}
-
-/** The longest running first, as `api` lists them. */
-function InProgress({ jobs }: { jobs: LeasedJob[] }) {
-  return (
-    <Section title={m.jobs_in_progress()}>
-      {jobs.length === 0 ? (
-        <Empty>{m.no_jobs_in_progress()}</Empty>
-      ) : (
-        <ul className="divide-y">
-          {jobs.map(({ id, worker_id, running_ms }) => (
-            <li key={id} className="flex justify-between gap-4 py-2">
-              <span className="wrap-anywhere min-w-0">{worker_id}</span>
-              <span className="shrink-0 tabular-nums">
-                {m.running_for({ time: durationLabel(running_ms) })}
-              </span>
             </li>
           ))}
         </ul>
@@ -315,8 +298,4 @@ function Retry({
       )}
     </div>
   );
-}
-
-function Empty({ children }: { children: string }) {
-  return <p className="text-muted-foreground">{children}</p>;
 }

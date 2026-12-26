@@ -283,15 +283,12 @@ test("each re-authenticated action asks for the password", async ({
     timeout: 15_000,
   });
   await withoutPassword("POST", "admin/jobs/reprocess-all");
-  const queued = page
-    .getByRole("region", { name: "Now" })
-    .locator("dl > div")
-    .first();
-  await expect(queued).toContainText("Queued0");
+  const queue = page.getByRole("region", { name: "Queue" });
+  await expect(queue).toContainText("Nothing to process.");
   await page.getByRole("button", { name: "Reprocess everything" }).click();
   await confirm(dialog, "Reprocess everything", "another horse battery");
-  await expect(queued).toContainText("Queued1");
+  await expect(queue).toContainText("1 file left");
   await stack.compose("start", "codec");
-  await expect(queued).toContainText("Queued0", { timeout: 30_000 });
+  await expect(queue).toContainText("Nothing to process.", { timeout: 30_000 });
   await expect(page.getByText("No failed jobs.")).toBeVisible();
 });

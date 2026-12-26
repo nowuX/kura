@@ -53,7 +53,7 @@ Every phase keeps the end-to-end tests of the earlier ones green: a phase is don
 
 **0.5 Multi-user and administration**
 - Basic multi-user: the owner creates users
-- Admin panel: users and jobs screens, with a chart of what was processed in the last 7 days ([frontend-screens](frontend-screens.md)); disabling a user, and deleting one with a backup ([deletion](deletion.md))
+- Admin panel: users and jobs screens, with a live view of the queue and its speed, and a chart of what was processed in the last 7 days ([frontend-screens](frontend-screens.md)); disabling a user, and deleting one with a backup ([deletion](deletion.md))
 - Failed sign-in protection: short growing waits and locks per user name and IP, a per-IP limit and unlock by the owner ([accounts](accounts.md#failed-sign-ins))
 - Re-authentication ([accounts](accounts.md#roles-and-re-authentication))
 - Account page (password, preferences, devices) and API keys, created there or by an `api_key` login, which `kura-cli` uses from 0.6 ([accounts](accounts.md#tokens-and-sessions), [API](api.md#session-and-server))

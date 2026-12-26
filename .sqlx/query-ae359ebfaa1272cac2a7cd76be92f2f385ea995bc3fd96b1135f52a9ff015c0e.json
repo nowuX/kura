@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT j.id AS \"id!: Vec<u8>\", a.file_name, c.format, j.run_after\n           FROM jobs j INDEXED BY jobs_claimable\n           JOIN contents c ON c.hash = j.content_hash\n           JOIN assets a ON a.id = (\n               SELECT o.id FROM assets o\n               WHERE o.content_hash = j.content_hash AND o.purging = 0\n               ORDER BY o.uploaded_at, o.id LIMIT 1\n           )\n           WHERE j.state = 'queued' AND j.stage = ?1 AND j.run_after > ?2\n           ORDER BY j.run_after, j.rowid\n           LIMIT ?3",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: Vec<u8>",
+        "ordinal": 0,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "file_name",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "assets",
+            "name": "file_name"
+          }
+        }
+      },
+      {
+        "name": "format",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "contents",
+            "name": "format"
+          }
+        }
+      },
+      {
+        "name": "run_after",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "run_after"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "ae359ebfaa1272cac2a7cd76be92f2f385ea995bc3fd96b1135f52a9ff015c0e"
+}

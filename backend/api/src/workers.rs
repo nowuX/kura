@@ -5,11 +5,13 @@
 mod claims;
 mod result;
 mod socket;
+mod speed;
 
 pub(crate) use claims::OpenClaims;
 pub use socket::bind;
+pub(crate) use speed::{Processed, Speed};
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::{
     Extension, Router,
@@ -349,6 +351,8 @@ async fn store_result(
         .map_err(internal)?;
     let StoredResult {
         content_hash,
+        format,
+        leased_at,
         replaced,
     } = bench
         .measure_async(
@@ -362,6 +366,10 @@ async fn store_result(
         )
         .await
         .map_err(internal)?;
+    // 0 when the clock went back.
+    let took = u64::try_from(now_ms().saturating_sub(leased_at)).unwrap_or(0);
+    let took = Duration::from_millis(took);
+    state.processed().add(format, took, Instant::now());
     background::delete_derived(store, &replaced).await;
     drop(writer);
     events::content_changed(&state, &content_hash).await;

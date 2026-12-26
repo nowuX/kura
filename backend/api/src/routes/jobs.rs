@@ -2,7 +2,10 @@
 //! [`crate::accounts::auth::owner_only`], and shows neither asset ids nor
 //! links to other users' photos.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::{Duration, Instant},
+};
 
 use axum::{
     Extension,
@@ -30,8 +33,11 @@ use crate::{
     extract::Json,
     ingest,
     repository::{self, Retry},
+    workers,
 };
 
+/// Most queued jobs listed (design/api.md#admin).
+const MAX_QUEUED: u32 = 50;
 /// Most failed jobs listed (design/api.md#admin).
 const MAX_FAILED: u32 = 200;
 /// Most ids one retry takes.
@@ -45,11 +51,29 @@ pub struct Jobs {
     pub workers: Vec<Worker>,
     /// The jobs in progress, the longest running first.
     pub leased: Vec<LeasedJob>,
+    /// The next 50 in the order they would be claimed now, and then those that
+    /// wait for another attempt; `counts.queued` has the total.
+    pub queued: Vec<QueuedJob>,
     /// The 200 that failed last, latest first; `counts.failed` has the total.
     pub failed: Vec<FailedJob>,
     /// What ended in each hour of the last 8 days, oldest first; an hour in
     /// which nothing did is left out.
     pub history: Vec<HistoryHour>,
+    pub speed: Speed,
+}
+
+/// How fast files are processed, since this server started.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Speed {
+    /// Over the last minute; null when nothing was processed in it.
+    pub files_per_second: Option<f64>,
+    /// The average time per file of the last 100, in milliseconds; null with
+    /// none.
+    pub average_ms: Option<u64>,
+    /// That of the photos among them.
+    pub photo_average_ms: Option<u64>,
+    /// That of the videos among them.
+    pub video_average_ms: Option<u64>,
 }
 
 /// What ended in one hour.
@@ -91,8 +115,23 @@ pub struct Worker {
 pub struct LeasedJob {
     pub id: String,
     pub worker_id: String,
+    pub file_name: String,
+    #[serde(rename = "type")]
+    pub kind: AssetType,
     /// How long it has been running, in milliseconds.
     pub running_ms: u64,
+}
+
+/// A job in the queue.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct QueuedJob {
+    pub id: String,
+    pub file_name: String,
+    #[serde(rename = "type")]
+    pub kind: AssetType,
+    /// How long until its next attempt, in milliseconds; null when it can be
+    /// claimed now.
+    pub retry_in_ms: Option<u64>,
 }
 
 /// A job with no attempts left.
@@ -120,7 +159,8 @@ pub struct RetryRequest {
 }
 
 /// The job queue: how many jobs are in each state, the workers, the jobs in
-/// progress, the ones that failed last, and how many ended in each hour.
+/// progress, the next ones, the ones that failed last, how many ended in each
+/// hour and how fast they are processed.
 ///
 /// # Errors
 ///
@@ -143,11 +183,12 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Jobs>, ApiError>
     let repository::JobsPanel {
         counts,
         running,
+        next,
         failures,
         history,
     } = state
         .repository()
-        .jobs_panel(MAX_FAILED, now)
+        .jobs_panel(MAX_QUEUED, MAX_FAILED, now)
         .await
         .map_err(ApiError::internal)?;
     Ok(Json(Jobs {
@@ -163,8 +204,21 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Jobs>, ApiError>
             .map(|job| LeasedJob {
                 id: job.id.to_string(),
                 worker_id: job.worker_id,
+                file_name: job.file_name,
+                kind: job.format.into(),
                 // 0 when the clock went back.
                 running_ms: u64::try_from(now.saturating_sub(job.leased_at)).unwrap_or(0),
+            })
+            .collect(),
+        queued: next
+            .into_iter()
+            .map(|job| QueuedJob {
+                id: job.id.to_string(),
+                file_name: job.file_name,
+                kind: job.format.into(),
+                retry_in_ms: u64::try_from(job.run_after.saturating_sub(now))
+                    .ok()
+                    .filter(|&left| left > 0),
             })
             .collect(),
         failed: failures
@@ -188,7 +242,20 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Jobs>, ApiError>
                 })
             })
             .collect::<Result<_, ApiError>>()?,
+        speed: speed(state.processed().speed(Instant::now())),
     }))
+}
+
+fn speed(speed: workers::Speed) -> Speed {
+    let millis = |average: Option<Duration>| {
+        average.map(|average| u64::try_from(average.as_millis()).unwrap_or(u64::MAX))
+    };
+    Speed {
+        files_per_second: speed.files_per_second,
+        average_ms: millis(speed.average),
+        photo_average_ms: millis(speed.photo_average),
+        video_average_ms: millis(speed.video_average),
+    }
 }
 
 /// Each worker with an open claim or jobs in progress, by id.

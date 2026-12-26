@@ -351,8 +351,6 @@
       }
     }
   ],
-  "no_jobs_in_progress": "No jobs in progress.",
-  "running_for": "Running for {time}",
   "no_failed_jobs": "No failed jobs.",
   "latest_failed_jobs": "The latest {shown} of {total}.",
   "photo": "Photo",
@@ -379,5 +377,31 @@
   "processed_by_day": "Processed by day",
   "day": "Day",
   "day_counts": "{day}. Photos: {photos}. Videos: {videos}. Failed: {failed}.",
-  "now": "Now"
+  "now": "Now",
+  "jobs_view": "View",
+  "live": "Live",
+  "seven_days": "7 days",
+  "queue": "Queue",
+  "files_left": [
+    {
+      "declarations": [
+        "input count",
+        "input shown",
+        "local countPlural = count: plural"
+      ],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{shown} file left",
+        "countPlural=*": "{shown} files left"
+      }
+    }
+  ],
+  "nothing_queued": "Nothing to process.",
+  "more_queued": "… and {count} more",
+  "retry_in": "tries again in {time}",
+  "speed_last_minute": "Speed in the last minute",
+  "files_per_second": "files/s",
+  "average_last_100": "Average of the last 100",
+  "per_file": "per file",
+  "average_by_type": "photo {photo} · video {video}"
 }

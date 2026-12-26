@@ -351,8 +351,6 @@
       }
     }
   ],
-  "no_jobs_in_progress": "Ninguna tarea en curso.",
-  "running_for": "Lleva {time}",
   "no_failed_jobs": "Ninguna tarea con error.",
   "latest_failed_jobs": "Las últimas {shown} de {total}.",
   "photo": "Foto",
@@ -379,5 +377,31 @@
   "processed_by_day": "Procesado por día",
   "day": "Día",
   "day_counts": "{day}. Fotos: {photos}. Videos: {videos}. Con error: {failed}.",
-  "now": "Ahora"
+  "now": "Ahora",
+  "jobs_view": "Vista",
+  "live": "En vivo",
+  "seven_days": "7 días",
+  "queue": "Cola",
+  "files_left": [
+    {
+      "declarations": [
+        "input count",
+        "input shown",
+        "local countPlural = count: plural"
+      ],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "Queda {shown} archivo",
+        "countPlural=*": "Quedan {shown} archivos"
+      }
+    }
+  ],
+  "nothing_queued": "Nada por procesar.",
+  "more_queued": "… y {count} más",
+  "retry_in": "se reintenta en {time}",
+  "speed_last_minute": "Velocidad en el último minuto",
+  "files_per_second": "archivos/s",
+  "average_last_100": "Media de los últimos 100",
+  "per_file": "por archivo",
+  "average_by_type": "foto {photo} · video {video}"
 }

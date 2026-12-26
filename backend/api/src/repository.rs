@@ -47,7 +47,7 @@ pub use assets::{
 pub use backup::{BackupAlbum, BackupAsset, CapturedAt, DeletedUser};
 pub use bulk::{BulkAction, BulkOutcome, BulkTarget, Trashed};
 pub use job_history::HistoryHour;
-pub use jobs_panel::{Failure, JobCounts, JobsPanel, RunningJob};
+pub use jobs_panel::{Failure, JobCounts, JobsPanel, QueuedJob, RunningJob};
 pub use maintenance::Checkpoint;
 pub use purge::{ExpiredAsset, FreedFiles, MarkedAsset, PurgedAsset};
 pub use queue::{
