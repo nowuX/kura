@@ -84,17 +84,7 @@ jobs:
       - name: Third-party notices
         run: backend/licenses/notices.sh
       - name: Test
-        # An explicit bash shell runs with pipefail, so a failing test still fails the step.
-        shell: bash
-        run: cargo test --workspace --locked 2>&1 | tee "${RUNNER_TEMP}/test.log"
-      - name: Test summary
-        if: always()
-        shell: bash
-        run: |
-          [ -f "${RUNNER_TEMP}/test.log" ] || exit 0
-          awk '/^test result:/ { p += $4; f += $6; i += $8 }
-               END { printf "## Rust tests\n\n| Passed | Failed | Ignored |\n|---|---|---|\n| %d | %d | %d |\n", p, f, i }' \
-            "${RUNNER_TEMP}/test.log" >> "${GITHUB_STEP_SUMMARY}"
+        run: cargo test --workspace --locked
 
   e2e:
     runs-on: ubuntu-24.04
@@ -164,37 +154,12 @@ jobs:
         # Restored by the cache, it is already installed and this returns at once.
         run: cargo install --locked sqlx-cli@0.9.1 --no-default-features --features sqlite
       - name: The committed offline query data (.sqlx) matches the code and migrations
-        id: check
         env:
           DATABASE_URL: sqlite://${{ runner.temp }}/kura.sqlite
         run: |
           cargo sqlx database create
           cargo sqlx migrate run --source backend/api/migrations
           cargo sqlx prepare --workspace --check -- --locked
-      - name: SQLx summary
-        if: always()
-        shell: bash
-        env:
-          OUTCOME: ${{ steps.check.outcome }}
-        run: |
-          migrations=$(find backend/api/migrations -name '*.sql' | wc -l)
-          queries=$(find .sqlx -name 'query-*.json' | wc -l)
-          {
-            echo "## SQLx offline data"
-            echo
-            echo "| Migrations | Queries | Result |"
-            echo "|---|---|---|"
-            case "${OUTCOME}" in
-              success) result="current" ;;
-              failure) result="**stale**" ;;
-              *) result="not checked" ;;
-            esac
-            echo "| ${migrations} | ${queries} | ${result} |"
-            if [ "${OUTCOME}" = failure ]; then
-              echo
-              echo "Regenerate \`.sqlx\` with the command in AGENTS.md (Commands, SQL offline data)."
-            fi
-          } >> "${GITHUB_STEP_SUMMARY}"
 
   fuzz:
     runs-on: ubuntu-24.04
@@ -227,29 +192,11 @@ jobs:
           echo "${CARGO_FUZZ_SHA256}  ${archive}" | sha256sum --check
           tar -xzf "${archive}" -C "${HOME}/.cargo/bin" cargo-fuzz
       - name: Fuzz the metadata reader (bounded run)
-        shell: bash
         run: >-
           mkdir -p fuzz/corpus/read_metadata &&
           cargo "+${NIGHTLY}" fuzz run --target x86_64-unknown-linux-gnu read_metadata
           fuzz/corpus/read_metadata tests/fixtures tests/corpus/videos --
           -max_total_time=60 -timeout=5 -rss_limit_mb=1024 -malloc_limit_mb=64 -max_len=131072
-          2>&1 | tee "${RUNNER_TEMP}/fuzz.log"
-      - name: Fuzz summary
-        if: always()
-        shell: bash
-        run: |
-          log="${RUNNER_TEMP}/fuzz.log"
-          [ -f "${log}" ] || exit 0
-          {
-            echo "## Fuzzing: read_metadata"
-            echo
-            grep -m1 '^Done ' "${log}" || echo "Did not finish."
-            grep 'DONE' "${log}" | tail -1 | grep -oE '(cov|corp): [0-9]+' | sed 's/^/- /' || true
-            if grep -q 'Test unit written to' "${log}"; then
-              echo
-              echo "**Crash:** $(grep -o 'Test unit written to .*' "${log}")"
-            fi
-          } >> "${GITHUB_STEP_SUMMARY}"
 
   spa:
     runs-on: ubuntu-24.04
