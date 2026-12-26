@@ -80,16 +80,17 @@ async fn require_owner(auth: Auth, request: Request, next: Next) -> Response {
 }
 
 /// Rejects a cookie-authenticated write, a session login or setup whose
-/// `Origin` is missing or is not `public_url`.
+/// `Origin` is missing or is none of the instance's addresses.
 ///
 /// # Errors
 ///
 /// `403 request.origin_invalid`.
-pub fn check_origin(headers: &HeaderMap, public_url: &PublicUrl) -> Result<(), ApiError> {
+pub fn check_origin(headers: &HeaderMap, state: &AppState) -> Result<(), ApiError> {
     let mut origins = headers.get_all(header::ORIGIN).iter();
     let origin = origins.next().and_then(|value| value.to_str().ok());
+    let known = origin.is_some_and(|origin| state.addresses().any(|url| url.as_str() == origin));
     // Exactly one Origin, and it must be this site.
-    if origin == Some(public_url.as_str()) && origins.next().is_none() {
+    if known && origins.next().is_none() {
         Ok(())
     } else {
         Err(ApiError::origin_invalid())
@@ -113,7 +114,7 @@ async fn authenticate(State(state): State<AppState>, mut request: Request, next:
     } else if let Some(cookie) = session_from_cookies(headers, public_url) {
         // Checked before the lookup, so a cross-site request never reaches the DB.
         if !request.method().is_safe()
-            && let Err(error) = check_origin(headers, public_url)
+            && let Err(error) = check_origin(headers, &state)
         {
             return error.into_response();
         }

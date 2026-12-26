@@ -3,24 +3,14 @@
 import { copyFile, mkdtemp, rm, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Page } from "@playwright/test";
 import { setUpOwner, test } from "./compose";
 import { expect, logOut, photos, signIn } from "./instance";
-import { thumbnails } from "./library";
+import { thumbnails, upload } from "./library";
 
 const FIXTURES = join(
   import.meta.dirname,
   "../../../backend/common/tests/fixtures",
 );
-
-async function upload(page: Page, path: string) {
-  const chooser = page.waitForEvent("filechooser");
-  await page.getByRole("button", { name: "Upload", exact: true }).click();
-  await (await chooser).setFiles(path);
-  await expect(page.getByRole("region", { name: "Uploads" })).toContainText(
-    "Uploaded: 1",
-  );
-}
 
 test("from the setup to a photo in the viewer", async ({ page, stack }) => {
   await setUpOwner(page, stack);

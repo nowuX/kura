@@ -59,6 +59,7 @@ impl Instance {
         let repository = Repository::open(&data).await.expect("open the database");
         let settings = Settings {
             public_url: PublicUrl::parse(ORIGIN).expect("public_url"),
+            lan_url: None,
             // The router's peer without a connection, so tests can pick the
             // client's address with `X-Forwarded-For`.
             trusted_proxies: vec![Ipv4Addr::UNSPECIFIED.into()],

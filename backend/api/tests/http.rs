@@ -32,6 +32,7 @@ async fn state(trusted_proxies: Vec<IpAddr>) -> AppState {
     let repository = Repository::open(&data).await.expect("open the database");
     let settings = Settings {
         public_url: PublicUrl::parse("https://photos.example.com").expect("public_url"),
+        lan_url: None,
         trusted_proxies,
         upload_limits: UploadLimits::default(),
         limits: Limits::default(),

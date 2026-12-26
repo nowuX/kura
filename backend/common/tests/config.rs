@@ -9,7 +9,8 @@ use std::{
 
 use common::{
     config::{
-        ApiConfig, CodecConfig, ConfigError, DEFAULT_TRASH_RETENTION_DAYS, Limits, UploadLimits,
+        ApiConfig, CodecConfig, ConfigError, DEFAULT_TRASH_RETENTION_DAYS, Limits, PublicUrl,
+        UploadLimits,
     },
     id::Id,
 };
@@ -75,6 +76,7 @@ fn api_minimal_file_takes_the_defaults() {
         config.listen,
         SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 8080)
     );
+    assert_eq!(config.lan_url, None);
     assert!(config.trusted_proxies.is_empty(), "no proxies by default");
     assert_eq!(config.data_dir, Path::new("/data"));
     assert_eq!(config.web_dir, Path::new("/usr/share/kura/web"));
@@ -318,6 +320,144 @@ fn public_url_must_be_an_http_origin() {
             .replace("https://photos.example.com", url);
         let text = error_text(scratch.api(&toml));
         assert!(text.starts_with("public_url: "), "{url}: {text}");
+    }
+}
+
+/// The smallest valid `api` file at `public_url`, plus `extra` lines.
+fn api_at(scratch: &Scratch, public_url: &str, extra: &str) -> Result<ApiConfig, ConfigError> {
+    scratch.api(
+        &scratch
+            .minimal_api(extra)
+            .replace("https://photos.example.com", public_url),
+    )
+}
+
+#[test]
+fn plain_http_takes_only_hosts_of_a_private_network() {
+    let scratch = Scratch::new();
+    for host in [
+        "192.168.1.10",
+        "10.0.0.1",
+        "172.31.255.255",
+        "100.64.0.1",
+        "100.127.0.1:8080",
+        "kura:8080",
+        "KURA",
+        "kura.local",
+        "photos.home.local:8080",
+    ] {
+        let url = format!("http://{host}");
+        let config = api_at(&scratch, &url, "").expect("allowed as public_url");
+        assert!(config.public_url.is_profile_c(), "{url}");
+        let lan = api_at(
+            &scratch,
+            "http://100.100.1.1:9000",
+            &format!("lan_url = {url:?}"),
+        );
+        let lan_url = lan.expect("allowed as lan_url").lan_url.expect("lan_url");
+        assert_eq!(lan_url.as_str(), url.to_lowercase());
+    }
+    for host in [
+        "photos.example.com",
+        "kura.tail1234.ts.net",
+        "kura.lan",
+        "kura.",
+        ".local",
+        "a..local",
+        "kura.local.",
+        "203.0.113.9",
+        "172.32.0.1",
+        "100.128.0.1",
+        "169.254.1.1",
+        "0.0.0.0",
+        "[fd7a:115c:a1e0::1]",
+    ] {
+        let url = format!("http://{host}");
+        let text = error_text(api_at(&scratch, &url, ""));
+        assert!(text.starts_with("public_url: "), "{url}: {text}");
+        let extra = format!("lan_url = {url:?}");
+        let text = error_text(api_at(&scratch, "http://kura", &extra));
+        assert!(text.starts_with("lan_url: "), "{url}: {text}");
+        assert!(text.contains("needs https://"), "what to change: {text}");
+    }
+}
+
+#[test]
+fn lan_url_is_a_second_plain_http_address() {
+    let scratch = Scratch::new();
+    let same_host = api_at(&scratch, "http://kura", "lan_url = \"http://kura:8080\"");
+    assert!(same_host.is_ok(), "another port is another address");
+    for (public_url, lan_url, change) in [
+        ("https://photos.example.com", "http://kura", "remove it"),
+        ("http://localhost:8080", "http://kura", "remove it"),
+        ("http://127.0.0.1:8080", "http://kura", "remove it"),
+        (
+            "http://kura",
+            "https://192.168.1.10",
+            "must start with http://",
+        ),
+        (
+            "http://kura",
+            "http://KURA:80/",
+            "must differ from public_url",
+        ),
+        ("http://kura", "http://localhost", "the host must be"),
+        ("http://kura", "http://127.0.0.1", "the host must be"),
+        ("http://kura", "192.168.1.10", "not a URL"),
+        ("http://kura", "http://kura.local/photos", "must be only"),
+    ] {
+        let extra = format!("lan_url = {lan_url:?}");
+        let text = error_text(api_at(&scratch, public_url, &extra));
+        assert!(text.starts_with("lan_url: "), "{lan_url}: {text}");
+        assert!(text.contains(change), "{lan_url}: {text}");
+    }
+}
+
+#[test]
+fn trusted_proxies_must_be_empty_over_plain_http() {
+    let scratch = Scratch::new();
+    let proxies = "trusted_proxies = [\"172.16.57.1\"]";
+    let text = error_text(api_at(&scratch, "http://192.168.1.10:8080", proxies));
+    assert!(text.starts_with("trusted_proxies: "), "{text}");
+    assert!(text.contains("remove it"), "what to change: {text}");
+    let empty = api_at(&scratch, "http://192.168.1.10:8080", "trusted_proxies = []");
+    assert!(empty.is_ok(), "an empty list is no proxy");
+    for public_url in [
+        "http://localhost:8080",
+        "http://kura.localhost",
+        "http://127.0.0.1",
+        "http://[::1]:8080",
+        "https://203.0.113.9",
+    ] {
+        let config = api_at(&scratch, public_url, proxies).expect("not Profile C");
+        assert!(!config.public_url.is_profile_c(), "{public_url}");
+    }
+}
+
+#[test]
+fn a_host_header_is_compared_without_case_or_default_port() {
+    let url = |text: &str| PublicUrl::parse(text).expect("an origin");
+    for (address, header, matches) in [
+        ("http://kura:8080", "kura:8080", true),
+        ("http://kura:8080", "KuRa:8080", true),
+        ("http://kura:8080", "kura", false),
+        ("http://kura:8080", "kura:80", false),
+        ("http://kura:8080", "kura:8080:80", false),
+        ("http://kura", "kura", true),
+        ("http://kura:80", "KURA:80", true),
+        ("http://kura", "kura:80:80", false),
+        ("http://kura", "kura:8080", false),
+        ("http://kura", "kura.", false),
+        ("http://kura", "http://kura", false),
+        ("http://kura", "", false),
+        ("http://192.168.1.10", "192.168.1.10:80", true),
+        ("http://192.168.1.10", "192.168.1.100", false),
+    ] {
+        assert_eq!(
+            url(address).matches_host(header),
+            matches,
+            "{address}: {header}"
+        );
     }
 }
 

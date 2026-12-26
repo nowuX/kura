@@ -72,6 +72,7 @@ impl Web {
         let repository = Repository::open(&data).await.expect("open the database");
         let settings = Settings {
             public_url: PublicUrl::parse("https://photos.example.com").expect("public_url"),
+            lan_url: None,
             trusted_proxies: vec![],
             upload_limits: UploadLimits::default(),
             limits: Limits::default(),

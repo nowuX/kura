@@ -5,6 +5,7 @@ mod api;
 mod codec;
 mod error;
 mod limits;
+mod profile_c;
 mod value;
 mod worker_token;
 
@@ -12,6 +13,7 @@ pub use api::{ApiConfig, ApiWorkers, DEFAULT_TRASH_RETENTION_DAYS, PublicUrl, Up
 pub use codec::CodecConfig;
 pub use error::ConfigError;
 pub use limits::Limits;
+pub use profile_c::is_trusted_peer;
 pub use worker_token::WorkerToken;
 
 /// Where `kura.toml` is read from unless `--config` says otherwise.

@@ -40,6 +40,7 @@ RUN rustup toolchain install
 FROM rust AS recipe
 COPY Cargo.toml Cargo.lock ./
 COPY backend backend
+COPY cli cli
 RUN cargo chef prepare --recipe-path recipe.json
 
 FROM rust AS build
@@ -50,11 +51,13 @@ RUN --mount=type=cache,id=kura-cargo,target=/usr/local/cargo/registry \
 # The notices need only the dependencies, which the recipe's skeleton has.
 COPY backend/licenses backend/licenses
 RUN --mount=type=cache,id=kura-cargo,target=/usr/local/cargo/registry \
-    backend/licenses/notices.sh
+    backend/licenses/notices.sh api codec
 # Over the skeleton, whose manifests and Cargo.lock carry placeholder versions.
 COPY Cargo.toml Cargo.lock ./
 COPY .sqlx .sqlx
 COPY backend backend
+# A member of the workspace, but not built here: its code changes no image.
+COPY cli/Cargo.toml cli/
 # Without target/ the layer holds only the binaries: a code change makes a new one
 # each time, and nothing builds on it.
 RUN --mount=type=cache,id=kura-cargo,target=/usr/local/cargo/registry \

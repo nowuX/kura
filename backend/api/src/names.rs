@@ -1,8 +1,7 @@
 //! User, album and token names (design/api.md conventions, design/accounts.md,
 //! design/data-model.md#albums): what is shown, and the key that compares it.
 
-use caseless::Caseless;
-use common::text::is_control_or_bidi;
+use common::text::{is_control_or_bidi, name_key};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::error::ApiError;
@@ -52,8 +51,7 @@ pub const TOKEN: NameRules = NameRules {
 pub struct Name {
     /// NFC and trimmed: shown as entered.
     pub display: String,
-    /// NFC plus Unicode case folding, so "José" typed two ways, or "Straße"
-    /// and "STRASSE", are one name.
+    /// Its [`name_key`].
     pub key: String,
 }
 
@@ -81,14 +79,9 @@ impl Name {
         }
         Ok(Self {
             display: display.to_owned(),
-            key: fold(display),
+            key: name_key(display),
         })
     }
-}
-
-/// The comparison key of an already trimmed name.
-fn fold(name: &str) -> String {
-    name.chars().default_case_fold().nfc().collect()
 }
 
 #[cfg(test)]

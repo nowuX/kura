@@ -68,7 +68,7 @@ pub async fn login(
     let key_name = match body.kind {
         TokenKind::Session => {
             // It sets a cookie, so it passes the same check as cookie writes.
-            check_origin(&headers, state.public_url())?;
+            check_origin(&headers, &state)?;
             None
         }
         TokenKind::ApiKey => {

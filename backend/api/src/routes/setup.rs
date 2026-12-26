@@ -113,7 +113,7 @@ pub async fn create_owner(
     State(state): State<AppState>,
     request: Request,
 ) -> Result<Response, SetupError> {
-    check_origin(request.headers(), state.public_url())?;
+    check_origin(request.headers(), &state)?;
     let user_agent = request
         .headers()
         .get(http::header::USER_AGENT)

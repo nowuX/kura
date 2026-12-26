@@ -4,6 +4,17 @@
 [graph]
 # Dev-dependencies never ship in an artifact.
 exclude-dev = true
+# The systems Kura runs on (design/deployment.md, design/cli.md): what a crate
+# needs on any other never ships either.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+]
 
 [advisories]
 # Defaults: a vulnerability, an unsound or an unmaintained crate fails the check.

@@ -1,6 +1,7 @@
 //! The application: shared state, routes and the layers every response passes.
 
 use std::{
+    iter,
     net::IpAddr,
     path::{Path, PathBuf},
     sync::Arc,
@@ -71,6 +72,8 @@ struct Inner {
 #[derive(Debug, Clone)]
 pub struct Settings {
     pub public_url: PublicUrl,
+    /// The address on the home network, only in Profile C.
+    pub lan_url: Option<PublicUrl>,
     /// `X-Forwarded-For` is trusted only from these addresses.
     pub trusted_proxies: Vec<IpAddr>,
     pub upload_limits: UploadLimits,
@@ -115,10 +118,16 @@ impl AppState {
         self.0.setup_code.as_ref()
     }
 
-    /// The origin browsers use.
+    /// The origin browsers use, in every URL Kura shows.
     #[must_use]
     pub fn public_url(&self) -> &PublicUrl {
         &self.0.settings.public_url
+    }
+
+    /// Every address of the instance: `public_url` and, in Profile C, `lan_url`.
+    pub(crate) fn addresses(&self) -> impl Iterator<Item = &PublicUrl> {
+        let settings = &self.0.settings;
+        iter::once(&settings.public_url).chain(&settings.lan_url)
     }
 
     /// `max_upload_size`, `min_free_space` and `max_image_pixels`.
@@ -328,13 +337,18 @@ pub fn router(state: AppState) -> Router {
 
 /// Wraps `routes` in what every response needs: the request id, client
 /// address and request log; the security headers; the body limit; `500
-/// server.internal` for a panic; `no-store` on every error; `405` with no body
-/// for a method a route does not have; and the web for any other path.
+/// server.internal` for a panic; `no-store` on every error; `421` for a foreign
+/// `Host` in Profile C; `405` with no body for a method a route does not have;
+/// and the web for any other path.
 pub fn with_layers(routes: Router<AppState>, state: AppState) -> Router {
     routes
         .fallback(web::file)
         .layer(middleware::catch_panic())
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            middleware::known_host,
+        ))
         // A response that set one of these keeps its own (media: `sandbox`).
         .layer(SetResponseHeaderLayer::if_not_present(
             header::CONTENT_SECURITY_POLICY,

@@ -63,6 +63,7 @@ impl Instance {
             .expect("create the owner");
         let settings = Settings {
             public_url: PublicUrl::parse(ORIGIN).expect("public_url"),
+            lan_url: None,
             trusted_proxies: vec![],
             upload_limits: UploadLimits::default(),
             limits: Limits::default(),

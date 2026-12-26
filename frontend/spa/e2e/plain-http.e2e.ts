@@ -2,7 +2,7 @@ import { openAccount } from "./account";
 import { expect, OWNER, test } from "./instance";
 
 // As on a LAN: only localhost is a secure context over plain HTTP.
-const HOST = "kura.test";
+const HOST = "kura.local";
 test.use({
   host: HOST,
   launchOptions: { args: [`--host-resolver-rules=MAP ${HOST} 127.0.0.1`] },

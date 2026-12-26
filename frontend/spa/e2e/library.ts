@@ -117,3 +117,13 @@ export async function openTimeline(page: Page, url: string) {
 export function thumbnails(page: Page) {
   return page.locator('main img[src*="/thumb?"]');
 }
+
+/** Uploads one file with the button, and waits until the server has it. */
+export async function upload(page: Page, path: string) {
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Upload", exact: true }).click();
+  await (await chooser).setFiles(path);
+  await expect(page.getByRole("region", { name: "Uploads" })).toContainText(
+    "Uploaded: 1",
+  );
+}

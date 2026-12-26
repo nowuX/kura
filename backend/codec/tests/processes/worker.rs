@@ -742,6 +742,7 @@ fn serve_real_api(
 ) -> (JoinHandle<()>, Arc<Mutex<u32>>) {
     let settings = Settings {
         public_url: PublicUrl::parse("https://photos.example.com").expect("public_url"),
+        lan_url: None,
         trusted_proxies: vec![],
         upload_limits,
         limits: Limits::default(),

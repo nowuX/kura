@@ -64,9 +64,10 @@ export const test = base.extend<Fixtures>({
   },
   kura: async ({ instance, playwright }, use) => {
     const request = await playwright.request.newContext();
-    const { port } = new URL(instance.url);
+    // Only the browser finds `host` on this machine.
+    const { host, port } = new URL(instance.url);
     const answer = await request.post(`http://localhost:${port}/api/v1/setup`, {
-      headers: { origin: instance.url },
+      headers: { host, origin: instance.url },
       data: { code: instance.setupCode, ...OWNER },
     });
     expect(answer.status()).toBe(204);

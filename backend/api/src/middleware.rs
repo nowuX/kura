@@ -1,5 +1,5 @@
-//! Layers around every request: context and logging, security headers and
-//! panic handling.
+//! Layers around every request: context and logging, the `Host` check,
+//! security headers and panic handling.
 
 use std::{
     any::Any,
@@ -12,7 +12,7 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Response},
 };
-use http::HeaderValue;
+use http::{HeaderValue, StatusCode, header};
 use tower_http::{
     catch_panic::CatchPanicLayer,
     compression::{CompressionLayer, predicate::SizeAbove},
@@ -85,6 +85,23 @@ pub async fn request_context(
         "request"
     );
     response
+}
+
+/// In Profile C, answers `421` to a request whose `Host` is none of the
+/// instance's addresses, before anything else looks at it, so a web page that
+/// points its own domain at `api` (DNS rebinding) gets nothing from a visitor's
+/// browser. `/health` answers to any: the healthcheck calls it on loopback.
+pub async fn known_host(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    if state.public_url().is_profile_c() && request.uri().path() != "/health" {
+        let mut hosts = request.headers().get_all(header::HOST).iter();
+        let host = hosts.next().and_then(|value| value.to_str().ok());
+        let known = host.is_some_and(|host| state.addresses().any(|url| url.matches_host(host)));
+        // Exactly one Host, and it must be this instance.
+        if !known || hosts.next().is_some() {
+            return StatusCode::MISDIRECTED_REQUEST.into_response();
+        }
+    }
+    next.run(request).await
 }
 
 /// Runs a request to its end even if the client goes away, so nothing that

@@ -1,0 +1,6 @@
+# On top of compose.yaml: `api` on a second address, for a Kura without a proxy that is used
+# at home and over Tailscale (README.md).
+services:
+  api:
+    ports:
+      - "${KURA_LAN_IP:?Set KURA_LAN_IP in .env}:${KURA_PORT:-8080}:8080"

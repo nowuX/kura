@@ -13,10 +13,11 @@ product: the code implements it, phase by phase (see `design/roadmap.md`).
 ## Layout
 - Cargo workspace at the root: `backend/common` (lib; its default
   feature `server` is what the CLI leaves out), `backend/api` and
-  `backend/codec` (binaries `api` and `codec`). `cli/` arrives in 0.6.
+  `backend/codec` (binaries `api` and `codec`), and `cli` (binary `kura-cli`, the client).
 - `frontend/spa`: Vite + React + TypeScript, managed with pnpm.
-- `deploy/backend`: the images' Dockerfile, Compose (`compose.build.yaml` builds from here),
-  example configs, proxy examples and how to deploy (`README.md`).
+- `deploy/backend`: the images' Dockerfile, Compose (`compose.build.yaml` builds from here,
+  `compose.lan.yaml` adds a second address without a proxy), example configs, proxy examples and
+  how to deploy (`README.md`).
 - Pinned toolchains: `rust-toolchain.toml` (Rust 1.100.1), `frontend/spa/.node-version`
   and `packageManager` in `frontend/spa/package.json`.
 
@@ -24,16 +25,18 @@ product: the code implements it, phase by phase (see `design/roadmap.md`).
 Run from the repo root; CI (`.github/workflows/ci.yml`) runs the same ones. A `v*` tag runs them
 too and publishes the images (`.github/workflows/release.yml`).
 - Rust format: `cargo fmt --all` (CI: `cargo fmt --all --check`)
-- Rust lint: `cargo clippy --workspace --all-targets --locked -- -D warnings`
+- Rust lint: `cargo clippy --workspace --all-targets --locked -- -D warnings`, and the CLI alone, since the
+  workspace turns on the `server` feature it goes without: `cargo clippy -p kura-cli --all-targets --locked -- -D warnings`
 - Rust test: `cargo deny check licenses advisories && backend/licenses/notices.sh && cargo test --workspace --locked`
   (cargo-deny 0.22.2: `cargo install --locked cargo-deny@0.22.2`; config in `.cargo/deny.toml`)
-- `backend/licenses/notices.sh` writes the gitignored `THIRD-PARTY-LICENSES` of `api` and `codec`, and needs network
+- `backend/licenses/notices.sh` writes the gitignored `THIRD-PARTY-LICENSES` of `api`, `codec` and `kura-cli`, and needs network
   (cargo-about 0.9.3: `cargo install --locked cargo-about@0.9.3 --features cli`; config in `backend/licenses/about.toml`).
   The SPA's comes from its build (`frontend/spa/scripts/notices.ts`)
 - `codec` links libvips 8.15 or newer, built with lcms2 and with AVIF through aom, and runs
   `ffprobe` and `ffmpeg` from the `PATH` for videos, so its build and tests need the
   development files and ffmpeg (Debian and Ubuntu: `libvips-dev libheif-plugin-aomenc
   libheif-plugin-aomdec ffmpeg`; Arch: `libvips libheif aom ffmpeg`)
+- `kura-cli`'s tests of signing in run it inside util-linux's `script`, for a terminal (Linux only)
 - Rust fuzz, part of the tests (a bounded run of the metadata reader, seeded with
   `backend/common/tests/fixtures` and `backend/common/tests/corpus/videos`), from `backend/common`:
   `mkdir -p fuzz/corpus/read_metadata && cargo +nightly-2026-11-26 fuzz run --target x86_64-unknown-linux-gnu read_metadata fuzz/corpus/read_metadata tests/fixtures tests/corpus/videos -- -max_total_time=60 -timeout=5 -rss_limit_mb=1024 -malloc_limit_mb=64 -max_len=131072`
@@ -59,8 +62,9 @@ too and publishes the images (`.github/workflows/release.yml`).
   `src/paraglide`, which the type check needs)
 - End-to-end tests (Playwright, against `api` and `codec` built here, each test with its own
   instance): `pnpm -C frontend/spa e2e` (once: `pnpm -C frontend/spa exec playwright install --only-shell chromium`)
-- Exit tests of each phase (`e2e/*.exit.ts`), against the images in the Compose stack, which it builds
-  first: `pnpm -C frontend/spa e2e:compose`
+- Exit tests of each phase (`e2e/*.exit.ts`), against the images in the Compose stack, with `kura-cli`
+  from `target/debug`; it builds both first: `pnpm -C frontend/spa e2e:compose` (Profile C takes two private or Tailscale IPv4 addresses of
+  this machine; Docker's own bridge counts)
 - Both suites stay minimal: the exit tests the roadmap names, and beside them only what needs a real
   browser and no unit or API test can prove (scrolling, touch, a session that ends). Error texts,
   languages, phone or keyboard variants of a screen and mocked answers go in unit tests or nowhere

@@ -8,6 +8,7 @@
 !LICENSE
 !assets
 !backend
+!cli
 !frontend/spa
 
 backend/common/fuzz

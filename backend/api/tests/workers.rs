@@ -70,6 +70,7 @@ impl Instance {
         let token = WorkerToken::read("token_file", &token_file).expect("token");
         let settings = Settings {
             public_url: PublicUrl::parse("https://photos.example.com").expect("public_url"),
+            lan_url: None,
             trusted_proxies: vec![],
             upload_limits,
             limits: Limits::default(),

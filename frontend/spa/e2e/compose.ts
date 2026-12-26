@@ -8,7 +8,8 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { BlockList } from "node:net";
+import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { test as base, expect, type Page } from "@playwright/test";
@@ -22,6 +23,7 @@ const FILES = [
   join(DEPLOY, "compose.build.yaml"),
   join(import.meta.dirname, "compose.test.yaml"),
 ];
+const LAN_FILE = join(DEPLOY, "compose.lan.yaml");
 /** Who the containers run as, and owns what they mount. */
 const KURA_USER = "65532:65532";
 const START_TIMEOUT_MS = 60_000;
@@ -32,16 +34,21 @@ interface Fixtures {
   folder: string;
   /** `max_upload_size` of `api`, as kura.toml writes it; the example's if unset. */
   maxUploadSize: string | undefined;
+  /** Over plain HTTP on two addresses of this machine, instead of `localhost`. */
+  isProfileC: boolean;
   stack: Stack;
 }
 
 /** The images in the Compose stack, set up as deploy/backend/README.md says. */
 export interface Stack extends Instance {
+  /** The second address, in Profile C. */
+  lanUrl: string | undefined;
   compose: (...args: string[]) => Promise<string>;
 }
 
 export const test = base.extend<Fixtures>({
   maxUploadSize: [undefined, { option: true }],
+  isProfileC: [false, { option: true }],
   // biome-ignore lint/correctness/noEmptyPattern: Playwright reads the fixtures from the pattern
   folder: async ({}, use) => {
     const folder = await mkdtemp(join(tmpdir(), "kura-compose-"));
@@ -50,12 +57,14 @@ export const test = base.extend<Fixtures>({
     await rm(folder, { recursive: true, force: true });
   },
   stack: [
-    async ({ folder, maxUploadSize }, use, testInfo) => {
+    async ({ folder, maxUploadSize, isProfileC }, use, testInfo) => {
       const port = await freePort();
-      const url = `http://localhost:${port}`;
-      const compose = composeIn(folder, port);
+      const [bindIp, lanIp] = isProfileC ? networkAddresses() : ["127.0.0.1"];
+      const url = `http://${isProfileC ? bindIp : "localhost"}:${port}`;
+      const lanUrl = lanIp && `http://${lanIp}:${port}`;
+      const compose = composeIn(folder, port, bindIp, lanIp);
       let isFine = false;
-      await setUp(folder, url, maxUploadSize);
+      await setUp(folder, { url, lanUrl, maxUploadSize });
       try {
         await compose("up", "--detach", "--no-build", "--wait");
         const log = await compose("logs", "--no-color", "api");
@@ -63,7 +72,7 @@ export const test = base.extend<Fixtures>({
         if (setupCode === undefined) {
           throw new Error(`no setup code:\n${log}`);
         }
-        await use({ url, setupCode, compose });
+        await use({ url, lanUrl, setupCode, compose });
         isFine = testInfo.status === testInfo.expectedStatus;
       } finally {
         try {
@@ -98,13 +107,43 @@ export const test = base.extend<Fixtures>({
   },
 });
 
-function composeIn(folder: string, port: number): Stack["compose"] {
+/** Two addresses of this machine that Profile C allows, none of them loopback. */
+function networkAddresses(): [string, string] {
+  const allowed = new BlockList();
+  allowed.addSubnet("10.0.0.0", 8);
+  allowed.addSubnet("172.16.0.0", 12);
+  allowed.addSubnet("192.168.0.0", 16);
+  allowed.addSubnet("100.64.0.0", 10);
+  const [first, second] = Object.values(networkInterfaces())
+    .flatMap((addresses) => addresses ?? [])
+    .filter(
+      ({ family, address }) => family === "IPv4" && allowed.check(address),
+    )
+    .map(({ address }) => address);
+  if (first === undefined || second === undefined) {
+    throw new Error(
+      "Profile C needs two private or Tailscale IPv4 addresses, such as the LAN's and Docker's bridge",
+    );
+  }
+  return [first, second];
+}
+
+function composeIn(
+  folder: string,
+  port: number,
+  bindIp: string,
+  lanIp: string | undefined,
+): Stack["compose"] {
   const project = `kura-test-${randomBytes(4).toString("hex")}`;
-  const files = FILES.flatMap((file) => ["--file", file]);
+  const files = (lanIp ? [...FILES, LAN_FILE] : FILES).flatMap((file) => [
+    "--file",
+    file,
+  ]);
   const env = {
     ...process.env,
     KURA_VERSION: "test",
-    KURA_BIND_IP: "127.0.0.1",
+    KURA_BIND_IP: bindIp,
+    KURA_LAN_IP: lanIp,
     KURA_PORT: String(port),
   };
   return async (...args) => {
@@ -133,8 +172,11 @@ export async function setUpOwner(page: Page, { url, setupCode }: Stack) {
 
 async function setUp(
   folder: string,
-  url: string,
-  maxUploadSize: string | undefined,
+  {
+    url,
+    lanUrl,
+    maxUploadSize,
+  }: { url: string } & Pick<Stack, "lanUrl"> & Pick<Fixtures, "maxUploadSize">,
 ) {
   for (const path of ["api", "codec", "secrets", "data/library"]) {
     await mkdir(join(folder, path), { recursive: true });
@@ -146,13 +188,18 @@ async function setUp(
     );
     let config = example.replace("https://photos.example.com", url);
     if (service === "api" && maxUploadSize !== undefined) {
-      const line = /^max_upload_size = ".*"$/m;
-      if (!line.test(config)) {
-        throw new Error("no max_upload_size in the example of api");
-      }
-      config = config.replace(
-        line,
-        () => `max_upload_size = ${JSON.stringify(maxUploadSize)}`,
+      config = replaceLine(
+        config,
+        /^max_upload_size = ".*"$/m,
+        `max_upload_size = ${JSON.stringify(maxUploadSize)}`,
+      );
+    }
+    if (service === "api" && lanUrl !== undefined) {
+      config = replaceLine(config, /^trusted_proxies = .*$/m, "");
+      config = replaceLine(
+        config,
+        /^# lan_url = ".*"$/m,
+        `lan_url = ${JSON.stringify(lanUrl)}`,
       );
     }
     const path = join(folder, service, "kura.toml");
@@ -163,6 +210,13 @@ async function setUp(
   await writeFile(join(folder, "secrets/codec_token"), token, { mode: 0o600 });
   await chmod(join(folder, "data"), 0o700);
   await own(folder, KURA_USER, "data", "secrets/codec_token");
+}
+
+function replaceLine(config: string, line: RegExp, text: string): string {
+  if (!line.test(config)) {
+    throw new Error(`no ${line} in the example of api`);
+  }
+  return config.replace(line, () => text);
 }
 
 /** Only root can: a container of its own does it, with no network. */

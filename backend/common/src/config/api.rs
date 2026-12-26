@@ -6,15 +6,17 @@ use std::{
 };
 
 use serde::Deserialize;
-use url::Url;
+use url::{Host, Url};
 
-use super::{ConfigError, Limits, WorkerToken, limits::LimitsFile, value};
+use super::{ConfigError, Limits, WorkerToken, limits::LimitsFile, profile_c, value};
 
 /// `api`'s `kura.toml`, validated.
 #[derive(Debug, Clone)]
 pub struct ApiConfig {
-    /// The one origin browsers use; cookies and the allowed `Origin` derive from it.
+    /// The origin browsers use; cookies and the allowed `Origin` derive from it.
     pub public_url: PublicUrl,
+    /// The address on the home network, only in Profile C.
+    pub lan_url: Option<PublicUrl>,
     /// Public HTTP address, IPv4 only.
     pub listen: SocketAddrV4,
     /// Every proxy on the path to `api`, whose `X-Forwarded-*` headers are trusted.
@@ -38,6 +40,7 @@ pub struct ApiConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublicUrl {
     origin: String,
+    host: Host,
     https: bool,
 }
 
@@ -48,7 +51,7 @@ impl PublicUrl {
     ///
     /// [`ConfigError::Invalid`] naming `public_url`.
     pub fn parse(text: &str) -> Result<Self, ConfigError> {
-        public_url(text)
+        origin("public_url", text)
     }
 
     /// The origin, with no trailing slash and the host in ASCII
@@ -62,6 +65,36 @@ impl PublicUrl {
     #[must_use]
     pub fn is_https(&self) -> bool {
         self.https
+    }
+
+    /// Whether an instance at this address runs as Profile C: plain HTTP on a
+    /// network, so not on loopback.
+    #[must_use]
+    pub fn is_profile_c(&self) -> bool {
+        let loopback = match &self.host {
+            Host::Domain(name) => name == "localhost" || name.ends_with(".localhost"),
+            Host::Ipv4(ip) => ip.is_loopback(),
+            Host::Ipv6(ip) => ip.is_loopback(),
+        };
+        !self.https && !loopback
+    }
+
+    /// Whether a request's `Host` header names this `http://` address: the
+    /// same host, in any case, and port, where `:80` equals none.
+    #[must_use]
+    pub fn matches_host(&self, header: &str) -> bool {
+        // An origin never writes the default port.
+        let own = self.origin.trim_start_matches("http://");
+        let header = if own.contains(':') {
+            header
+        } else {
+            header.strip_suffix(":80").unwrap_or(header)
+        };
+        header.eq_ignore_ascii_case(own)
+    }
+
+    pub(super) fn host(&self) -> &Host {
+        &self.host
     }
 }
 
@@ -113,6 +146,7 @@ pub(super) const DEFAULT_WORKER_SOCKET: &str = "/run/kura/workers.sock";
 #[serde(deny_unknown_fields)]
 struct ApiFile {
     public_url: String,
+    lan_url: Option<String>,
     listen: Option<String>,
     trusted_proxies: Option<Vec<String>>,
     data_dir: Option<PathBuf>,
@@ -192,10 +226,19 @@ impl ApiConfig {
             )?,
         };
 
+        let public_url = PublicUrl::parse(&file.public_url)?;
+        let lan_url = file
+            .lan_url
+            .map(|text| origin("lan_url", &text))
+            .transpose()?;
+        let trusted_proxies = trusted_proxies(file.trusted_proxies.as_deref().unwrap_or_default())?;
+        profile_c::check(&public_url, lan_url.as_ref(), &trusted_proxies)?;
+
         Ok(Self {
-            public_url: public_url(&file.public_url)?,
+            public_url,
+            lan_url,
             listen: file.listen.as_deref().map_or(Ok(DEFAULT_LISTEN), listen)?,
-            trusted_proxies: trusted_proxies(file.trusted_proxies.as_deref().unwrap_or_default())?,
+            trusted_proxies,
             data_dir,
             web_dir,
             upload_limits,
@@ -218,9 +261,8 @@ impl ApiConfig {
 
 /// An `http` or `https` origin: scheme, host and optional port, nothing else
 /// (a trailing `/` is the same origin).
-fn public_url(text: &str) -> Result<PublicUrl, ConfigError> {
-    let invalid =
-        |reason: &str| ConfigError::invalid("public_url", format!("{reason}, got {text:?}"));
+fn origin(key: &str, text: &str) -> Result<PublicUrl, ConfigError> {
+    let invalid = |reason: &str| ConfigError::invalid(key, format!("{reason}, got {text:?}"));
     let url = Url::parse(text).map_err(|error| invalid(&format!("not a URL ({error})")))?;
     if !matches!(url.scheme(), "http" | "https") {
         return Err(invalid("must start with http:// or https://"));
@@ -230,13 +272,12 @@ fn public_url(text: &str) -> Result<PublicUrl, ConfigError> {
         && url.path() == "/"
         && url.query().is_none()
         && url.fragment().is_none();
-    if url.host().is_none() || !origin_only {
-        return Err(invalid(
-            "must be only a scheme, a host and an optional port (https://photos.example.com)",
-        ));
-    }
+    let host = url.host().filter(|_| origin_only).ok_or_else(|| {
+        invalid("must be only a scheme, a host and an optional port (https://photos.example.com)")
+    })?;
     Ok(PublicUrl {
         origin: url.origin().ascii_serialization(),
+        host: host.to_owned(),
         https: url.scheme() == "https",
     })
 }

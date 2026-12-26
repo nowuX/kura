@@ -1,4 +1,4 @@
-# Kura on one machine (design/deployment.md, profile A). Set up as README.md says.
+# Kura on one machine (design/deployment.md, profiles A and C). Set up as README.md says.
 name: kura
 
 # Both containers run as the same user, which owns data/ and the token. To use another,

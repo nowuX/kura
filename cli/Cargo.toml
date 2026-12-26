@@ -1,0 +1,34 @@
+[package]
+name = "kura-cli"
+description = "Uploads photos and videos to a Kura server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+blake3.workspace = true
+clap.workspace = true
+common = { path = "../backend/common", default-features = false }
+futures-util.workspace = true
+gethostname.workspace = true
+getrandom.workspace = true
+globset.workspace = true
+jiff = { workspace = true, features = ["tz-system"] }
+notify.workspace = true
+percent-encoding.workspace = true
+reqwest = { workspace = true, features = ["stream"] }
+rpassword.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "signal", "time"] }
+toml.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
