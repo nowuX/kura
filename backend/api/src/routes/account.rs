@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::{
+    access::Refused,
     accounts::{
         auth::{Auth, now_ms, unauthorized},
         password, reauthentication,
@@ -114,7 +115,7 @@ pub async fn change_password(
     auth: Auth,
     Extension(ClientIp(client)): Extension<ClientIp>,
     Json(body): Json<ChangePasswordRequest>,
-) -> Result<Response, ApiError> {
+) -> Result<Response, Refused> {
     password::check_new(&body.new, "new")?;
     let current_hash =
         reauthentication::check_password(&state, auth, client, &body.current_password).await?;
@@ -123,9 +124,14 @@ pub async fn change_password(
             "user.password_unchanged",
             "The new password is the current one",
         )
-        .with_field("new"));
+        .with_field("new")
+        .into());
     }
-    let new_hash = state.hasher().hash(&body.new).await?;
+    let new_hash = state
+        .hasher()
+        .hash(&body.new)
+        .await
+        .map_err(ApiError::from)?;
     let changed = state
         .repository()
         .change_password(PasswordChange {
@@ -146,7 +152,7 @@ pub async fn change_password(
             Ok(StatusCode::NO_CONTENT.into_response())
         }
         PasswordChanged::Unauthorized => Ok(unauthorized(auth.transport, state.public_url())),
-        PasswordChanged::Stale => Err(reauthentication::wrong_password()),
+        PasswordChanged::Stale => Err(reauthentication::wrong_password().into()),
     }
 }
 

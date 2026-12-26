@@ -14,11 +14,12 @@ use common::id::Id;
 use http::StatusCode;
 
 use super::{
-    auth::Auth,
+    auth::{Auth, now_ms, unauthorized},
     failed_sign_ins::{Key, PARALLEL_RETRY, Refusal, Subject, Table},
     password::store_rehash,
 };
 use crate::{
+    access::Refused,
     app::AppState,
     error::{ApiError, run_to_end},
 };
@@ -34,15 +35,16 @@ const KEYS_TOTAL: usize = 10_000;
 ///
 /// # Errors
 ///
-/// `403 auth.wrong_password` (the fifth in a row also revokes the token), `429
-/// auth.too_many_attempts`, `auth.locked` or `auth.busy`, or `500
-/// server.internal`.
+/// `401` when the token stopped being valid since the request was
+/// authenticated, `403 auth.wrong_password` (the fifth in a row also revokes
+/// the token), `429 auth.too_many_attempts`, `auth.locked` or `auth.busy`, or
+/// `500 server.internal`.
 pub async fn check_password(
     state: &AppState,
     auth: Auth,
     client: IpAddr,
     current_password: &str,
-) -> Result<String, ApiError> {
+) -> Result<String, Refused> {
     // To the end even if the client goes away, so it always counts.
     let current_password = current_password.to_owned();
     run_to_end(check(state.clone(), auth, client, current_password)).await
@@ -53,11 +55,22 @@ async fn check(
     auth: Auth,
     client: IpAddr,
     current_password: String,
-) -> Result<String, ApiError> {
-    let attempt =
-        state
-            .reauthentications()
-            .begin(auth.user_id, auth.token_id, client, Instant::now())?;
+) -> Result<String, Refused> {
+    let attempt = state
+        .reauthentications()
+        .begin(auth.user_id, auth.token_id, client, Instant::now())
+        .map_err(ApiError::from)?;
+    // Requests may be authenticated long before their body arrives: ones held
+    // back must not buy guesses once the token is revoked.
+    let valid = state
+        .repository()
+        .is_token_valid(auth.token_id, auth.user_id, now_ms())
+        .await
+        .map_err(ApiError::internal)?;
+    if !valid {
+        let response = unauthorized(auth.transport, state.public_url());
+        return Err(Refused::Unauthorized(Box::new(response)));
+    }
     let user = state
         .repository()
         .credentials(auth.user_id)
@@ -67,7 +80,8 @@ async fn check(
     let verification = state
         .hasher()
         .verify(&user.password_hash, &current_password)
-        .await?;
+        .await
+        .map_err(ApiError::from)?;
     if verification.matches {
         attempt.succeeded();
         return Ok(store_rehash(&state, auth.user_id, user.password_hash, verification).await);
@@ -79,11 +93,14 @@ async fn check(
         tracing::warn!(name = %user.name, %client, minutes, "re-authentication locked");
     }
     if failure.revoke_token {
-        state
+        let deleted = state
             .repository()
             .delete_token(auth.user_id, auth.token_id)
-            .await
-            .map_err(ApiError::internal)?;
+            .await;
+        if let Err(error) = deleted {
+            state.reauthentications().token_kept(auth.token_id);
+            return Err(ApiError::internal(error).into());
+        }
         state.token_ended(auth.token_id);
         tracing::warn!(
             name = %user.name,
@@ -92,7 +109,7 @@ async fn check(
             "a token was revoked after {WRONG_PER_TOKEN} wrong passwords in a row"
         );
     }
-    Err(wrong_password())
+    Err(wrong_password().into())
 }
 
 /// `403 auth.wrong_password`.
@@ -125,7 +142,7 @@ struct Counts {
 struct TokenState {
     /// Wrong passwords in a row.
     wrong: u32,
-    /// A password check is running for it.
+    /// A password check is running for it, or it is being revoked.
     checking: bool,
 }
 
@@ -148,7 +165,11 @@ impl Reauthentications {
 
     /// Starts a password check for `user_id`, asked for by `token_id` from
     /// `client`, unless either is being checked already or must wait.
-    fn begin(
+    ///
+    /// # Errors
+    ///
+    /// The [`Refusal`] to answer, with nothing counted.
+    pub fn begin(
         &self,
         user_id: Id,
         token_id: Id,
@@ -180,6 +201,14 @@ impl Reauthentications {
         self.lock().tokens.remove(&token_id);
     }
 
+    /// A token that could not be revoked takes checks again; its next wrong
+    /// password asks for it again.
+    fn token_kept(&self, token_id: Id) {
+        if let Some(token) = self.lock().tokens.get_mut(&token_id) {
+            token.checking = false;
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, Counts> {
         self.counts.lock().expect("lock poisoned")
     }
@@ -187,18 +216,19 @@ impl Reauthentications {
 
 /// What a wrong password brings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Failure {
+pub struct Failure {
     /// It locked the user's re-authentication from that IP this long.
-    locked_for: Option<Duration>,
-    /// It was the fifth in a row for its token.
-    revoke_token: bool,
+    pub locked_for: Option<Duration>,
+    /// It was the fifth in a row for its token, which takes no other check
+    /// until it is revoked.
+    pub revoke_token: bool,
 }
 
 /// A password check in progress; its user and IP, and its token, take no other
 /// meanwhile. Dropped without an outcome (hashing was busy or failed), it
 /// counts nothing.
 #[derive(Debug)]
-struct Attempt<'a> {
+pub struct Attempt<'a> {
     reauthentications: &'a Reauthentications,
     key: Key,
     token_id: Id,
@@ -208,15 +238,16 @@ struct Attempt<'a> {
 
 impl Attempt<'_> {
     /// The password was wrong: counts it for the user and IP, and the token.
-    fn failed(mut self, now: Instant) -> Failure {
+    #[must_use]
+    pub fn failed(mut self, now: Instant) -> Failure {
         self.finished = true;
         let mut counts = self.reauthentications.lock();
         let locked_for = counts.table.fail(&self.key, self.client, now);
         // A token that ended meanwhile has nothing left to count.
         let revoke_token = counts.tokens.get_mut(&self.token_id).is_some_and(|token| {
-            token.checking = false;
             token.wrong = token.wrong.saturating_add(1);
-            token.wrong >= WRONG_PER_TOKEN
+            token.checking = token.wrong >= WRONG_PER_TOKEN;
+            token.checking
         });
         Failure {
             locked_for,
@@ -225,7 +256,7 @@ impl Attempt<'_> {
     }
 
     /// The password was right: the user and IP, and the token, start over.
-    fn succeeded(mut self) {
+    pub fn succeeded(mut self) {
         self.finished = true;
         let mut counts = self.reauthentications.lock();
         counts.table.succeed(&self.key);
@@ -346,8 +377,17 @@ mod tests {
             .map(|n| fail(&limiter, user, token, &format!("192.0.2.{n}"), now).revoke_token)
             .collect();
         assert_eq!(revoked, [false, false, false, false, true]);
-        // Until its row is gone every further one asks for it again.
-        assert!(fail(&limiter, user, token, "192.0.2.6", now).revoke_token);
+        assert_eq!(
+            limiter
+                .begin(user, token, ip("192.0.2.6"), now)
+                .expect_err("while it is revoked"),
+            Refusal::Wait(secs(1))
+        );
+        limiter.token_kept(token);
+        assert!(
+            fail(&limiter, user, token, "192.0.2.6", now).revoke_token,
+            "asked for again when it could not be revoked"
+        );
         limiter.token_ended(token);
         assert!(limiter.lock().tokens.is_empty(), "nothing is kept of it");
     }
@@ -434,6 +474,19 @@ mod tests {
         limiter
             .begin(Id::generate(), Id::generate(), ip("2001:db8:0:ff::1"), now)
             .expect("another user");
+        // Three more /56s bring the /48 to its 200.
+        for n in 0..150 {
+            let client = format!("2001:db8:0:{:x}::1", 0x100 * (n / 50 + 1) + n % 50);
+            fail(&limiter, user, Id::generate(), &client, now);
+        }
+        assert_eq!(
+            refusal(&limiter, user, "2001:db8:0:ff00::1", now),
+            Refusal::Wait(secs(15 * 60)),
+            "another /56 of the same /48"
+        );
+        limiter
+            .begin(user, Id::generate(), ip("2001:db8:1::1"), now)
+            .expect("another /48");
     }
 
     #[test]

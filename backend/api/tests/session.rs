@@ -2,30 +2,40 @@
 //! the rule that every route outside the public list needs a token.
 
 use std::{
+    convert::Infallible,
     fs,
-    io::Write,
+    io::{self, Write},
     net::Ipv4Addr,
     path::PathBuf,
     process::{Command, Stdio},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use api::{
-    accounts::{failed_sign_ins::FailedSignIns, setup_code::SetupCode, token::Secret},
+    accounts::{
+        failed_sign_ins::FailedSignIns, reauthentication::Reauthentications, setup_code::SetupCode,
+        token::Secret,
+    },
     app::{AppState, Settings, router},
     openapi::ApiDoc,
     repository::{NewSession, PasswordChange, PasswordChanged, Repository},
 };
-use axum::{Router, body::Body};
+use axum::{
+    Router,
+    body::{Body, Bytes},
+};
 use common::{
     config::{Limits, PublicUrl, UploadLimits},
     id::Id,
     storage::Store,
 };
+use futures_util::stream;
 use http::{Method, Request, Response, StatusCode, header};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+use tokio::sync::oneshot;
 use tower::ServiceExt;
 use utoipa::OpenApi;
 
@@ -980,7 +990,21 @@ async fn a_password_change_checks_the_form_then_the_password_then_that_it_differ
     );
     assert_eq!(code_of(&answer), "auth.wrong_password");
     assert_eq!(answer["errors"][0]["field"], "current_password");
-    assert!(instance.is_valid(&session).await);
+}
+
+#[tokio::test]
+async fn a_wrong_current_password_changes_nothing() {
+    let instance = Instance::with_owner().await;
+    let session = instance.session().await;
+    let (other, key) = (instance.session().await, instance.api_key().await);
+    let (response, _) = instance
+        .change_password(&session, &change_revoking_keys(WRONG, NEW_PASSWORD))
+        .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    for credential in [&session, &other, &key] {
+        assert!(instance.is_valid(credential).await, "{credential}");
+    }
+    instance.session().await;
 }
 
 #[tokio::test]
@@ -1055,6 +1079,130 @@ async fn five_wrong_passwords_in_a_row_revoke_the_token() {
         assert!(ends(&mut stream).await, "with its event stream");
     }
     assert!(instance.is_valid(&other).await, "only the one that asked");
+}
+
+#[tokio::test]
+async fn a_request_held_back_buys_no_guess_once_its_token_is_revoked() {
+    let instance = Instance::with_owner().await;
+    // Not even the right password is told apart.
+    for password in [WRONG, PASSWORD] {
+        let session = instance.session().await;
+        let (authenticated, is_authenticated) = oneshot::channel();
+        let (send_body, body_sent) = oneshot::channel();
+        let body = Bytes::from(change(password, NEW_PASSWORD).to_string());
+        // Read only once the request is authenticated.
+        let body = Body::from_stream(stream::once(async move {
+            authenticated.send(()).expect("the test waits");
+            body_sent.await.expect("the test sends it");
+            Ok::<_, Infallible>(body)
+        }));
+        let request = with_credential(Request::post("/api/v1/me/password"), &session)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ORIGIN, ORIGIN)
+            .body(body)
+            .expect("request");
+        let answer = tokio::spawn(instance.app().oneshot(request));
+        is_authenticated.await.expect("it asks for the body");
+        let (response, _) = instance
+            .send(
+                with_credential(Request::post("/api/v1/auth/logout"), &session)
+                    .header(header::ORIGIN, ORIGIN)
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        send_body.send(()).expect("the request waits");
+
+        let response = answer.await.expect("no panic").expect("infallible");
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let cookie = response.headers()[header::SET_COOKIE]
+            .to_str()
+            .expect("text");
+        assert!(cookie.contains("Max-Age=0"), "{cookie}");
+        assert_eq!(
+            format!("{:?}", instance.state.reauthentications()),
+            format!("{:?}", Reauthentications::default()),
+            "nothing was counted"
+        );
+    }
+    instance.session().await;
+}
+
+/// A log kept in memory.
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().expect("lock poisoned").write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn re_authentication_locks_and_revocations_are_logged_without_the_password() {
+    let instance = Instance::with_owner().await;
+    let session = instance.session().await;
+    let (user, token): (Vec<u8>, Vec<u8>) =
+        sqlx::query_as("SELECT user_id, id FROM tokens ORDER BY id DESC LIMIT 1")
+            .fetch_one(&mut instance.database().await)
+            .await
+            .expect("the session");
+    let id = |bytes: Vec<u8>| Id::from_bytes(bytes.try_into().expect("16 bytes"));
+    let (user, token) = (id(user), id(token));
+    // Two wrong passwords from one IP and two from others, their waits over.
+    let ago = |seconds| {
+        Instant::now()
+            .checked_sub(Duration::from_secs(seconds))
+            .expect("the machine started before")
+    };
+    for (client, at) in [
+        ("203.0.113.7", ago(120)),
+        ("203.0.113.7", ago(60)),
+        ("192.0.2.1", ago(60)),
+        ("192.0.2.2", ago(60)),
+    ] {
+        let failure = instance
+            .state
+            .reauthentications()
+            .begin(user, token, client.parse().expect("an address"), at)
+            .expect("the wait is over")
+            .failed(at);
+        assert!(!failure.revoke_token);
+    }
+
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_ansi(false)
+        .finish();
+    // The runtime has one thread, so it also covers the check's own task.
+    let logging = tracing::subscriber::set_default(subscriber);
+    let (response, _) = instance
+        .change_password_from("203.0.113.7", &session, &change(WRONG, NEW_PASSWORD))
+        .await;
+    drop(logging);
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let log = String::from_utf8(log.0.lock().expect("lock poisoned").clone()).expect("text");
+    let line = |text: &str| {
+        log.lines()
+            .find(|line| line.contains(text))
+            .unwrap_or_else(|| panic!("{text}: {log}"))
+    };
+    let locked = line("re-authentication locked");
+    let revoked = line("a token was revoked after 5 wrong passwords in a row");
+    for part in ["WARN", "name=Owner", "client=203.0.113.7"] {
+        assert!(locked.contains(part), "{part}: {locked}");
+        assert!(revoked.contains(part), "{part}: {revoked}");
+    }
+    assert!(locked.contains("minutes=15"), "{locked}");
+    assert!(revoked.contains(&format!("token={token}")), "{revoked}");
+    assert!(!log.contains(WRONG), "{log}");
 }
 
 #[tokio::test]

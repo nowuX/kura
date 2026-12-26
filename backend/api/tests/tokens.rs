@@ -390,6 +390,17 @@ async fn a_new_key_checks_its_name_then_the_password() {
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{expected}");
         assert_eq!(code(&body), (expected, Some("name")));
     }
+    for body in [
+        json!({ "current_password": WRONG }),
+        json!({ "name": "nas" }),
+        json!({ "name": 7, "current_password": WRONG }),
+    ] {
+        let (response, answer) = instance
+            .send(Method::POST, "/api/v1/tokens", &session.cookie, Some(&body))
+            .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(code(&answer).0, "request.invalid", "{body}");
+    }
     let (response, body) = instance
         .create(&session.cookie, &"n".repeat(255), WRONG)
         .await;
@@ -434,7 +445,12 @@ async fn one_key_past_the_limit_is_refused_and_none_is_ended() {
 
 #[tokio::test]
 async fn below_the_free_space_reserve_sessions_start_but_no_key_is_created() {
-    let instance = Instance::with_limits(Limits::default(), full_disk()).await;
+    // No room for one more key either, which is only looked at after.
+    let limits = Limits {
+        api_keys_per_user: 0,
+        ..Limits::default()
+    };
+    let instance = Instance::with_limits(limits, full_disk()).await;
     let session = instance.session().await;
     let (response, body) = instance.create(&session.cookie, "nas", PASSWORD).await;
     assert_eq!(response.status(), StatusCode::INSUFFICIENT_STORAGE);
@@ -650,4 +666,74 @@ async fn a_key_whose_token_or_password_is_no_longer_current_is_not_created() {
         assert_eq!(outcome, expected);
     }
     assert_eq!(instance.list(&session.cookie).await.len(), 1, "no key");
+}
+
+#[tokio::test]
+async fn what_changes_after_the_password_check_stops_the_action() {
+    const CHECKING: &str = "checking: true";
+    let new_password = "a brand new owner password";
+    let actions = [
+        (
+            "/api/v1/tokens",
+            json!({ "name": "nas", "current_password": PASSWORD }),
+        ),
+        (
+            "/api/v1/me/password",
+            json!({ "current_password": PASSWORD, "new": new_password, "revoke_keys": true }),
+        ),
+    ];
+    let changes = [
+        ("DELETE FROM tokens", StatusCode::UNAUTHORIZED, ""),
+        (
+            "UPDATE users SET password_hash = 'another'",
+            StatusCode::FORBIDDEN,
+            "auth.wrong_password",
+        ),
+    ];
+    for (path, body) in &actions {
+        for (change, status, expected) in changes {
+            let instance = Instance::new().await;
+            let session = instance.session().await;
+            let is_checking =
+                || format!("{:?}", instance.state.reauthentications()).contains(CHECKING);
+            // Holds the one writer, so the action waits for it once the
+            // password is checked, and finds what changed.
+            let mut database = instance.database().await;
+            let mut writing = database
+                .begin_with("BEGIN IMMEDIATE")
+                .await
+                .expect("take the writer");
+            sqlx::query(change)
+                .execute(&mut *writing)
+                .await
+                .expect("change");
+            let ((response, answer), ()) = tokio::join!(
+                instance.send(Method::POST, path, &session.cookie, Some(body)),
+                async {
+                    for expected in [true, false] {
+                        while is_checking() != expected {
+                            tokio::task::yield_now().await;
+                        }
+                    }
+                    writing.commit().await.expect("commit");
+                }
+            );
+            assert_eq!(response.status(), status, "{path} after {change}");
+            assert_eq!(code(&answer).0, expected, "{path} after {change}");
+            let (keys, hash): (i64, String) = sqlx::query_as(
+                "SELECT (SELECT COUNT(*) FROM tokens WHERE kind = 'api_key'), password_hash
+                 FROM users",
+            )
+            .fetch_one(&mut database)
+            .await
+            .expect("what is stored");
+            assert_eq!(keys, 0, "{path} after {change}");
+            let kept = if expected.is_empty() {
+                &instance.hash
+            } else {
+                "another"
+            };
+            assert_eq!(hash, kept, "{path} after {change}");
+        }
+    }
 }

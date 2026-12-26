@@ -20,7 +20,7 @@ use bytes::Bytes;
 use common::{
     config::{DEFAULT_TRASH_RETENTION_DAYS, Limits, PublicUrl, UploadLimits},
     id::Id,
-    storage::Store,
+    storage::{DerivedKind, Store},
 };
 use futures_util::{StreamExt, stream};
 use http::{Method, Request, Response, StatusCode, header};
@@ -834,39 +834,10 @@ async fn each_user_has_their_own_library_and_the_owner_no_access_to_it() {
     assert_eq!(instance.assets(&olga, "").await, [olgas.as_str()]);
     let mut listed = instance.assets(&ana, "").await;
     listed.sort();
-    let mut expected = [anas.clone(), only_anas.clone()];
+    let mut expected = [anas.clone(), only_anas];
     expected.sort();
     assert_eq!(listed, expected);
 
-    let (_, album) = instance
-        .post(&ana, "/api/v1/albums", &json!({ "name": "Ana's" }))
-        .await;
-    let album = album["id"].as_str().expect("the album's id");
-
-    // Both ways: nobody reaches the other's, the owner included.
-    for (who, cookie, own, others) in [
-        ("the owner", &olga, &olgas, &only_anas),
-        ("Ana", &ana, &anas, &olgas),
-    ] {
-        for (id, expected) in [(own, StatusCode::OK), (others, StatusCode::NOT_FOUND)] {
-            for path in ["", "/original"] {
-                let path = format!("/api/v1/assets/{id}{path}");
-                let (status, _) = instance.get(cookie, &path).await;
-                assert_eq!(status, expected, "{who}: {path}");
-            }
-        }
-        for action in ["favorite", "archive", "trash"] {
-            let body = json!({ "ids": [own, others], "action": action });
-            let (status, _) = instance.post(cookie, "/api/v1/assets/bulk", &body).await;
-            assert_eq!(status, StatusCode::NOT_FOUND, "{who}: {action}");
-        }
-    }
-    let (status, _) = instance
-        .get(&olga, &format!("/api/v1/albums/{album}"))
-        .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "Ana's album");
-    let (_, albums) = instance.get(&olga, "/api/v1/albums").await;
-    assert_eq!(albums["items"], json!([]), "Ana's album is not listed");
     let hash = blake3::hash(&hers).to_hex().to_string();
     let (_, found) = instance
         .post(&olga, "/api/v1/assets/exists", &json!({ "hashes": [hash] }))
@@ -887,6 +858,322 @@ async fn each_user_has_their_own_library_and_the_owner_no_access_to_it() {
     assert!(status.is_success(), "{status}");
     assert_eq!(instance.assets(&ana, "?view=trash").await, [anas]);
     assert_eq!(instance.assets(&olga, "").await, [olgas]);
+}
+
+/// A user signed in, with one asset only they have, one everybody has and one
+/// in the trash, an album with the first and an API key.
+struct Library {
+    who: &'static str,
+    cookie: String,
+    mine: String,
+    /// The BLAKE3 of `mine`, as clients send it.
+    hash: String,
+    common: String,
+    trashed: String,
+    album: String,
+    key: String,
+}
+
+impl Library {
+    /// Fills the library of whoever has `cookie` and `password`.
+    async fn fill(
+        instance: &Instance,
+        who: &'static str,
+        cookie: String,
+        password: &str,
+        [mine, trashed]: [&str; 2],
+    ) -> Self {
+        let photo = fixture(mine);
+        let hash = blake3::hash(&photo).to_hex().to_string();
+        let mine = instance.upload(&cookie, "mine.jpg", &photo).await;
+        let common = fixture("full-exif.jpg");
+        let common = instance.upload(&cookie, "common.jpg", &common).await;
+        let trashed = fixture(trashed);
+        let trashed = instance.upload(&cookie, "trashed.jpg", &trashed).await;
+        let album = json!({ "name": "Trip" });
+        let (_, album) = instance.post(&cookie, "/api/v1/albums", &album).await;
+        let key = json!({ "name": "nas", "current_password": password });
+        let (_, key) = instance.post(&cookie, "/api/v1/tokens", &key).await;
+        let id = |body: &Value| body["id"].as_str().expect("an id").to_owned();
+        let library = Self {
+            who,
+            cookie,
+            mine,
+            hash,
+            common,
+            trashed,
+            album: id(&album),
+            key: id(&key),
+        };
+        for body in [
+            json!({ "ids": [library.mine], "action": "album_add", "album": library.album }),
+            json!({ "ids": [library.mine], "action": "favorite" }),
+            json!({ "ids": [library.trashed], "action": "trash" }),
+        ] {
+            let (status, _) = instance
+                .post(&library.cookie, "/api/v1/assets/bulk", &body)
+                .await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "{who}: {body}");
+        }
+        library
+    }
+
+    /// Everything that names something of theirs.
+    fn ids(&self) -> [&str; 5] {
+        [
+            &self.mine,
+            &self.common,
+            &self.trashed,
+            &self.album,
+            &self.key,
+        ]
+    }
+
+    /// All they see: every view, their albums and their tokens.
+    async fn seen(&self, instance: &Instance) -> String {
+        let album = format!("?album={}", self.album);
+        let mut seen = Vec::new();
+        for query in [
+            "",
+            "?view=favorites",
+            "?view=archive",
+            "?view=recent",
+            "?view=trash",
+            &album,
+        ] {
+            seen.push(json!({ query: instance.assets(&self.cookie, query).await }));
+        }
+        for id in [&self.mine, &self.common, &self.trashed] {
+            let path = format!("/api/v1/assets/{id}");
+            seen.push(instance.get(&self.cookie, &path).await.1);
+        }
+        for path in ["/api/v1/me", "/api/v1/albums", "/api/v1/tokens"] {
+            seen.push(instance.get(&self.cookie, path).await.1);
+        }
+        Value::from(seen).to_string()
+    }
+
+    /// The requests of a route that name something of `victim`, with their
+    /// bodies: every way to reach it. None for a route that names nothing,
+    /// which acts only on the caller.
+    fn attacks(&self, method: &Method, path: &str, victim: &Self) -> Vec<(String, Value)> {
+        let with_id = |id: &str| path.replace("{id}", id);
+        let ids = |ids: &[&String], action: &str| json!({ "ids": ids, "action": action });
+        let in_album = |id: &String, action: &str, album: &String| json!({ "ids": [id], "action": action, "album": album });
+        match (method.as_str(), path) {
+            (
+                "GET",
+                "/api/v1/assets/{id}"
+                | "/api/v1/assets/{id}/original"
+                | "/api/v1/assets/{id}/thumb"
+                | "/api/v1/assets/{id}/preview",
+            ) => [&victim.mine, &victim.common, &victim.trashed]
+                .into_iter()
+                .map(|id| (with_id(id), Value::Null))
+                .collect(),
+            ("GET" | "PATCH" | "DELETE", "/api/v1/albums/{id}") => {
+                vec![(with_id(&victim.album), json!({ "name": "Taken" }))]
+            }
+            ("DELETE", "/api/v1/tokens/{id}") => vec![(with_id(&victim.key), Value::Null)],
+            ("GET", "/api/v1/timeline/buckets" | "/api/v1/timeline/buckets/{month}") => {
+                let path = path.replace("{month}", "2024-06");
+                vec![(format!("{path}?album={}", victim.album), Value::Null)]
+            }
+            ("POST", "/api/v1/assets/bulk") => {
+                let mut bodies = Vec::new();
+                for action in ["favorite", "unfavorite", "archive", "unarchive", "trash"] {
+                    bodies.push(ids(&[&victim.mine], action));
+                    bodies.push(ids(&[&self.mine, &victim.mine], action));
+                }
+                for action in ["restore", "purge"] {
+                    bodies.push(ids(&[&victim.trashed], action));
+                    bodies.push(ids(&[&self.trashed, &victim.trashed], action));
+                }
+                for action in ["album_add", "album_remove"] {
+                    bodies.push(in_album(&victim.mine, action, &victim.album));
+                    bodies.push(in_album(&self.mine, action, &victim.album));
+                    bodies.push(in_album(&victim.mine, action, &self.album));
+                }
+                bodies
+                    .into_iter()
+                    .map(|body| (path.to_owned(), body))
+                    .collect()
+            }
+            (
+                "GET",
+                "/api/v1/albums" | "/api/v1/events" | "/api/v1/me" | "/api/v1/server"
+                | "/api/v1/tokens",
+            )
+            | (
+                "POST",
+                "/api/v1/albums"
+                | "/api/v1/assets"
+                | "/api/v1/assets/exists"
+                | "/api/v1/auth/logout"
+                | "/api/v1/me/password"
+                | "/api/v1/tokens"
+                | "/api/v1/tokens/revoke-sessions"
+                | "/api/v1/trash/empty",
+            ) => Vec::new(),
+            _ => panic!("say here how {method} {path} is kept apart"),
+        }
+    }
+}
+
+const BEAS: &str = "bea's own long password";
+
+/// The libraries of the owner, of Ana and of Bea, their photos processed.
+async fn three_libraries(instance: &Instance) -> [Library; 3] {
+    let ana = instance.ana().await;
+    let (status, _) = instance
+        .post(&instance.cookie, USERS, &new_user("Bea", BEAS, PASSWORD))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "Bea");
+    let bea = instance.sign_in("bea", BEAS).await;
+    let olga = instance.cookie.clone();
+    let libraries = [
+        Library::fill(
+            instance,
+            "olga",
+            olga,
+            PASSWORD,
+            ["plain.jpg", "orientation-2.jpg"],
+        )
+        .await,
+        Library::fill(
+            instance,
+            "ana",
+            ana,
+            ANAS,
+            ["progressive.jpg", "orientation-3.jpg"],
+        )
+        .await,
+        Library::fill(
+            instance,
+            "bea",
+            bea,
+            BEAS,
+            ["orientation-6.jpg", "orientation-4.jpg"],
+        )
+        .await,
+    ];
+    // Thumbnails and previews, so that a 404 is not for want of them.
+    let mut derived = Vec::new();
+    for (kind, extension) in [(DerivedKind::Thumb, "webp"), (DerivedKind::Preview, "avif")] {
+        let bytes = Bytes::from_static(b"an image");
+        let key = instance.state.store().put_derived(kind, extension, bytes);
+        derived.push(key.await.expect("store it").as_str().to_owned());
+    }
+    sqlx::query("UPDATE contents SET thumb_key = ?, preview_key = ?, thumbhash = x'fb0102'")
+        .bind(&derived[0])
+        .bind(&derived[1])
+        .execute(&mut instance.database().await)
+        .await
+        .expect("store the results");
+    libraries
+}
+
+/// Tries every route of the API with what `victim` has, as `caller`.
+async fn attack_every_route(instance: &Instance, caller: &Library, victim: &Library) {
+    let who = format!("{} against {}", caller.who, victim.who);
+    let (seen, before) = (caller.seen(instance).await, victim.seen(instance).await);
+    for id in victim.ids() {
+        assert!(before.contains(id), "{who}: {id} is there to be seen");
+        assert!(!seen.contains(id), "{who}: {id}");
+    }
+    let body = json!({ "hashes": [victim.hash] });
+    let (_, found) = instance
+        .post(&caller.cookie, "/api/v1/assets/exists", &body)
+        .await;
+    assert_eq!(found["items"][0]["state"], "missing", "{who}: {found}");
+
+    let mut attacks = 0;
+    for (path, item) in &ApiDoc::openapi().paths.paths {
+        // Public, or the owner's alone, which have their own tests.
+        if ["/health", "/api/v1/setup", "/api/v1/auth/login"].contains(&path.as_str())
+            || path.starts_with("/api/v1/admin/")
+        {
+            continue;
+        }
+        for (method, present) in [
+            (Method::GET, item.get.is_some()),
+            (Method::POST, item.post.is_some()),
+            (Method::PATCH, item.patch.is_some()),
+            (Method::DELETE, item.delete.is_some()),
+        ] {
+            if !present {
+                continue;
+            }
+            for (path, body) in caller.attacks(&method, path, victim) {
+                let mut request = post("203.0.113.1", &caller.cookie, &path, &body);
+                *request.method_mut() = method.clone();
+                let (response, bytes) = instance.send(request).await;
+                let status = response.status();
+                assert_eq!(
+                    status,
+                    StatusCode::NOT_FOUND,
+                    "{who}: {method} {path} {body}"
+                );
+                assert!(bytes.is_empty(), "{who}: {method} {path} {body}");
+                attacks += 1;
+            }
+            // The same reads of their own things do answer.
+            if method == Method::GET {
+                for (path, _) in caller.attacks(&method, path, caller) {
+                    let (status, _) = instance.get(&caller.cookie, &path).await;
+                    assert!(
+                        [StatusCode::OK, StatusCode::FOUND].contains(&status),
+                        "{who}: {path} of their own: {status}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(attacks > 30, "the routes were found: {attacks}");
+    assert_eq!(caller.seen(instance).await, seen, "{who}: all or nothing");
+    assert_eq!(victim.seen(instance).await, before, "{who}");
+}
+
+#[tokio::test]
+async fn nobody_reaches_anothers_library_through_any_route() {
+    let instance = Instance::new().await;
+    let libraries = three_libraries(&instance).await;
+    // The owner against a user, a user against the owner, and between users.
+    for (caller, victim) in [(0, 1), (0, 2), (1, 0), (1, 2), (2, 0), (2, 1)] {
+        attack_every_route(&instance, &libraries[caller], &libraries[victim]).await;
+    }
+}
+
+#[tokio::test]
+async fn what_acts_on_all_of_ones_own_leaves_the_others_alone() {
+    const NEW: &str = "another password of their own";
+    let instance = Instance::new().await;
+    let mut libraries = three_libraries(&instance).await;
+    for (caller, password) in [(0, PASSWORD), (1, ANAS), (2, BEAS)] {
+        let others = [(caller + 1) % 3, (caller + 2) % 3];
+        let mut before = Vec::new();
+        for other in others {
+            before.push(libraries[other].seen(&instance).await);
+        }
+        let Library { who, cookie, .. } = &libraries[caller];
+        let who = *who;
+        let new_password = json!({ "current_password": password, "new": NEW, "revoke_keys": true });
+        for (path, body) in [
+            ("/api/v1/trash/empty", &Value::Null),
+            ("/api/v1/tokens/revoke-sessions", &Value::Null),
+            ("/api/v1/me/password", &new_password),
+            ("/api/v1/auth/logout", &Value::Null),
+        ] {
+            let (status, answer) = instance.post(cookie, path, body).await;
+            assert!(status.is_success(), "{who}: {path}: {answer}");
+        }
+        for (other, before) in others.into_iter().zip(before) {
+            let library = &libraries[other];
+            let after = library.seen(&instance).await;
+            assert_eq!(after, before, "{who} on {}", library.who);
+        }
+        libraries[caller].cookie = instance.sign_in(who, NEW).await;
+    }
 }
 
 #[tokio::test]
@@ -1024,6 +1311,58 @@ async fn disabling_ends_every_access_at_once_and_keeps_the_library() {
     // Enabling an active user changes nothing.
     instance.set_disabled(&id, &json!(false)).await;
     assert!(instance.is_valid(&session).await, "still signed in");
+}
+
+#[tokio::test]
+async fn a_sign_in_under_way_does_not_outlive_a_disable_or_a_reset() {
+    let instance = Instance::new().await;
+    instance.ana().await;
+    let session = json!({ "user": "ana", "password": ANAS, "kind": "session" });
+    let mut key = session.clone();
+    key["kind"] = json!("api_key");
+    key["name"] = json!("nas");
+    let mut network = 0;
+    for change in [
+        "UPDATE users SET state = 'disabled' WHERE name = 'Ana'",
+        "UPDATE users SET password_hash = 'another' WHERE name = 'Ana'",
+    ] {
+        for body in [&session, &key] {
+            network += 1;
+            let mut database = instance.database().await;
+            let (hash,): (String,) =
+                sqlx::query_as("SELECT password_hash FROM users WHERE name = 'Ana'")
+                    .fetch_one(&mut database)
+                    .await
+                    .expect("Ana's password");
+            // Holds the one writer, as the owner's action would, so the
+            // sign-in has read who Ana was but cannot store its token.
+            let mut writing = database
+                .begin_with("BEGIN IMMEDIATE")
+                .await
+                .expect("take the writer");
+            for sql in [change, "DELETE FROM tokens"] {
+                sqlx::query(sql)
+                    .execute(&mut *writing)
+                    .await
+                    .expect("change");
+            }
+            let client = format!("192.0.2.{network}");
+            let sign_in = instance.post_from(&client, "", "/api/v1/auth/login", body);
+            let ((status, answer), ()) = tokio::join!(sign_in, async {
+                // Long enough to check the password.
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                writing.commit().await.expect("commit");
+            });
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{change}: {answer}");
+            assert_eq!(error(&answer).0, "auth.invalid_credentials", "{change}");
+            assert_eq!(instance.count("tokens").await, 0, "{change}");
+            sqlx::query("UPDATE users SET state = 'active', password_hash = ? WHERE name = 'Ana'")
+                .bind(hash)
+                .execute(&mut database)
+                .await
+                .expect("undo it");
+        }
+    }
 }
 
 #[tokio::test]

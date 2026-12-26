@@ -164,7 +164,7 @@ pub async fn create(
     auth: Auth,
     Extension(ClientIp(client)): Extension<ClientIp>,
     Json(body): Json<NewKeyRequest>,
-) -> Result<Response, ApiError> {
+) -> Result<Response, Refused> {
     let name = Name::parse(&body.name, &names::TOKEN, "name")?;
     let password_hash =
         reauthentication::check_password(&state, auth, client, &body.current_password).await?;
@@ -177,7 +177,7 @@ pub async fn create(
     match create_key(&state, request).await? {
         KeyCreated::Done(key) => Ok((StatusCode::CREATED, Json(key)).into_response()),
         KeyCreated::Unauthorized => Ok(unauthorized(auth.transport, state.public_url())),
-        KeyCreated::Stale => Err(reauthentication::wrong_password()),
+        KeyCreated::Stale => Err(reauthentication::wrong_password().into()),
     }
 }
 

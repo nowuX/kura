@@ -58,6 +58,9 @@ impl ReadableAlbum {
 pub enum Refused {
     /// There is no such asset or album, or the caller may not know there is.
     NotFound,
+    /// The caller's token stopped being valid since the request was
+    /// authenticated; holds the `401` to answer.
+    Unauthorized(Box<Response>),
     Error(ApiError),
 }
 
@@ -71,6 +74,7 @@ impl IntoResponse for Refused {
     fn into_response(self) -> Response {
         match self {
             Self::NotFound => not_found(),
+            Self::Unauthorized(response) => *response,
             Self::Error(error) => error.into_response(),
         }
     }

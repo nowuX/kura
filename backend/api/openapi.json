@@ -583,7 +583,7 @@
             }
           },
           "401": {
-            "description": "No valid token"
+            "description": "No valid token, or it stopped being valid meanwhile"
           },
           "403": {
             "description": "request.origin_invalid, user.owner_only or auth.wrong_password",

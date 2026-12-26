@@ -425,7 +425,7 @@ pub async fn reset_password(
     responses(
         (status = 204, description = "Cleared, even when there was none"),
         (status = 400, body = crate::error::ErrorBody, description = "request.invalid"),
-        (status = 401, description = "No valid token"),
+        (status = 401, description = "No valid token, or it stopped being valid meanwhile"),
         (status = 403, body = crate::error::ErrorBody, description = "request.origin_invalid, user.owner_only or auth.wrong_password"),
         (status = 404, description = "No such user, or the owner"),
         (status = 409, body = crate::error::ErrorBody, description = "user.deleting"),
