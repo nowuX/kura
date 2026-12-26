@@ -338,8 +338,8 @@ pub fn router(state: AppState) -> Router {
 /// Wraps `routes` in what every response needs: the request id, client
 /// address and request log; the security headers; the body limit; `500
 /// server.internal` for a panic; `no-store` on every error; `421` for a foreign
-/// `Host` in Profile C; `405` with no body for a method a route does not have;
-/// and the web for any other path.
+/// `Host` in Profile C; the rest of a body answered early; `405` with no body
+/// for a method a route does not have; and the web for any other path.
 pub fn with_layers(routes: Router<AppState>, state: AppState) -> Router {
     routes
         .fallback(web::file)
@@ -349,6 +349,7 @@ pub fn with_layers(routes: Router<AppState>, state: AppState) -> Router {
             state.clone(),
             middleware::known_host,
         ))
+        .layer(axum::middleware::from_fn(middleware::linger))
         // A response that set one of these keeps its own (media: `sandbox`).
         .layer(SetResponseHeaderLayer::if_not_present(
             header::CONTENT_SECURITY_POLICY,

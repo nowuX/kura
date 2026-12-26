@@ -287,7 +287,6 @@ impl Kura {
         self.state.create_album(name);
     }
 
-    #[cfg_attr(not(unix), expect(dead_code, reason = "watching needs signals"))]
     pub(crate) fn delete_albums(&self) {
         self.state.albums.lock().expect("lock").clear();
     }
@@ -335,10 +334,6 @@ impl Kura {
     }
 
     /// Whether it was ever sent `key`.
-    #[cfg_attr(
-        not(target_os = "linux"),
-        expect(dead_code, reason = "signing in needs a terminal")
-    )]
     pub(crate) fn saw(&self, key: &str) -> bool {
         let seen = self.state.seen.lock().expect("lock");
         seen.iter().any(|sent| sent == key)

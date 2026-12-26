@@ -14,7 +14,8 @@ const run = promisify(execFile);
 
 const REPOSITORY = join(import.meta.dirname, "../../..");
 const FIXTURES = join(REPOSITORY, "backend/common/tests/fixtures");
-const KURA_CLI = join(REPOSITORY, "target/debug/kura-cli");
+/** The binary of the release, which `pnpm e2e:compose` builds. */
+const KURA_CLI = join(REPOSITORY, "target/kura-cli/kura-cli");
 
 test("a folder uploaded once with kura-cli shows in the web", async ({
   page,

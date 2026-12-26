@@ -4,8 +4,7 @@
 //! It has no database dependency.
 //!
 //! The `server` feature, on by default, is what only `api`, `codec` and other
-//! workers need. Without it, as the CLI builds it, the crate also builds for
-//! macOS and Windows.
+//! workers need: the CLI builds without it.
 
 pub mod api;
 #[cfg(feature = "server")]

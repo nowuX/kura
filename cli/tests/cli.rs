@@ -36,12 +36,7 @@ impl Home {
 
     /// Where the credentials are stored.
     fn file(&self) -> PathBuf {
-        let folder = if cfg!(target_os = "macos") {
-            "Library/Application Support/kura-cli"
-        } else {
-            "kura-cli"
-        };
-        self.0.join(folder).join("config.toml")
+        self.0.join("kura-cli/config.toml")
     }
 
     /// As a sign-in leaves it.
@@ -73,7 +68,7 @@ impl Home {
     fn command(&self, program: &str) -> Command {
         let mut command = Command::new(program);
         command
-            .envs(["HOME", "XDG_CONFIG_HOME", "APPDATA"].map(|name| (name, &self.0)))
+            .envs(["HOME", "XDG_CONFIG_HOME"].map(|name| (name, &self.0)))
             .env_remove("KURA_URL")
             .env_remove("KURA_API_KEY")
             // Which must not matter.
@@ -384,7 +379,6 @@ fn signing_in_without_a_terminal_points_to_the_variables() {
 }
 
 /// Signing in asks in a terminal, which util-linux's `script` gives.
-#[cfg(target_os = "linux")]
 mod terminal {
     use std::{
         io::{Read, Write},

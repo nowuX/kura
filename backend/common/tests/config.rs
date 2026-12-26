@@ -388,9 +388,14 @@ fn lan_url_is_a_second_plain_http_address() {
     let same_host = api_at(&scratch, "http://kura", "lan_url = \"http://kura:8080\"");
     assert!(same_host.is_ok(), "another port is another address");
     for (public_url, lan_url, change) in [
-        ("https://photos.example.com", "http://kura", "remove it"),
-        ("http://localhost:8080", "http://kura", "remove it"),
-        ("http://127.0.0.1:8080", "http://kura", "remove it"),
+        // `localhost` is plain HTTP too, so the message names `public_url`.
+        (
+            "https://photos.example.com",
+            "http://kura",
+            "change public_url",
+        ),
+        ("http://localhost:8080", "http://kura", "change public_url"),
+        ("http://127.0.0.1:8080", "http://kura", "change public_url"),
         (
             "http://kura",
             "https://192.168.1.10",

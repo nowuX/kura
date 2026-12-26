@@ -15,7 +15,7 @@ product: the code implements it, phase by phase (see `design/roadmap.md`).
   feature `server` is what the CLI leaves out), `backend/api` and
   `backend/codec` (binaries `api` and `codec`), and `cli` (binary `kura-cli`, the client).
 - `frontend/spa`: Vite + React + TypeScript, managed with pnpm.
-- `deploy/backend`: the images' Dockerfile, Compose (`compose.build.yaml` builds from here,
+- `deploy/backend`: the Dockerfile of the images and of the released `kura-cli`, Compose (`compose.build.yaml` builds from here,
   `compose.lan.yaml` adds a second address without a proxy), example configs, proxy examples and
   how to deploy (`README.md`).
 - Pinned toolchains: `rust-toolchain.toml` (Rust 1.100.1), `frontend/spa/.node-version`
@@ -23,7 +23,7 @@ product: the code implements it, phase by phase (see `design/roadmap.md`).
 
 ## Commands
 Run from the repo root; CI (`.github/workflows/ci.yml`) runs the same ones. A `v*` tag runs them
-too and publishes the images (`.github/workflows/release.yml`).
+too, publishes the images and drafts the release with `kura-cli` (`.github/workflows/release.yml`).
 - Rust format: `cargo fmt --all` (CI: `cargo fmt --all --check`)
 - Rust lint: `cargo clippy --workspace --all-targets --locked -- -D warnings`, and the CLI alone, since the
   workspace turns on the `server` feature it goes without: `cargo clippy -p kura-cli --all-targets --locked -- -D warnings`
@@ -62,13 +62,15 @@ too and publishes the images (`.github/workflows/release.yml`).
   `src/paraglide`, which the type check needs)
 - End-to-end tests (Playwright, against `api` and `codec` built here, each test with its own
   instance): `pnpm -C frontend/spa e2e` (once: `pnpm -C frontend/spa exec playwright install --only-shell chromium`)
-- Exit tests of each phase (`e2e/*.exit.ts`), against the images in the Compose stack, with `kura-cli`
-  from `target/debug`; it builds both first: `pnpm -C frontend/spa e2e:compose` (Profile C takes two private or Tailscale IPv4 addresses of
+- Exit tests of each phase (`e2e/*.exit.ts`), against the images in the Compose stack, with the
+  released `kura-cli`, from `target/kura-cli`; it builds both first: `pnpm -C frontend/spa e2e:compose` (Profile C takes two private or Tailscale IPv4 addresses of
   this machine; Docker's own bridge counts)
 - Both suites stay minimal: the exit tests the roadmap names, and beside them only what needs a real
   browser and no unit or API test can prove (scrolling, touch, a session that ends). Error texts,
   languages, phone or keyboard variants of a screen and mocked answers go in unit tests or nowhere
 - Images: `KURA_VERSION=dev docker compose -f deploy/backend/compose.yaml -f deploy/backend/compose.build.yaml build`
+- `kura-cli` as released, static, with its archive and checksum:
+  `docker buildx build -f deploy/backend/Dockerfile --target kura-cli --output target/kura-cli .`
 
 ## Dependencies
 - Exact versions only, each published at least one day before it is added.

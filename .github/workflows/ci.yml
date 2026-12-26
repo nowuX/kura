@@ -228,18 +228,10 @@ jobs:
   images:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    env:
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # For kura-cli, which the exit tests run.
-      - name: Install the pinned toolchain (rust-toolchain.toml)
-        run: rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: frontend/spa/package.json
@@ -273,7 +265,17 @@ jobs:
           set: |
             *.cache-from=type=gha,scope=images
             ${{ github.ref == 'refs/heads/main' && '*.cache-to=type=gha,scope=images,mode=max' || '' }}
-      - name: Build the images and run the exit tests on them
+      - name: Build kura-cli with main's layers
+        if: github.ref_type != 'tag'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/backend/Dockerfile
+          target: kura-cli
+          outputs: type=cacheonly
+          cache-from: type=gha,scope=kura-cli
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,scope=kura-cli,mode=max' || '' }}
+      - name: Build the images and kura-cli, and run the exit tests on them
         run: pnpm -C frontend/spa e2e:compose
       - name: Keep the report
         if: failure()
@@ -298,3 +300,13 @@ jobs:
           overwrite: true
           retention-days: 1
           compression-level: 0
+      - name: Keep kura-cli
+        if: github.ref_type == 'tag'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kura-cli
+          path: target/kura-cli/kura-cli-v*
+          overwrite: true
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error

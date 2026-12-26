@@ -8,8 +8,7 @@ publish.workspace = true
 
 [features]
 default = ["server"]
-# What only `api`, `codec` and other workers use: the CLI builds without it, on
-# macOS and Windows too.
+# What only `api`, `codec` and other workers use: the CLI builds without it.
 server = [
     "dep:bytes",
     "dep:futures-util",

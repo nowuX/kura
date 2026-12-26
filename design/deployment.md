@@ -89,11 +89,11 @@ flowchart LR
 
 **Container images**
 
-One Dockerfile, `deploy/backend/Dockerfile`, builds every image, a target each. The Rust toolchain is the one `rust-toolchain.toml` pins, whatever the version of the base image.
+One Dockerfile, `deploy/backend/Dockerfile`, builds every image, a target each, and the files of `kura-cli`'s release in another ([CLI](cli.md#distribution)). The Rust toolchain is the one `rust-toolchain.toml` pins, whatever the version of the base image.
 
 Each release publishes `ghcr.io/nowux/kura-api` and `ghcr.io/nowux/kura-codec`, tagged as the release in git (`v0.1.0`), which must be the version of the code. They are the very images CI tested. A published tag is never changed and there is no `latest`. `compose.yaml` pulls both at one version, `KURA_VERSION` in `.env`, since `api` and `codec` are always the same release; `.env` holds only what Compose needs (that version, where the port is published and which Compose files apply). `compose.build.yaml`, on top of it, builds them from the source instead: for development, the tests and a modified Kura. The deployment needs only the `deploy/backend` folder.
 
-Every image is glibc-based on Debian 13 (trixie). No Alpine: musl's allocator is markedly slower under multi-threaded allocation and a Rust allocator swap only fixes Rust code, Debian packages libvips, libheif and ffmpeg for `codec`, and ONNX Runtime and OpenVINO only support glibc officially, so `ai` would need glibc anyway. One base family for all images, each published for amd64 and arm64 (single-board computers and ARM servers) under one tag, built on native runners of each in CI. Every push runs the whole Compose test suite against the images of both architectures, and a release publishes those same images only when both passed.
+Every image is glibc-based on Debian 13 (trixie). No Alpine: musl's allocator is markedly slower under multi-threaded allocation and a Rust allocator swap only fixes Rust code, Debian packages libvips, libheif and ffmpeg for `codec`, and ONNX Runtime and OpenVINO only support glibc officially, so `ai` would need glibc anyway. One base family for all images, each published for amd64. Every push runs the whole Compose test suite against them, and a release publishes those same images only when it passed. Images for arm64 (single-board computers and ARM servers), under the same tag and with the same tests on native runners, are (planned).
 
 | Image | Build stage | Runtime base | Why |
 |---|---|---|---|

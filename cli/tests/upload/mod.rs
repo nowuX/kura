@@ -2,7 +2,6 @@
 
 use std::{
     fs::File,
-    path::MAIN_SEPARATOR,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -40,9 +39,12 @@ impl Output {
 
     /// The lines of single files, sorted, and without where the home is.
     fn files(&self, home: &Home) -> Vec<String> {
-        let shown = self.stdout.replace(MAIN_SEPARATOR, "/");
-        let home = format!("{}/", home.0.display()).replace(MAIN_SEPARATOR, "/");
-        let mut lines: Vec<_> = shown.lines().map(|line| line.replace(&home, "")).collect();
+        let home = format!("{}/", home.0.display());
+        let mut lines: Vec<_> = self
+            .stdout
+            .lines()
+            .map(|line| line.replace(&home, ""))
+            .collect();
         lines.pop();
         lines.sort();
         lines
@@ -605,8 +607,8 @@ fn an_album_takes_more_files_than_one_request() {
     assert_eq!(sizes, [1000, 1000, 1]);
 }
 
-#[cfg(unix)]
-mod unix {
+/// With what only the system gives: links, permissions, pipes and signals.
+mod system {
     use std::{
         os::unix::fs::{PermissionsExt, symlink},
         process::{Command, Stdio},
@@ -683,8 +685,6 @@ mod unix {
         assert_eq!(kura.names(), ["a.jpg"]);
     }
 
-    /// Other systems refuse such a name.
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_name_that_is_not_utf_8_is_uploaded_as_far_as_it_reads() {
         use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
@@ -702,7 +702,6 @@ mod unix {
     }
 
     /// Its memory would not hold a quarter of the file.
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_large_file_does_not_go_through_memory() {
         const SIZE: u64 = 1 << 30;

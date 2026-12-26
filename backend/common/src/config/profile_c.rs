@@ -38,7 +38,8 @@ pub(super) fn check(
             Some(_) => Err(ConfigError::invalid(
                 "lan_url",
                 format!(
-                    "is only for an instance on plain HTTP, and public_url is {:?}: remove it",
+                    "needs public_url to be an http:// address of the network, not {:?}: \
+                     change public_url, or remove lan_url",
                     public_url.as_str()
                 ),
             )),

@@ -63,8 +63,7 @@ Every phase keeps the end-to-end tests of the earlier ones green: a phase is don
 - CLI ingest: `kura-cli` login, logout, upload (`--watch`, `--album`) and status ([CLI](cli.md)); uploads accept the client's optional BLAKE3 as `hash` (the CLI sends it), refused with `400 asset.hash_mismatch` when it differs ([ingest](ingest.md#upload-request))
 - Deployment profile C: one machine over plain HTTP, on a LAN and over Tailscale, with its limits ([deployment](deployment.md))
 - The OpenAPI spec served at `/api/v1/openapi.json`, behind login, for scripts; no docs viewer is bundled ([API](api.md#conventions))
-- Images for arm64 too, built on native arm64 runners in CI ([deployment](deployment.md))
-- Exit tests: `kura-cli upload` of a folder → the web shows it; running it again uploads nothing; `--watch` picks up a new file; a Profile C instance works over plain HTTP on the LAN; the end-to-end tests pass on the arm64 images too
+- Exit tests: `kura-cli upload` of a folder → the web shows it; running it again uploads nothing; `--watch` picks up a new file; a Profile C instance works over plain HTTP on the LAN
 
 ## Beta: up to 1.0
 
@@ -120,6 +119,7 @@ After 1.0, built group by group in this order.
 - Resumable chunked uploads: Kura's own offset-based protocol, sessions in memory, the MVP ingest split so finalize is shared ([ingest](ingest.md#resumable-uploads-planned))
 - Restoring the daily DB copy from the admin panel ([maintenance](maintenance.md#daily-db-copy))
 - Pausing and resuming jobs from the jobs panel
+- Images for arm64 too (single-board computers and ARM servers), built on native arm64 runners in CI, with the end-to-end tests passing on them ([deployment](deployment.md))
 - argon2id time per check measured on a Raspberry Pi class board, given in the docs next to the reference hardware's ([accounts](accounts.md#passwords-and-user-names))
 - Full account export: each user downloads their own library ("Export my library" in the account page) as one ZIP streamed like a [ZIP download](api.md#assets), never written on the server, so there is nothing to expire or clean up and an interrupted export starts over. Only the user's own assets, not trashed ones nor those seen through shared albums.
   - Folders follow the library layout without the user id (`<YYYY>/<YYYY-MM-DD>/<name>.<ext>`), so the export looks like the server's `library/`.
@@ -143,6 +143,7 @@ After 1.0, built group by group in this order.
 - Several `codec` instances, on the same or other machines, claiming from the same `api` (a remote one reaches the worker API over Tailscale, so the worker API also listens on TCP then)
 
 **4. Clients**
+- `kura-cli` for Linux on arm64, macOS and Windows, with its tests run on each in CI ([CLI](cli.md#distribution))
 - Installable PWA (needs HTTPS: not in Profile C)
 - Native Android app (Android blocks plain HTTP by default; how it treats Profile C is decided with its design), with automatic backup, "free up space" (delete what is already backed up) and syncing server deletions to the phone
 - Google Takeout import (`kura-cli import takeout <parts…>`), reading the archives in place, never extracting them to disk:

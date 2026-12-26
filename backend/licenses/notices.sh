@@ -12,10 +12,8 @@ for binary in "$@"; do
     targets=()
     if [ "${binary}" = kura-cli ]; then
         crate=cli
-        # Every system it is published for (design/cli.md), not only the images'.
-        for target in {x86_64,aarch64}-{unknown-linux-musl,apple-darwin} x86_64-pc-windows-msvc; do
-            targets+=(--target "${target}")
-        done
+        # The system it is published for (design/cli.md), not the images'.
+        targets=(--target x86_64-unknown-linux-musl)
     fi
     notices="${crate}/THIRD-PARTY-LICENSES"
     cargo about generate --locked --fail "${targets[@]}" \

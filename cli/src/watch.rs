@@ -8,6 +8,7 @@ use std::{
     collections::{BTreeSet, HashMap, HashSet},
     fs::{self, Metadata},
     io, mem,
+    os::unix::fs::MetadataExt,
     path::{self, Path, PathBuf},
     sync::{Arc, Mutex},
     thread,
@@ -15,7 +16,7 @@ use std::{
 };
 
 use notify::{
-    Config, ErrorKind, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher, WatcherKind,
+    Config, ErrorKind, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
     event::{AccessKind, AccessMode},
 };
 
@@ -143,7 +144,7 @@ impl Watch {
     pub(crate) fn new(search: Search, notice: Notice) -> Result<Self, Error> {
         let folder = search.paths.first().cloned().unwrap_or_default();
         let source = match notice {
-            Notice::Events => Source::Events(Events::new(&folder, &search)?),
+            Notice::Events => Source::Events(Events::new(&folder)?),
             Notice::Poll(every) => Source::Poll {
                 every,
                 next: Instant::now(),
@@ -335,35 +336,28 @@ impl Source {
 }
 
 impl Events {
-    fn new(folder: &Path, search: &Search) -> Result<Self, Error> {
+    fn new(folder: &Path) -> Result<Self, Error> {
         let because = |error: io::Error| Error::new(folder, error.to_string());
         let changes = Arc::new(Mutex::new(Changes {
             anything: true,
             ..Changes::default()
         }));
-        // The paths come from one of these, whatever way the folder was
-        // written: the second in macOS.
-        let roots = [path::absolute(folder), fs::canonicalize(folder)];
-        let [absolute, canonical] = roots.map(|root| root.map_err(because));
-        let roots = [absolute?, canonical?];
+        // What the paths it tells start with, whatever way the folder was
+        // written.
+        let root = path::absolute(folder).map_err(because)?;
         let handler = {
             let (changes, folder) = (Arc::clone(&changes), folder.to_owned());
             move |event| {
                 let mut changes = changes.lock().expect("lock poisoned");
-                changes.add(event, &roots, &folder);
+                changes.add(event, &root, &folder);
             }
         };
         let config = Config::default().with_follow_symlinks(false);
         let identity = identity(folder).map_err(because)?;
         let mut watcher =
             RecommendedWatcher::new(handler, config).map_err(|error| Error::of(folder, error))?;
-        let mode = if search.recursive && !Self::is_by_folder() {
-            RecursiveMode::Recursive
-        } else {
-            RecursiveMode::NonRecursive
-        };
         watcher
-            .watch(folder, mode)
+            .watch(folder, RecursiveMode::NonRecursive)
             .map_err(|error| Error::of(folder, error))?;
         Ok(Self {
             watcher,
@@ -372,18 +366,10 @@ impl Events {
         })
     }
 
-    /// Whether the system watches single folders. Each is then watched before
-    /// it is read, so that nothing that arrives in between is missed, and the
-    /// ones to leave out are not watched.
-    fn is_by_folder() -> bool {
-        RecommendedWatcher::kind() == WatcherKind::Inotify
-    }
-
-    /// Watches a folder that is about to be read.
+    /// Watches a folder that is about to be read. In this order nothing that
+    /// arrives in between is missed, and the folders to leave out take no
+    /// watches.
     fn watch(&mut self, folder: &Path) -> Result<(), Error> {
-        if !Self::is_by_folder() {
-            return Ok(());
-        }
         match self.watcher.watch(folder, RecursiveMode::NonRecursive) {
             Err(error) if !is_of_the_folder(&error) => Err(Error::of(folder, error)),
             // Reading it says what is wrong with it.
@@ -407,8 +393,8 @@ fn is_of_the_folder(error: &notify::Error) -> bool {
 }
 
 impl Changes {
-    /// Adds what the system told of one of the `roots`, which are `folder`.
-    fn add(&mut self, event: notify::Result<Event>, roots: &[PathBuf], folder: &Path) {
+    /// Adds what the system told of `root`, which is `folder`.
+    fn add(&mut self, event: notify::Result<Event>, root: &Path, folder: &Path) {
         let Ok(event) = event else {
             self.anything = true;
             return;
@@ -421,12 +407,11 @@ impl Changes {
             return;
         }
         for path in event.paths {
-            match roots.iter().find_map(|root| path.strip_prefix(root).ok()) {
-                Some(path) if path.as_os_str().is_empty() => self.anything = true,
-                Some(path) => {
+            match path.strip_prefix(root) {
+                Ok(path) if !path.as_os_str().is_empty() => {
                     self.paths.insert(folder.join(path));
                 }
-                None => self.anything = true,
+                _ => self.anything = true,
             }
         }
         if self.anything || self.paths.len() > MAX_CHANGED {
@@ -437,24 +422,11 @@ impl Changes {
 }
 
 /// What tells a folder from another one at the same path.
-#[cfg(unix)]
 type Identity = (u64, u64);
 
-#[cfg(unix)]
 fn identity(folder: &Path) -> io::Result<Identity> {
-    use std::os::unix::fs::MetadataExt;
-
     let metadata = fs::metadata(folder)?;
     Ok((metadata.dev(), metadata.ino()))
-}
-
-/// Nothing does here without `unsafe`: only that there is one.
-#[cfg(not(unix))]
-type Identity = ();
-
-#[cfg(not(unix))]
-fn identity(folder: &Path) -> io::Result<Identity> {
-    fs::metadata(folder).map(drop)
 }
 
 #[cfg(test)]
@@ -543,7 +515,7 @@ mod tests {
                 .recv_timeout(Duration::from_secs(20))
                 .expect("a file");
             let path = path.strip_prefix(&self.folder).expect("in the folder");
-            let path = path.to_str().expect("text").replace('\\', "/");
+            let path = path.to_str().expect("text").to_owned();
             (path, content)
         }
 
@@ -675,7 +647,6 @@ mod tests {
         assert!(matches!(content, Content::NotRead), "{content:?}");
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_folder_that_goes_away_stops_the_run() {
         let watched = Watched::new(new_folder(), Notice::Events);
@@ -691,7 +662,6 @@ mod tests {
         fs::remove_dir_all(elsewhere).expect("deleted");
     }
 
-    #[cfg(unix)]
     #[test]
     fn without_events_a_folder_that_goes_away_is_waited_for() {
         let watched = Watched::new(new_folder(), POLL);

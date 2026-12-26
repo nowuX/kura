@@ -1,5 +1,7 @@
 # The images of Kura (design/deployment.md), one target each: `api` and `codec`.
 # Run from the repo root: docker build -f deploy/backend/Dockerfile --target api .
+# `kura-cli` is no image, but the files of its release (design/cli.md):
+# docker build -f deploy/backend/Dockerfile --target kura-cli --output target/kura-cli .
 
 FROM node:26.13.1-alpine3.24@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS spa
 RUN apk add --no-cache brotli
@@ -94,3 +96,47 @@ ARG KURA_SOURCE_URL
 LABEL org.opencontainers.image.source=${KURA_SOURCE_URL:-https://github.com/nowuX/kura}
 USER 65532:65532
 ENTRYPOINT ["codec"]
+
+# `kura-cli`, static: musl-gcc builds the C and assembly of its TLS library.
+FROM rust AS cli-build
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends musl-tools \
+    && rm -rf /var/lib/apt/lists/* \
+    && rustup target add x86_64-unknown-linux-musl
+COPY .cargo .cargo
+COPY --from=recipe /kura/recipe.json ./
+RUN --mount=type=cache,id=kura-cargo,target=/usr/local/cargo/registry \
+    cargo chef cook --release --locked --recipe-path recipe.json \
+        --package kura-cli --target x86_64-unknown-linux-musl
+COPY backend/licenses backend/licenses
+RUN --mount=type=cache,id=kura-cargo,target=/usr/local/cargo/registry \
+    backend/licenses/notices.sh kura-cli
+COPY Cargo.toml Cargo.lock ./
+# Members of the workspace, but not built here.
+COPY backend/api/Cargo.toml backend/api/
+COPY backend/codec/Cargo.toml backend/codec/
+COPY backend/common backend/common
+COPY cli cli
+RUN --mount=type=cache,id=kura-cargo,target=/usr/local/cargo/registry \
+    cargo build --release --locked --package kura-cli --target x86_64-unknown-linux-musl \
+    && install -D --target-directory /out target/x86_64-unknown-linux-musl/release/kura-cli \
+    && rm -rf target
+# What the binary includes besides its dependencies: Rust's standard library and musl.
+COPY LICENSE /out/
+RUN cp cli/THIRD-PARTY-LICENSES "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" /out/ \
+    && cp /usr/share/doc/musl-dev/copyright /out/COPYRIGHT-musl
+RUN name="kura-cli-v$(/out/kura-cli --version | cut -d ' ' -f 2)-x86_64-unknown-linux-musl" \
+    && mkdir /release \
+    && cd /release \
+    && tar --create --gzip --file "${name}.tar.gz" --owner 0 --group 0 --sort name \
+        --transform "s,^\.,${name}," --directory /out . \
+    && sha256sum "${name}.tar.gz" > "${name}.tar.gz.sha256"
+
+# Nothing else is here, so a binary that needed a library would fail the build.
+FROM scratch AS cli-alone
+COPY --from=cli-build /out/kura-cli /
+RUN ["/kura-cli", "--version"]
+
+FROM scratch AS kura-cli
+COPY --from=cli-alone /kura-cli /
+COPY --from=cli-build /release /

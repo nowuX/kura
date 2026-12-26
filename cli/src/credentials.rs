@@ -308,7 +308,6 @@ impl Store {
             remove(&temporary)?;
             let mut options = fs::OpenOptions::new();
             options.write(true).create_new(true);
-            #[cfg(unix)]
             std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
             let mut file = options.open(&temporary)?;
             file.write_all(text.as_bytes())?;
@@ -343,22 +342,16 @@ fn remove(path: &Path) -> io::Result<()> {
     }
 }
 
-/// The platform's folder for configuration.
+/// The folder for configuration of the XDG specification.
 fn config_dir() -> Result<PathBuf, Error> {
     let folder = |name: &'static str| {
         env::var_os(name)
             .map(PathBuf::from)
-            // As the XDG specification says of a relative path.
+            // As it says of a relative path.
             .filter(|path| path.is_absolute())
             .ok_or(Error::NoFolder(name))
     };
-    if cfg!(windows) {
-        folder("APPDATA")
-    } else if cfg!(target_os = "macos") {
-        Ok(folder("HOME")?.join("Library/Application Support"))
-    } else {
-        folder("XDG_CONFIG_HOME").or_else(|_| Ok(folder("HOME")?.join(".config")))
-    }
+    folder("XDG_CONFIG_HOME").or_else(|_| Ok(folder("HOME")?.join(".config")))
 }
 
 #[cfg(test)]

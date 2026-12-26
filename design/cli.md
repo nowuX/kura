@@ -42,8 +42,8 @@ There are no admin commands: users, jobs and the integrity check (1.0) are manag
 - Deletions and renames are ignored: the CLI never deletes anything on the server.
 - If the server is unreachable or answers `502`, `503` or `504`, it keeps retrying with backoff and jitter instead of exiting, in the first `GET /api/v1/server` too, since the service may start before the network or Kura. When only one request keeps getting that answer and `GET /api/v1/server` does not, that file fails as in a normal `upload`. Each time the server stops answering, or is full, there is one warning. A skipped file (unsupported format, too large) or a failed one is not retried until it changes or the command starts again.
 - With `--album`, files are added when no other is on its way, or every 1000. If the album was deleted meanwhile, the ones being added are left out, with an error, and the next ones go into a new one with that name.
-- The path must be a folder that exists when the command starts. If it is then deleted, moved or unmounted, or the system does not let the user watch more folders (on Linux, `fs.inotify.max_user_watches`), the run stops and exits with `1`, since nothing would tell of new files any more. With `--poll` it is said once, and the folder is waited for. On Linux only the folders that are read are watched: hidden and ignored ones take no watches.
-- File events (inotify, FSEvents) do not report changes made by another machine on a network share (NFS, SMB). There, `--poll <seconds>` (5 to 86400, only with `--watch`) rescans the folder at that interval instead of waiting for events; the 5 seconds without changes hold there too.
+- The path must be a folder that exists when the command starts. If it is then deleted, moved or unmounted, or the system does not let the user watch more folders (`fs.inotify.max_user_watches`), the run stops and exits with `1`, since nothing would tell of new files any more. With `--poll` it is said once, and the folder is waited for. Only the folders that are read are watched: hidden and ignored ones take no watches.
+- File events (inotify) do not report changes made by another machine on a network share (NFS, SMB). There, `--poll <seconds>` (5 to 86400, only with `--watch`) rescans the folder at that interval instead of waiting for events; the 5 seconds without changes hold there too.
 
 ## Output
 
@@ -53,15 +53,16 @@ There are no admin commands: users, jobs and the integrity check (1.0) are manag
 
 ## Credentials
 
-- Stored in `config.toml` (server URL and key) in the platform's config directory (`~/.config/kura-cli/` on Linux), with mode `0600` on Unix. One server per config.
+- Stored in `config.toml` (server URL and key) in `~/.config/kura-cli/` (`$XDG_CONFIG_HOME` respected), with mode `0600`. One server per config.
 - The environment variables `KURA_URL` and `KURA_API_KEY` override the file, for CI. They go together: with only one of them set every command refuses to run, so a stored key is never sent to another server. An empty one counts as set, so a secret missing in a CI is an error too. With both set, `login` and `logout` refuse too, since they would not change the key in use. There is no official CLI container image. For a permanent `--watch`, a user unit (`systemctl --user`) reading the config file is preferred: an environment variable in a unit is visible to anyone who runs `systemctl show`.
 - TLS uses rustls with the system's root certificates. `http://` URLs are allowed (Tailscale, LAN), with a warning at `login` unless the host is loopback. The HTTP client follows no redirects: no endpoint the CLI uses redirects, so a redirect (for example a proxy sending `http://` to `https://`) stops the command and names its target, to fix the configured URL, and the key is never sent anywhere else. For the same reason it ignores the system's proxy settings (`HTTP_PROXY` and the like).
 
 ## Distribution
 
-Binaries for Linux (x86_64 and aarch64, static with musl), macOS (aarch64 and x86_64) and Windows (x86_64), plus `cargo install --git` (`common` is not published to crates.io). None needs a library that is not part of the system.
+A binary for Linux x86_64, static with musl, so it needs no library of the system, plus `cargo install --git` (`common` is not published to crates.io). It is the only system supported; Linux on arm64, macOS and Windows are (planned).
 
-- The tag of a release creates a **draft** GitHub Release with an archive per system and their SHA-256 checksums; the owner writes the notes and publishes it.
-- The binaries are not signed: the docs explain the warning macOS and Windows show.
-- CI runs the CLI's tests on Linux, macOS and Windows on every push.
+- The tag of a release creates a **draft** GitHub Release with the archive and its SHA-256 checksum, once the images are published; the owner writes the notes and publishes it.
+- The archive is `kura-cli-<tag>-x86_64-unknown-linux-musl.tar.gz`, with a folder of that name that holds the binary and its [license files](licensing.md), and the checksum is `<archive>.sha256`. A published one is never changed.
+- It is built like the images, by the [same Dockerfile](deployment.md), which runs the binary in an empty container, and it is the very one the exit tests ran.
+- CI runs the CLI's tests on every push.
 - `cli/README.md` says how to install and use it, with a systemd user unit for `--watch`.

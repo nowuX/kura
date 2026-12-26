@@ -1,17 +1,21 @@
-//! Layers around every request: context and logging, the `Host` check,
-//! security headers and panic handling.
+//! Layers around every request: context and logging, the `Host` check, bodies
+//! answered before their end, security headers and panic handling.
 
 use std::{
     any::Any,
     net::{IpAddr, Ipv4Addr, SocketAddr},
-    time::Instant,
+    pin::Pin,
+    task::{Context, Poll, ready},
+    time::{Duration, Instant},
 };
 
 use axum::{
+    body::{Body, BodyDataStream, Bytes, HttpBody},
     extract::{ConnectInfo, Request, State},
     middleware::Next,
     response::{IntoResponse, Response},
 };
+use futures_util::{Stream, StreamExt};
 use http::{HeaderValue, StatusCode, header};
 use tower_http::{
     catch_panic::CatchPanicLayer,
@@ -102,6 +106,54 @@ pub async fn known_host(State(state): State<AppState>, request: Request, next: N
         }
     }
     next.run(request).await
+}
+
+/// How long the rest of a body nobody wants is read for: enough for the answer
+/// to reach a client that is still sending.
+const LINGER: Duration = Duration::from_secs(3);
+
+/// Goes on reading, for [`LINGER`] at most, a body that was answered before its
+/// end, such as a large upload that is refused. Closing the connection with
+/// bytes of it unread would reset it, and the client could lose the answer.
+pub async fn linger(request: Request, next: Next) -> Response {
+    let request = if request.body().is_end_stream() {
+        request
+    } else {
+        request.map(|body| Body::from_stream(Lingering(Some(body.into_data_stream()))))
+    };
+    next.run(request).await
+}
+
+/// A body that reads what is left of itself when it is dropped. `None` once it
+/// ended.
+struct Lingering(Option<BodyDataStream>);
+
+impl Stream for Lingering {
+    type Item = Result<Bytes, axum::Error>;
+
+    fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let Some(body) = &mut self.0 else {
+            return Poll::Ready(None);
+        };
+        let next = ready!(body.poll_next_unpin(context));
+        if !matches!(next, Some(Ok(_))) {
+            self.0 = None;
+        }
+        Poll::Ready(next)
+    }
+}
+
+impl Drop for Lingering {
+    fn drop(&mut self) {
+        if let Some(mut rest) = self.0.take()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            // Ends with the connection too, when the client leaves.
+            runtime.spawn(tokio::time::timeout(LINGER, async move {
+                while let Some(Ok(_)) = rest.next().await {}
+            }));
+        }
+    }
 }
 
 /// Runs a request to its end even if the client goes away, so nothing that

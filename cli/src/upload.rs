@@ -629,18 +629,12 @@ async fn ended(patience: Patience) {
     }
 }
 
-#[cfg(unix)]
 async fn terminated() {
     if let Ok(mut terminate) = signal::unix::signal(signal::unix::SignalKind::terminate()) {
         terminate.recv().await;
     } else {
         future::pending::<()>().await;
     }
-}
-
-#[cfg(not(unix))]
-async fn terminated() {
-    future::pending().await
 }
 
 /// `--watch` has no other end.

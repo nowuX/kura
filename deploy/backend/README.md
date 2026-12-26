@@ -241,6 +241,9 @@ and add this line to `.env`, which builds the images instead of pulling them:
 COMPOSE_FILE=compose.yaml:compose.build.yaml
 ```
 
+If `.env` already has a `COMPOSE_FILE`, add `:compose.build.yaml` to it instead: of two lines, only
+the last one counts.
+
 A modified Kura that others use must link to its own source: add `KURA_SOURCE_URL=https://…`.
 To take the current Debian packages in `codec`, `docker compose build --no-cache` and then
 `docker compose up --detach`.

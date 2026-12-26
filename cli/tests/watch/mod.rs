@@ -31,8 +31,7 @@ fn what_it_cannot_watch_is_refused() {
 }
 
 /// With signals, to end it as its user does.
-#[cfg(unix)]
-mod unix {
+mod watching {
     use std::{
         process::{Child, Command, Stdio},
         thread,

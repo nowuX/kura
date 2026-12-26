@@ -3,6 +3,7 @@
 
 use std::{
     io,
+    net::SocketAddr,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -546,6 +547,76 @@ async fn unsupported_files_are_refused_whatever_their_name() {
         assert_eq!(code(&body), "asset.unsupported_format", "{case}");
         instance.assert_nothing_stored(case).await;
     }
+}
+
+/// What a client reads that sends `length` bytes, `sent` of them, before it
+/// looks at the answer, and how long the connection then stays open.
+fn answer_to_a_busy_sender(
+    address: SocketAddr,
+    head: &str,
+    length: usize,
+    sent: usize,
+) -> (String, Duration) {
+    use std::io::{Read, Write};
+
+    let mut connection = std::net::TcpStream::connect(address).expect("connect");
+    let patience = Some(Duration::from_secs(20));
+    connection.set_read_timeout(patience).expect("a timeout");
+    write!(connection, "{head}Content-Length: {length}\r\n\r\n").expect("send the head");
+    let chunk = vec![0; 1 << 20];
+    for _ in 0..sent / chunk.len() {
+        connection.write_all(&chunk).expect("it still reads");
+    }
+    let start = std::time::Instant::now();
+    let mut answer = Vec::new();
+    // A reset would lose what was not read yet.
+    connection
+        .read_to_end(&mut answer)
+        .expect("the whole answer");
+    (String::from_utf8(answer).expect("text"), start.elapsed())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_before_the_end_of_the_body_reaches_the_client() {
+    const LENGTH: usize = 32 << 20;
+    let limits = UploadLimits {
+        max_upload_size: 1 << 20,
+        ..UploadLimits::default()
+    };
+    let instance = Instance::with(limits, Limits::default()).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let address = listener.local_addr().expect("address");
+    let state = instance.state.clone();
+    let server = tokio::spawn(api::server::run(listener, state, std::future::pending()));
+
+    let anyone =
+        format!("POST /api/v1/assets?{QUERY} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n");
+    let owner = format!(
+        "{anyone}Origin: {ORIGIN}\r\nCookie: __Host-kura_session={}\r\n",
+        instance.session.expose()
+    );
+    let ask = |head: String, sent| {
+        tokio::task::spawn_blocking(move || answer_to_a_busy_sender(address, &head, LENGTH, sent))
+    };
+    // Refused by the authentication, and by the upload's own gates. The last
+    // one never sends the rest, which is not waited for long.
+    let (stranger, too_large, silent) = tokio::join!(
+        ask(anyone, LENGTH),
+        ask(owner.clone(), LENGTH),
+        ask(owner, 0),
+    );
+    let (answer, _) = stranger.expect("a client");
+    assert!(answer.starts_with("HTTP/1.1 401"), "{answer}");
+    for client in [too_large, silent] {
+        let (answer, open) = client.expect("a client");
+        assert!(answer.starts_with("HTTP/1.1 413"), "{answer}");
+        assert!(answer.contains("asset.too_large"), "{answer}");
+        assert!(open < Duration::from_secs(10), "open for {open:?}");
+    }
+    instance.assert_nothing_stored("refused").await;
+    server.abort();
 }
 
 #[tokio::test]
