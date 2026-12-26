@@ -115,6 +115,29 @@ test("revoking a key asks first", async ({ page, request, kura }) => {
   ).toBeVisible();
 });
 
+test("the question about a key with a long name fits a small screen", async ({
+  page,
+  request,
+  kura,
+}) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  // The longest there can be, with nowhere to break.
+  const name = "W".repeat(255);
+  await createKey(request, kura, name);
+  await openAccount(page, kura);
+  await page.getByRole("button", { name: `Revoke ${name}` }).click();
+  const question = page.getByRole("alertdialog");
+  await expect(question).toBeInViewport({ ratio: 1 });
+  expect(
+    await question.evaluate((node) => node.scrollWidth <= node.clientWidth),
+  ).toBe(true);
+  const revoke = question.getByRole("button", { name: "Revoke" });
+  await revoke.scrollIntoViewIfNeeded();
+  await expect(revoke).toBeInViewport({ ratio: 1 });
+  await revoke.click();
+  await expect(rows(page)).toHaveCount(2);
+});
+
 test("a key already revoked elsewhere just goes; a failure says so", async ({
   page,
   request,
@@ -198,6 +221,35 @@ test("a new API key is shown once", async ({
   await openNewKey(page);
   await expect(dialog(page).getByLabel("Name")).toHaveValue("");
   await expect(field).toHaveCount(0);
+});
+
+test("a key on its way cannot be closed, or its secret would never show", async ({
+  page,
+  kura,
+}) => {
+  await openAccount(page, kura);
+  let answer = () => {};
+  const answered = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  await page.route("**/api/v1/tokens", async (route) => {
+    if (route.request().method() === "POST") {
+      await answered;
+    }
+    await route.continue();
+  });
+  await openNewKey(page);
+  await fillNewKey(page, "nas", OWNER.password);
+  const create = dialog(page).getByRole("button", { name: "Create" });
+  await expect(create).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await dialog(page).getByRole("button", { name: "Cancel" }).click();
+  await page.mouse.click(5, 5);
+  await expect(create).toBeVisible();
+  answer();
+  await expect(dialog(page).getByLabel("API key")).toHaveValue(/\w+/);
+  await page.keyboard.press("Escape");
+  await expect(dialog(page)).toHaveCount(0);
 });
 
 test("a key that cannot be created says why", async ({ page, kura }) => {

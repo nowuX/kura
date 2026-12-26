@@ -146,9 +146,7 @@ pub async fn change_password(
         .map_err(ApiError::internal)?;
     match changed {
         PasswordChanged::Done { ended } => {
-            for token_id in ended {
-                state.token_ended(token_id);
-            }
+            state.tokens_ended(&ended);
             Ok(StatusCode::NO_CONTENT.into_response())
         }
         PasswordChanged::Unauthorized => Ok(unauthorized(auth.transport, state.public_url())),

@@ -24,6 +24,11 @@ export function shortDayLabel(day: string): string {
   });
 }
 
+/** A day, `YYYY-MM-DD`, always without its year: "Nov 12". */
+export function monthDayLabel(day: string): string {
+  return format(`${day}T00:00:00Z`, { month: "short", day: "numeric" });
+}
+
 /**
  * The days of two capture date-times, as one range: "Jun 3 – Jul 9, 2024", or
  * a single day when both fall on it.

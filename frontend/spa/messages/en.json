@@ -315,5 +315,69 @@
   "reset_password_of": "Reset the password of «{name}»",
   "reset_password_note": "Their sessions will end.",
   "unlock_sign_in": "Unlock sign-in",
-  "unlock_sign_in_of": "Unlock the sign-in of «{name}»"
+  "unlock_sign_in_of": "Unlock the sign-in of «{name}»",
+  "delete_user": "Delete",
+  "delete_user_confirm": "Delete «{name}»?",
+  "delete_user_detail": "Everything of theirs is deleted permanently: photos, videos, albums, sessions and API keys.",
+  "backup_first": "Save a backup on the server first",
+  "confirm_name": "Type the user name to confirm",
+  "deleting_user": "Deleting «{name}»",
+  "backup_path": "Backup",
+  "backup_path_hint": "Where the server is saving it. Their photos are not deleted until it is complete.",
+  "jobs": "Jobs",
+  "jobs_queued": "Queued",
+  "jobs_interactive": "{count} from the web, done first",
+  "jobs_in_progress": "In progress",
+  "jobs_failed": "Failed",
+  "workers": "Workers",
+  "no_workers": "No worker connected: nothing is processed until codec runs.",
+  "free_slots": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{count} free slot",
+        "countPlural=*": "{count} free slots"
+      }
+    }
+  ],
+  "jobs_running": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{count} job in progress",
+        "countPlural=*": "{count} jobs in progress"
+      }
+    }
+  ],
+  "no_jobs_in_progress": "No jobs in progress.",
+  "running_for": "Running for {time}",
+  "no_failed_jobs": "No failed jobs.",
+  "latest_failed_jobs": "The latest {shown} of {total}.",
+  "photo": "Photo",
+  "video": "Video",
+  "attempts": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{count} attempt",
+        "countPlural=*": "{count} attempts"
+      }
+    }
+  ],
+  "reprocess_all": "Reprocess everything",
+  "reprocess_all_confirm": "Reprocess every photo and video?",
+  "reprocess_all_detail": "The thumbnails and previews of every user are made again, which can take hours. The current ones stay until each new one is ready.",
+  "last_7_days": "Last 7 days",
+  "processed_total": "photos and videos processed",
+  "nothing_processed": "Nothing processed in the last 7 days.",
+  "photos": "Photos",
+  "videos": "Videos",
+  "share_of_processed": "{share} of what was processed",
+  "processed_by_day": "Processed by day",
+  "day": "Day",
+  "day_counts": "{day}. Photos: {photos}. Videos: {videos}. Failed: {failed}.",
+  "now": "Now"
 }

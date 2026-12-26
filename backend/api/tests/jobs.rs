@@ -14,6 +14,7 @@ use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 
 const T0: i64 = 1_800_000_000_000;
 const MINUTE_MS: i64 = 60_000;
+const HOUR_MS: i64 = 60 * MINUTE_MS;
 const LEASE_MS: i64 = 60_000;
 
 /// `state, attempts, run_after, error, worker_id` as read back.
@@ -164,6 +165,14 @@ impl Queue {
             error,
             worker_id,
         })
+    }
+
+    /// The job history: each hour with its photos, videos and failed jobs.
+    async fn history(&self) -> Vec<(i64, i64, i64, i64)> {
+        sqlx::query_as("SELECT hour, photos, videos, failed FROM job_history ORDER BY hour")
+            .fetch_all(&mut self.connection().await)
+            .await
+            .expect("read the history")
     }
 
     async fn failed_at(&self, content: u8) -> Option<i64> {
@@ -616,4 +625,103 @@ async fn a_retried_job_is_as_new_with_its_priority_and_user() {
         (ana.as_bytes().to_vec(), "interactive".to_owned(), now)
     );
     assert_eq!(queue.claim_contents(1, now).await, [1], "due at once");
+}
+
+#[tokio::test]
+async fn each_result_counts_once_in_its_hour() {
+    let queue = Queue::new().await;
+    let hour = T0 - T0.rem_euclid(HOUR_MS);
+    let ends = [
+        (1, hour),
+        (2, hour + HOUR_MS - 1),
+        (3, hour + 1),
+        (1, hour + HOUR_MS),
+    ];
+    for (content, now) in ends {
+        // The first content comes again, reprocessed.
+        queue.enqueue(content, None, Priority::Bulk, now).await;
+        if content == 3 {
+            sqlx::query("UPDATE contents SET format = 'mov' WHERE hash = ?")
+                .bind([content; 32].as_slice())
+                .execute(&mut queue.connection().await)
+                .await
+                .expect("make it a video");
+        }
+        let lease = Secret::generate();
+        let job = queue.claim(1, &lease, now).await[0];
+        queue
+            .complete(job.id, &lease.hash(), now)
+            .await
+            .expect("complete");
+        expired(queue.complete(job.id, &lease.hash(), now).await);
+    }
+    assert_eq!(
+        queue.history().await,
+        [(hour, 2, 1, 0), (hour + HOUR_MS, 1, 0, 0)]
+    );
+}
+
+#[tokio::test]
+async fn a_failed_job_counts_once_when_no_attempt_is_left() {
+    let queue = Queue::new().await;
+    for content in [1, 2] {
+        let mut now = T0;
+        queue.enqueue(content, None, Priority::Bulk, now).await;
+        for attempt in 1..=MAX_ATTEMPTS {
+            let before = queue.history().await;
+            let lease = Secret::generate();
+            let job = queue.claim(1, &lease, now).await[0];
+            // One is reported by its worker, the other loses its leases.
+            if content == 1 {
+                let hash = lease.hash();
+                let failed = queue.repository.fail_job(job.id, &hash, "x", now);
+                failed.await.expect("fail");
+            } else {
+                now = job.lease_expires_at;
+                let swept = queue.repository.sweep_expired_leases(now);
+                swept.await.expect("sweep");
+            }
+            let row = queue.row(content).await.expect("row");
+            if attempt < MAX_ATTEMPTS {
+                assert_eq!(row.state, "queued");
+                assert_eq!(queue.history().await, before, "it may still work");
+            } else {
+                assert_eq!(row.state, "failed");
+            }
+            now = row.run_after.max(now);
+        }
+        let total: i64 = queue.history().await.iter().map(|hour| hour.3).sum();
+        assert_eq!(total, i64::from(content), "content {content}");
+    }
+    let processed: i64 = queue.history().await.iter().map(|h| h.1 + h.2).sum();
+    assert_eq!(processed, 0, "a failure processes nothing");
+}
+
+#[tokio::test]
+async fn an_end_that_is_not_stored_does_not_count() {
+    let queue = Queue::new().await;
+    queue.enqueue(1, None, Priority::Bulk, T0).await;
+    sqlx::raw_sql(
+        "UPDATE jobs SET attempts = 2;
+         CREATE TRIGGER no_result BEFORE DELETE ON jobs
+             BEGIN SELECT RAISE(ABORT, 'no'); END;
+         CREATE TRIGGER no_count AFTER INSERT ON job_history
+             BEGIN SELECT RAISE(ABORT, 'no'); END;",
+    )
+    .execute(&mut queue.connection().await)
+    .await
+    .expect("make every end fail");
+    let lease = Secret::generate();
+    let job = queue.claim(1, &lease, T0).await[0];
+    let completed = queue.complete(job.id, &lease.hash(), T0).await;
+    assert!(
+        matches!(completed, Err(LeaseError::Sqlx(_))),
+        "{completed:?}"
+    );
+    // Nor is an end stored that could not be counted.
+    let hash = lease.hash();
+    let failed = queue.repository.fail_job(job.id, &hash, "x", T0);
+    failed.await.expect_err("not counted");
+    assert_eq!(queue.row(1).await.expect("row").state, "leased");
+    assert_eq!(queue.history().await, []);
 }

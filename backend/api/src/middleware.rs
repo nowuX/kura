@@ -21,7 +21,7 @@ use tower_http::{
 use crate::{
     app::AppState,
     client_ip::{self, ClientIp},
-    error::{ApiError, REQUEST_ID},
+    error::{ApiError, REQUEST_ID, run_to_end},
 };
 use common::id::Id;
 
@@ -85,6 +85,15 @@ pub async fn request_context(
         "request"
     );
     response
+}
+
+/// Runs a request to its end even if the client goes away, so nothing that
+/// follows a change is left out: the event streams of a revoked token always
+/// close with it.
+pub async fn to_the_end(request: Request, next: Next) -> Response {
+    run_to_end(async { Ok::<_, ApiError>(next.run(request).await) })
+        .await
+        .unwrap_or_else(IntoResponse::into_response)
 }
 
 /// Longest path logged, in bytes, so a crafted path cannot flood the log.

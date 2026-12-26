@@ -396,6 +396,7 @@ async fn an_idle_queue_shows_nothing() {
             "workers": [],
             "leased": [],
             "failed": [],
+            "history": [],
         })
     );
 }
@@ -451,6 +452,7 @@ async fn the_panel_shows_the_queue_and_no_way_to_the_photos() {
                     "error": "cannot decode",
                 },
             ],
+            "history": [],
         })
     );
 }
@@ -883,4 +885,64 @@ async fn what_changed_since_the_password_was_checked_reprocesses_nothing() {
         "{refused:?}"
     );
     assert_eq!(instance.stored(1).await, None, "nothing was queued");
+}
+
+#[tokio::test]
+async fn the_history_counts_what_ended_and_shows_the_last_8_days() {
+    let instance = Instance::new().await;
+    let api = instance.worker_api();
+    let now = now_ms();
+    let hour = now - now.rem_euclid(HOUR_MS);
+    for (age, photos) in [(8 * 24 + 1, 7), (8 * 24 - 1, 5), (30, 3)] {
+        sqlx::query("INSERT INTO job_history (hour, photos, videos, failed) VALUES (?, ?, 2, 1)")
+            .bind(hour - age * HOUR_MS)
+            .bind(photos)
+            .execute(&mut instance.database().await)
+            .await
+            .expect("an earlier hour");
+    }
+    for (content, format) in [(1, "jpeg"), (2, "mp4"), (3, "webp")] {
+        instance.content(content, format).await;
+        instance.asset(content, instance.owner, "a", 0).await;
+        instance.job(content, "bulk", "queued", 0).await;
+    }
+    // The third fails for the last time.
+    instance
+        .execute("UPDATE jobs SET attempts = 2 WHERE hex(content_hash) LIKE '03%'")
+        .await;
+    let (_, claimed) = send(api.clone(), claim("w", 3)).await;
+    for job in claimed["jobs"].as_array().expect("jobs") {
+        let request = if job["format"] == "webp" {
+            let id = job["id"].as_str().expect("an id");
+            Request::post(format!("/internal/v1/jobs/{id}/fail"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+                .header(LEASE_HEADER, job["lease"].as_str().expect("a lease"))
+                .body(Body::from(json!({ "error": "x" }).to_string()))
+                .expect("request")
+        } else {
+            result(job, "a", "b")
+        };
+        let (status, body) = send(api.clone(), request).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{job}: {body}");
+    }
+
+    let panel = instance.panel().await;
+    let history = panel["history"].as_array().expect("history");
+    let sums = |hours: &[Value]| {
+        ["photos", "videos", "failed"].map(|count| {
+            let counts = hours.iter().map(|hour| hour[count].as_u64());
+            counts.sum::<Option<u64>>().expect("counts")
+        })
+    };
+    assert_eq!(sums(&history[..1]), [5, 2, 1], "nothing older: {panel}");
+    assert_eq!(sums(&history[1..2]), [3, 2, 1]);
+    // One hour, or two when it changed meanwhile.
+    assert_eq!(sums(&history[2..]), [1, 1, 1]);
+    let instant = |millis| {
+        let time = jiff::Timestamp::from_millisecond(millis).expect("a time");
+        format!("{time:.3}")
+    };
+    assert_eq!(history[1]["hour"], instant(hour - 30 * HOUR_MS));
+    assert_eq!(panel["counts"]["failed"], 1);
 }

@@ -10,7 +10,11 @@ use tokio::sync::futures::Notified;
 use common::{id::Id, storage::Key};
 
 use super::{
-    AdminError, Repository, Requester, assets::json_ids, id_from, purge::unreferenced,
+    AdminError, Repository, Requester,
+    assets::{format_from, json_ids},
+    id_from,
+    job_history::{self, Ended},
+    purge::unreferenced,
     users::check_requester,
 };
 use crate::jobs::{self, AfterFailure, LeaseError, Priority, Stage};
@@ -469,6 +473,7 @@ impl ResultWriter {
             transaction,
             id: job_id,
             content_hash,
+            now,
         })
     }
 }
@@ -479,6 +484,8 @@ pub struct LeasedJob<'w> {
     transaction: Transaction<'w, Sqlite>,
     id: Id,
     content_hash: Vec<u8>,
+    /// When its result arrived, Unix milliseconds.
+    now: i64,
 }
 
 /// What a `codec` job produced, with its files already in the store.
@@ -500,8 +507,8 @@ pub struct StoredResult {
 }
 
 impl LeasedJob<'_> {
-    /// Stores the result, in place of the one the content had, and deletes the
-    /// job's row, so the content is done.
+    /// Stores the result, in place of the one the content had, counts it in
+    /// the history and deletes the job's row, so the content is done.
     ///
     /// # Errors
     ///
@@ -511,7 +518,7 @@ impl LeasedJob<'_> {
         outcome: CodecOutcome<'_>,
     ) -> Result<StoredResult, sqlx::Error> {
         let previous = sqlx::query!(
-            "SELECT thumb_key, preview_key FROM contents WHERE hash = ?",
+            "SELECT thumb_key, preview_key, format FROM contents WHERE hash = ?",
             self.content_hash,
         )
         .fetch_one(&mut *self.transaction)
@@ -539,6 +546,12 @@ impl LeasedJob<'_> {
         sqlx::query!("DELETE FROM jobs WHERE id = ?", id)
             .execute(&mut *self.transaction)
             .await?;
+        let ended = if format_from(&previous.format)?.is_video() {
+            Ended::VideoProcessed
+        } else {
+            Ended::PhotoProcessed
+        };
+        job_history::count(&mut self.transaction, ended, self.now).await?;
         self.transaction.commit().await?;
         Ok(StoredResult {
             content_hash: hash_from(&self.content_hash)?,
@@ -581,7 +594,8 @@ pub(super) async fn enqueue(
 }
 
 /// Ends the lease of row `id` after its attempt number `attempts + 1` failed
-/// with `error`: queued again after the retry delay, or `failed`.
+/// with `error`: queued again after the retry delay, or `failed`, which the
+/// history counts.
 async fn record_failure(
     connection: &mut SqliteConnection,
     id: &[u8],
@@ -609,8 +623,11 @@ async fn record_failure(
         failed_at,
         id,
     )
-    .execute(connection)
+    .execute(&mut *connection)
     .await?;
+    if next == AfterFailure::Fail {
+        job_history::count(connection, Ended::Failed, now).await?;
+    }
     Ok(next)
 }
 

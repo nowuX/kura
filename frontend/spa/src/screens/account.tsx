@@ -95,6 +95,8 @@ function PasswordForm() {
   const queryClient = useQueryClient();
   const change = useMutation({
     ...changePasswordMutation(),
+    // The passwords are not kept once they are no longer shown.
+    gcTime: 0,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: listTokensQueryKey() });
     },

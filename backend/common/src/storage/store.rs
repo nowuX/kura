@@ -33,8 +33,8 @@ const STAGING_WRITE_BUFFER: usize = 256 * 1024;
 /// The local disk under one root, with no storage crate: `tokio::fs`, and
 /// `std::fs` on a blocking thread for the steps of a commit. Every write to
 /// `library/`, `derived/` and `exports/` is write-once: nothing is ever
-/// overwritten, appended or partly written there. `staging/` lives under the same root, so a
-/// commit is a hard link on one filesystem.
+/// overwritten, appended or partly written there. `staging/` lives under the
+/// same root, so a commit is a hard link on one filesystem.
 #[derive(Debug)]
 pub struct Store {
     root: PathBuf,
@@ -105,9 +105,9 @@ impl Store {
         Ok(key)
     }
 
-    /// Moves a staging file to its final `library/` or `exports/` key by hard link, failing
-    /// with [`StoreError::KeyExists`] when the key, or a name in that folder
-    /// equal to it ignoring case, is taken; the staging file then stays, so the
+    /// Moves a staging file to its final `library/` or `exports/` key by hard
+    /// link, failing with [`StoreError::KeyExists`] when the key, or a name in
+    /// that folder equal to it ignoring case, is taken; the staging file then stays, so the
     /// caller can retry with the next name. The key's folder, and the parent of
     /// every folder created for it, are fsynced before it returns, so a power
     /// cut can never keep the database row and lose the file's name. On any

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { DialogClose, DialogFooter } from "@/components/ui/dialog";
 import { fieldMessage, reauthenticationMessage } from "@/errors/messages";
@@ -10,6 +10,7 @@ export function ReauthenticatedForm({
   error,
   fields = [],
   submitLabel,
+  submitVariant,
   isDisabled,
   onSubmit,
   children,
@@ -18,6 +19,7 @@ export function ReauthenticatedForm({
   /** The names of those in `children`, which show their own errors. */
   fields?: readonly string[];
   submitLabel: string;
+  submitVariant?: ComponentProps<typeof Button>["variant"];
   isDisabled: boolean;
   /** Takes what was filled in and the owner's password. */
   onSubmit: (form: FormData, currentPassword: string) => void;
@@ -45,7 +47,7 @@ export function ReauthenticatedForm({
       )}
       <DialogFooter>
         <DialogClose>{m.cancel()}</DialogClose>
-        <Button type="submit" disabled={isDisabled}>
+        <Button type="submit" variant={submitVariant} disabled={isDisabled}>
           {submitLabel}
         </Button>
       </DialogFooter>

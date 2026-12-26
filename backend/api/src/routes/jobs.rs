@@ -16,7 +16,7 @@ use utoipa::ToSchema;
 
 use super::{
     admin::{CurrentPassword, refuse, requester},
-    assets::AssetType,
+    assets::{AssetType, utc_instant},
 };
 use crate::{
     access::Refused,
@@ -47,6 +47,22 @@ pub struct Jobs {
     pub leased: Vec<LeasedJob>,
     /// The 200 that failed last, latest first; `counts.failed` has the total.
     pub failed: Vec<FailedJob>,
+    /// What ended in each hour of the last 8 days, oldest first; an hour in
+    /// which nothing did is left out.
+    pub history: Vec<HistoryHour>,
+}
+
+/// What ended in one hour.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct HistoryHour {
+    /// When it starts, a UTC hour: RFC 3339.
+    pub hour: String,
+    /// The photos processed, again included.
+    pub photos: u32,
+    /// The videos processed, again included.
+    pub videos: u32,
+    /// The jobs left with no attempts.
+    pub failed: u32,
 }
 
 /// How many jobs are in each state.
@@ -104,7 +120,7 @@ pub struct RetryRequest {
 }
 
 /// The job queue: how many jobs are in each state, the workers, the jobs in
-/// progress and the ones that failed last.
+/// progress, the ones that failed last, and how many ended in each hour.
 ///
 /// # Errors
 ///
@@ -123,16 +139,17 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Jobs>, ApiError>
     // Before the jobs: a claim answered in between shows twice, as free slots
     // and as jobs, instead of its worker missing.
     let free_slots = state.open_claims().free_slots();
+    let now = now_ms();
     let repository::JobsPanel {
         counts,
         running,
         failures,
+        history,
     } = state
         .repository()
-        .jobs_panel(MAX_FAILED)
+        .jobs_panel(MAX_FAILED, now)
         .await
         .map_err(ApiError::internal)?;
-    let now = now_ms();
     Ok(Json(Jobs {
         counts: JobCounts {
             queued: counts.queued,
@@ -160,6 +177,17 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Jobs>, ApiError>
                 error: job.error,
             })
             .collect(),
+        history: history
+            .into_iter()
+            .map(|ended| {
+                Ok(HistoryHour {
+                    hour: utc_instant(ended.hour)?,
+                    photos: ended.photos,
+                    videos: ended.videos,
+                    failed: ended.failed,
+                })
+            })
+            .collect::<Result<_, ApiError>>()?,
     }))
 }
 

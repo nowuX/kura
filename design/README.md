@@ -35,7 +35,7 @@ License: **AGPL-3.0-or-later** (see [LICENSE](../LICENSE)).
 |---|---|
 | [architecture](architecture.md) | Services, who can read or write what, instance counts and concurrency, repository layout |
 | [configuration](configuration.md) | Every `kura.toml` key, the `[limits]` (per-user caps, session lifetime, job deadline) with defaults and ranges, and what is fixed on purpose |
-| [pipeline](pipeline.md) | The job queue in the DB: enqueue, claim, leases, retries, priority, worker API, why not Redis |
+| [pipeline](pipeline.md) | The job queue in the DB: enqueue, claim, leases, retries, priority, worker API, hourly history, why not Redis |
 | [deployment](deployment.md) | Profiles A (one machine), B (VPS + homelab over Tailscale, 1.0) and C (one machine over plain HTTP, LAN and Tailscale), proxy examples, SPA serving, backups, container images |
 | [media](media.md) | Serving originals, thumbnails and previews: URLs that never go stale, caching, content-hash `ETag`s, the order of checks, media headers, download names |
 | [security](security.md) | MVP security baseline: authentication by default and the public routes, cookies, CSRF, failed sign-ins, headers, password-hashing limits, pinned decoders, panic handling, log redaction, pinned build inputs, published ports, accepted risks; Profile B's Tailscale ACL (1.0) |

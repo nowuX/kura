@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import type { APIRequestContext, Page } from "@playwright/test";
 import { keyStatus } from "./account";
 import { catalog } from "./catalog";
@@ -59,10 +60,10 @@ test("the menu of a user depends on their state", async ({ page, kura }) => {
   );
   await openUsers(page, kura);
   for (const [name, items] of [
-    ["Bea", ["Reset password", "Disable"]],
-    ["Carl", ["Unlock sign-in", "Reset password", "Disable"]],
-    ["Dora", ["Reset password", "Enable"]],
-    ["Eva", ["Unlock sign-in", "Reset password", "Enable"]],
+    ["Bea", ["Reset password", "Disable", "Delete"]],
+    ["Carl", ["Unlock sign-in", "Reset password", "Disable", "Delete"]],
+    ["Dora", ["Reset password", "Enable", "Delete"]],
+    ["Eva", ["Unlock sign-in", "Reset password", "Enable", "Delete"]],
   ] as const) {
     await menu(page, name).click();
     await expect(page.getByRole("menuitem")).toHaveText([...items]);
@@ -257,6 +258,186 @@ test("a user deleted meanwhile leaves the list, and the focus stays in it", asyn
   await expect(table(page)).toBeFocused();
 });
 
+const confirmName = (page: Page) =>
+  dialog(page).getByLabel("Type the user name to confirm");
+const backupPath = (page: Page) => dialog(page).getByLabel("Backup");
+const deleteButton = (page: Page) =>
+  dialog(page).getByRole("button", { name: "Delete" });
+
+test("a user is deleted once their name is typed, and the backup's path stays", async ({
+  page,
+  context,
+  request,
+  kura,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await openUsers(page, kura);
+  await createBea(page, kura);
+  await page.reload();
+  const deletions: string[] = [];
+  page.on("request", (sent) => {
+    if (sent.url().includes("/delete")) {
+      deletions.push(new URL(sent.url()).search);
+    }
+  });
+
+  await open(page, "Delete");
+  await expect(dialog(page)).toHaveAccessibleDescription(
+    /deleted permanently.*This cannot be undone\./,
+  );
+  await expect(
+    dialog(page).getByLabel("Save a backup on the server first"),
+  ).toBeChecked();
+  await yours(page).fill(OWNER.password);
+  await expect(deleteButton(page)).toBeDisabled();
+  for (const name of ["bea", "Be", "Beam", "B ea", " "]) {
+    await confirmName(page).fill(name);
+    await expect(deleteButton(page)).toBeDisabled();
+    await confirmName(page).press("Enter");
+  }
+  expect(deletions).toEqual([]);
+  await confirmName(page).fill("  Bea ");
+  await deleteButton(page).click();
+
+  await expect(backupPath(page)).toHaveValue(
+    /^\/.*\/exports\/[0-9a-f-]{36}-\d{4}-\d{2}-\d{2}$/,
+  );
+  expect(deletions).toEqual(["?backup=true"]);
+  const path = await backupPath(page).inputValue();
+  await dialog(page).getByRole("button", { name: "Copy" }).click();
+  expect(await page.evaluate("navigator.clipboard.readText()")).toBe(path);
+  // A click outside does not lose it.
+  await page.mouse.click(5, 5);
+  await expect(backupPath(page)).toHaveValue(path);
+  expect((await signInBea(request, kura)).status()).toBe(401);
+  await dialog(page).getByRole("button", { name: "Close" }).click();
+  await expect(dialog(page)).toHaveCount(0);
+  await expect(table(page)).toBeFocused();
+  // By itself, with what it had saved.
+  await expect(row(page, BEA.name)).toHaveCount(0, { timeout: 15_000 });
+  const saved = JSON.parse(await readFile(`${path}/user.json`, "utf8"));
+  expect(saved.user).toEqual({ name: BEA.name });
+});
+
+test("without a backup there is no path to show", async ({ page, kura }) => {
+  await openUsers(page, kura);
+  await createBea(page, kura);
+  await page.reload();
+  const sent = page.waitForRequest("**/delete*");
+  await open(page, "Delete");
+  await dialog(page).getByLabel("Save a backup on the server first").uncheck();
+  await confirmName(page).fill(BEA.name);
+  await yours(page).fill(OWNER.password);
+  await deleteButton(page).click();
+  expect(new URL((await sent).url()).search).toBe("");
+  await expect(dialog(page)).toHaveCount(0);
+  await expect(row(page, BEA.name)).toHaveCount(0, { timeout: 15_000 });
+});
+
+test("a dialog taller than the screen scrolls inside", async ({
+  page,
+  kura,
+}) => {
+  await page.setViewportSize({ width: 640, height: 320 });
+  await openUsers(page, kura);
+  await createBea(page, kura);
+  await page.reload();
+  await open(page, "Delete");
+  const cancel = dialog(page).getByRole("button", { name: "Cancel" });
+  await cancel.scrollIntoViewIfNeeded();
+  await expect(cancel).toBeInViewport({ ratio: 1 });
+  await dialog(page).getByRole("heading").scrollIntoViewIfNeeded();
+  await expect(dialog(page).getByRole("heading")).toBeInViewport({ ratio: 1 });
+  await cancel.click();
+  await expect(dialog(page)).toHaveCount(0);
+});
+
+test("the name is compared as the page shows it", async ({ page, kura }) => {
+  const names = ["Bea  Ruiz", "José", "Eva\u00a0María"];
+  await page.route(USERS, (route) =>
+    route.fulfill({
+      json: {
+        items: [
+          listed(OWNER.name, { is_owner: true }),
+          ...names.map((name) => listed(name)),
+        ],
+      },
+    }),
+  );
+  await openUsers(page, kura);
+  for (const [index, typed] of [
+    "Bea Ruiz",
+    "Jose\u0301",
+    "Eva María",
+  ].entries()) {
+    await page
+      .getByRole("button", { name: /^Actions for/ })
+      .nth(index)
+      .click();
+    await page.getByRole("menuitem", { name: "Delete" }).click();
+    await expect(deleteButton(page)).toBeDisabled();
+    await confirmName(page).fill(typed);
+    await expect(deleteButton(page)).toBeEnabled();
+    await page.keyboard.press("Escape");
+  }
+});
+
+test("a deletion on its way cannot be closed, as if it were canceled", async ({
+  page,
+  kura,
+}) => {
+  await openUsers(page, kura);
+  await createBea(page, kura);
+  await page.reload();
+  let answer = () => {};
+  const answered = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  await page.route("**/delete*", async (route) => {
+    await answered;
+    await route.continue();
+  });
+  await open(page, "Delete");
+  await confirmName(page).fill(BEA.name);
+  await yours(page).fill(OWNER.password);
+  await deleteButton(page).click();
+  await expect(deleteButton(page)).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await dialog(page).getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog(page)).toBeVisible();
+  answer();
+  await expect(backupPath(page)).toHaveValue(/\/exports\//);
+  await page.keyboard.press("Escape");
+  await expect(dialog(page)).toHaveCount(0);
+});
+
+test("the list is asked for again only while someone is being deleted", async ({
+  page,
+  kura,
+}) => {
+  await page.clock.install();
+  const owner = listed(OWNER.name, { is_owner: true });
+  let items = [owner, listed(BEA.name, { state: "deleting" })];
+  let asked = 0;
+  await page.route(USERS, (route) => {
+    asked += 1;
+    return route.fulfill({ json: { items } });
+  });
+  await openUsers(page, kura);
+  await expect(row(page, BEA.name)).toContainText("Deleting");
+  const first = asked;
+  await page.clock.runFor(4_500);
+  expect(asked).toBe(first);
+  await page.clock.runFor(1_000);
+  await expect.poll(() => asked).toBe(first + 1);
+  await expect(row(page, BEA.name)).toBeVisible();
+  items = [owner];
+  await page.clock.runFor(5_500);
+  await expect(row(page, BEA.name)).toHaveCount(0);
+  await page.clock.runFor(30_000);
+  expect(asked).toBe(first + 2);
+});
+
 for (const locale of ["en", "es"] as const) {
   test.describe(`on a phone, in ${locale}`, () => {
     test.use({ locale, viewport: { width: 360, height: 640 } });
@@ -289,6 +470,7 @@ for (const locale of ["en", "es"] as const) {
       ["enable", "PATCH", `${USERS}/*`, { state: "disabled" }],
       ["unlock_sign_in", "POST", `${USERS}/*/unlock`, { sign_in_locked: true }],
       ["reset_password", "POST", `${USERS}/*/password`, {}],
+      ["delete_user", "POST", `${USERS}/*/delete*`, {}],
     ] as const) {
       test(`${action} says why it fails`, async ({ page, kura }) => {
         await openListed(page, kura, bea);
@@ -300,6 +482,9 @@ for (const locale of ["en", "es"] as const) {
         const isReset = action === "reset_password";
         if (isReset) {
           await next.fill(NEW_PASSWORD);
+        }
+        if (action === "delete_user") {
+          await dialog(page).getByLabel(text("confirm_name")).fill(BEA.name);
         }
         await failsSaying(page, {
           address,
@@ -350,7 +535,7 @@ for (const locale of ["en", "es"] as const) {
       });
     });
 
-    test("a user is disabled and enabled with the keyboard alone", async ({
+    test("a user is disabled, enabled and deleted with the keyboard alone", async ({
       page,
       kura,
     }) => {
@@ -369,10 +554,11 @@ for (const locale of ["en", "es"] as const) {
         await expect(
           page.getByRole("menuitem", { name: text("reset_password") }),
         ).toBeFocused();
-        await page.keyboard.press("End");
-        await expect(
+        await goTo(
+          page,
           page.getByRole("menuitem", { name: text(action) }),
-        ).toBeFocused();
+          "ArrowDown",
+        );
         await page.keyboard.press("Enter");
       };
       await goTo(page, actions(page));
@@ -395,6 +581,32 @@ for (const locale of ["en", "es"] as const) {
       await page.keyboard.press("Enter");
       await expect(state).toContainText(text("user_active"));
       await expect(actions(page)).toBeFocused();
+
+      await choose("delete_user");
+      const backup = dialog(page).getByLabel(text("backup_first"));
+      await expect(backup).toBeFocused();
+      await expect(backup).toBeChecked();
+      await goTo(page, dialog(page).getByLabel(text("confirm_name")));
+      await page.keyboard.type(BEA.name);
+      await goTo(page, dialog(page).getByLabel(text("your_password")));
+      await page.keyboard.type(OWNER.password);
+      await page.keyboard.press("Enter");
+      const path = dialog(page).getByLabel(text("backup_path"));
+      await expect(path).toHaveValue(/\/exports\//);
+      await goTo(
+        page,
+        dialog(page).getByRole("button", { name: text("copy") }),
+      );
+      await goTo(
+        page,
+        dialog(page).getByRole("button", { name: text("close") }),
+      );
+      await page.keyboard.press("Enter");
+      await expect(dialog(page)).toHaveCount(0);
+      await expect(
+        page.getByRole("table", { name: text("users") }),
+      ).toBeFocused();
+      expect(await page.evaluate(IS_TOO_WIDE)).toBe(false);
     });
   });
 }

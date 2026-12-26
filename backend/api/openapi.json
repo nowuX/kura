@@ -7,7 +7,7 @@
       "name": "AGPL-3.0-or-later",
       "identifier": "AGPL-3.0-or-later"
     },
-    "version": "0.4.0"
+    "version": "0.5.0"
   },
   "paths": {
     "/api/v1/admin/jobs": {
@@ -15,7 +15,7 @@
         "tags": [
           "jobs"
         ],
-        "summary": "The job queue: how many jobs are in each state, the workers, the jobs in\nprogress and the ones that failed last.",
+        "summary": "The job queue: how many jobs are in each state, the workers, the jobs in\nprogress, the ones that failed last, and how many ended in each hour.",
         "description": "# Errors\n\n`500 server.internal` when the database fails.",
         "operationId": "list_jobs",
         "responses": {
@@ -1504,7 +1504,7 @@
         "tags": [
           "session"
         ],
-        "summary": "Signs out: revokes the token that made the request (session or API key),\ncloses its event streams, clears the cookie and the browser's cache, so cached thumbnails do not stay\non a shared computer.",
+        "summary": "Signs out: revokes the token that made the request (session or API key),\ncloses its event streams, clears the cookie and the browser's cache, so\ncached thumbnails do not stay on a shared computer.",
         "description": "# Errors\n\n`500 server.internal` when the database fails.",
         "operationId": "logout",
         "responses": {
@@ -2686,6 +2686,40 @@
         "format": "binary",
         "description": "The raw bytes of a file, streamed as the request body."
       },
+      "HistoryHour": {
+        "type": "object",
+        "description": "What ended in one hour.",
+        "required": [
+          "hour",
+          "photos",
+          "videos",
+          "failed"
+        ],
+        "properties": {
+          "failed": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The jobs left with no attempts.",
+            "minimum": 0
+          },
+          "hour": {
+            "type": "string",
+            "description": "When it starts, a UTC hour: RFC 3339."
+          },
+          "photos": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The photos processed, again included.",
+            "minimum": 0
+          },
+          "videos": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The videos processed, again included.",
+            "minimum": 0
+          }
+        }
+      },
       "JobCounts": {
         "type": "object",
         "description": "How many jobs are in each state.",
@@ -2727,7 +2761,8 @@
           "counts",
           "workers",
           "leased",
-          "failed"
+          "failed",
+          "history"
         ],
         "properties": {
           "counts": {
@@ -2739,6 +2774,13 @@
               "$ref": "#/components/schemas/FailedJob"
             },
             "description": "The 200 that failed last, latest first; `counts.failed` has the total."
+          },
+          "history": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HistoryHour"
+            },
+            "description": "What ended in each hour of the last 8 days, oldest first; an hour in\nwhich nothing did is left out."
           },
           "leased": {
             "type": "array",

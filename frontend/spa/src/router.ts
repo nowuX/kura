@@ -8,6 +8,7 @@ import {
 } from "@tanstack/react-router";
 import { meOptions, statusOptions } from "@/api/@tanstack/react-query.gen";
 import { AdminPanel, requireOwner } from "./admin/admin-panel";
+import { Jobs } from "./admin/jobs";
 import { Users } from "./admin/users";
 import { AddPhotos } from "./albums/add-photos";
 import { AlbumList } from "./albums/album-list";
@@ -213,6 +214,11 @@ const adminUsers = createRoute({
   path: "/admin/users",
   component: Users,
 });
+const adminJobs = createRoute({
+  getParentRoute: () => admin,
+  path: "/admin/jobs",
+  component: Jobs,
+});
 
 const routeTree = root.addChildren([
   login,
@@ -232,7 +238,7 @@ const routeTree = root.addChildren([
     archive.addChildren([archiveGrid, archiveViewer]),
     trash.addChildren([trashGrid, trashViewer]),
     account,
-    admin.addChildren([adminUsers]),
+    admin.addChildren([adminUsers, adminJobs]),
   ]),
 ]);
 

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM job_history WHERE hour < ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "2d374b157c9c2be5dc136c7386fba7f4742a35aa2e392ba04af405b1b1825d38"
+}

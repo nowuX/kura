@@ -1387,6 +1387,29 @@ async fn a_form_error_comes_before_the_target() {
 }
 
 #[tokio::test]
+async fn a_reset_password_goes_to_its_end_even_if_the_owner_hangs_up() {
+    let instance = Instance::new().await;
+    let session = instance.ana().await;
+    let id = instance.id_of("Ana").await;
+    let mut stream = instance.open_stream(&session).await;
+    instance.lock_sign_in("ana", "192.0.2.1");
+    // Another connection has the writer, so the request waits.
+    let mut database = instance.database().await;
+    let writing = database
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .expect("take the writer");
+    let body = reset("a new password for ana", &json!(false), PASSWORD);
+    let request = instance.act(Method::POST, &id, "/password", &body);
+    let answered = tokio::time::timeout(Duration::from_secs(1), request).await;
+    assert!(answered.is_err(), "it waits");
+    writing.commit().await.expect("commit");
+    assert!(ends(&mut stream).await, "their stream closes");
+    assert!(!instance.is_valid(&session).await, "the session ended");
+    assert_eq!(instance.user("Ana").await["sign_in_locked"], false);
+}
+
+#[tokio::test]
 async fn disabling_ends_every_access_at_once_and_keeps_the_library() {
     let instance = Instance::new().await;
     let session = instance.ana().await;

@@ -334,7 +334,7 @@ pub async fn update(
             .map(|()| Vec::new())
     };
     match updated {
-        Ok(ended) => Ok(changed(&state, ended)),
+        Ok(ended) => Ok(changed(&state, &ended)),
         Err(error) => refuse(&state, auth, error),
     }
 }
@@ -402,7 +402,7 @@ pub async fn reset_password(
     match reset {
         Ok(ended) => {
             state.failed_sign_ins().unlock(&name_key);
-            Ok(changed(&state, ended))
+            Ok(changed(&state, &ended))
         }
         Err(error) => refuse(&state, auth, error),
     }
@@ -505,7 +505,7 @@ pub async fn delete(
         .await;
     match started {
         Ok(ended) => {
-            end_tokens(&state, ended);
+            state.tokens_ended(&ended);
             let deletion = Deletion {
                 backup_path: backup
                     .map(|folder| state.store().local_file(&folder).display().to_string()),
@@ -526,16 +526,9 @@ pub(super) fn requester(auth: Auth, password_hash: &str) -> Requester<'_> {
 }
 
 /// `204` for a change that ended these tokens.
-fn changed(state: &AppState, ended: Vec<Id>) -> Response {
-    end_tokens(state, ended);
+fn changed(state: &AppState, ended: &[Id]) -> Response {
+    state.tokens_ended(ended);
     StatusCode::NO_CONTENT.into_response()
-}
-
-/// Closes the event streams of tokens just deleted, and forgets them.
-fn end_tokens(state: &AppState, ended: Vec<Id>) {
-    for token_id in ended {
-        state.token_ended(token_id);
-    }
 }
 
 /// The answer to an action that changed nothing.

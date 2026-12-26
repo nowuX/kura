@@ -315,5 +315,69 @@
   "reset_password_of": "Restablecer la contraseña de «{name}»",
   "reset_password_note": "Sus sesiones se cerrarán.",
   "unlock_sign_in": "Desbloquear inicio de sesión",
-  "unlock_sign_in_of": "Desbloquear el inicio de sesión de «{name}»"
+  "unlock_sign_in_of": "Desbloquear el inicio de sesión de «{name}»",
+  "delete_user": "Eliminar",
+  "delete_user_confirm": "¿Eliminar a «{name}»?",
+  "delete_user_detail": "Todo lo suyo se elimina definitivamente: fotos, videos, álbumes, sesiones y claves de API.",
+  "backup_first": "Guardar antes una copia en el servidor",
+  "confirm_name": "Escribe el nombre de usuario para confirmar",
+  "deleting_user": "Eliminando a «{name}»",
+  "backup_path": "Copia de seguridad",
+  "backup_path_hint": "Dónde la está guardando el servidor. Sus fotos no se eliminan hasta que esté completa.",
+  "jobs": "Tareas",
+  "jobs_queued": "En cola",
+  "jobs_interactive": "{count} de la web, con prioridad",
+  "jobs_in_progress": "En curso",
+  "jobs_failed": "Con error",
+  "workers": "Workers",
+  "no_workers": "Ningún worker conectado: no se procesa nada hasta que codec esté en marcha.",
+  "free_slots": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{count} hueco libre",
+        "countPlural=*": "{count} huecos libres"
+      }
+    }
+  ],
+  "jobs_running": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{count} tarea en curso",
+        "countPlural=*": "{count} tareas en curso"
+      }
+    }
+  ],
+  "no_jobs_in_progress": "Ninguna tarea en curso.",
+  "running_for": "Lleva {time}",
+  "no_failed_jobs": "Ninguna tarea con error.",
+  "latest_failed_jobs": "Las últimas {shown} de {total}.",
+  "photo": "Foto",
+  "video": "Video",
+  "attempts": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{count} intento",
+        "countPlural=*": "{count} intentos"
+      }
+    }
+  ],
+  "reprocess_all": "Reprocesar todo",
+  "reprocess_all_confirm": "¿Reprocesar todas las fotos y videos?",
+  "reprocess_all_detail": "Las miniaturas y vistas previas de todos los usuarios se generan de nuevo, lo que puede llevar horas. Las actuales se mantienen hasta que cada una nueva esté lista.",
+  "last_7_days": "Últimos 7 días",
+  "processed_total": "fotos y videos procesados",
+  "nothing_processed": "Nada procesado en los últimos 7 días.",
+  "photos": "Fotos",
+  "videos": "Videos",
+  "share_of_processed": "{share} de lo procesado",
+  "processed_by_day": "Procesado por día",
+  "day": "Día",
+  "day_counts": "{day}. Fotos: {photos}. Videos: {videos}. Con error: {failed}.",
+  "now": "Ahora"
 }

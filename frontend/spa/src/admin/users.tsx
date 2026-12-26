@@ -3,6 +3,7 @@ import {
   EllipsisVertical,
   KeyRound,
   LockOpen,
+  Trash2,
   UserCheck,
   UserX,
 } from "lucide-react";
@@ -30,6 +31,8 @@ const STATES: Record<UserState, () => string> = {
   deleting: m.user_deleting,
 };
 
+const DELETING_REFRESH_MS = 5_000;
+
 /** The action whose dialog is open, and the button that takes the focus back. */
 interface OpenAction {
   action: UserAction;
@@ -50,8 +53,15 @@ export function Users() {
 }
 
 function UserTable() {
-  // No event tells of what they do, so they are asked for each time.
-  const users = useQuery({ ...listUsersOptions(), staleTime: 0 });
+  const users = useQuery({
+    ...listUsersOptions(),
+    // No event tells of what they do, so they are asked for each time.
+    staleTime: 0,
+    // Until nothing is left of the ones being deleted.
+    refetchInterval: ({ state }) =>
+      state.data?.items.some((user) => user.state === "deleting") &&
+      DELETING_REFRESH_MS,
+  });
   // Here and not in its row, which may lose its menu meanwhile.
   const [open, setOpen] = useState<OpenAction>();
   const table = useRef<HTMLTableElement>(null);
@@ -190,6 +200,10 @@ function UserMenu({
             {m.disable()}
           </DropdownMenuItem>
         )}
+        <DropdownMenuItem onSelect={() => open("delete")}>
+          <Trash2 aria-hidden />
+          {m.delete_user()}
+        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );

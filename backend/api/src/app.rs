@@ -165,11 +165,13 @@ impl AppState {
         &self.0.reauthentications
     }
 
-    /// Forgets a token deleted from the database: closes its event streams at
-    /// once and drops its count of wrong passwords.
-    pub fn token_ended(&self, token_id: Id) {
-        self.0.events.close_session(token_id);
-        self.0.reauthentications.token_ended(token_id);
+    /// Forgets tokens deleted from the database: closes their event streams at
+    /// once and drops their counts of wrong passwords.
+    pub fn tokens_ended(&self, ended: &[Id]) {
+        for token_id in ended {
+            self.0.events.close_session(*token_id);
+            self.0.reauthentications.token_ended(*token_id);
+        }
     }
 
     /// The database.
@@ -269,7 +271,8 @@ pub fn router(state: AppState) -> Router {
             .route(
                 "/api/v1/admin/jobs/reprocess-all",
                 post(jobs::reprocess_all),
-            ),
+            )
+            .route_layer(axum::middleware::from_fn(middleware::to_the_end)),
     );
     let json = Router::new()
         .route("/api/v1/assets", post(assets::upload))
@@ -285,7 +288,6 @@ pub fn router(state: AppState) -> Router {
                 .delete(albums::delete),
         )
         .route("/api/v1/me", get(account::me))
-        .route("/api/v1/me/password", post(account::change_password))
         .route("/api/v1/server", get(account::server))
         .route("/api/v1/timeline/buckets", get(timeline::buckets))
         .route("/api/v1/timeline/buckets/{month}", get(timeline::bucket))
@@ -296,16 +298,20 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/assets/{id}/preview", get(media::preview))
         .route("/api/v1/assets/{id}/original", get(media::original))
         .route_layer(media::sandbox());
-    // Never compressed: responses that carry secrets, media and event streams.
-    let protected = Router::new()
+    let access = Router::new()
         .route("/api/v1/auth/logout", post(session::logout))
+        .route("/api/v1/me/password", post(account::change_password))
         .route("/api/v1/tokens", get(tokens::list).post(tokens::create))
         .route("/api/v1/tokens/{id}", delete(tokens::delete))
         .route(
             "/api/v1/tokens/revoke-sessions",
             post(tokens::revoke_sessions),
         )
+        .route_layer(axum::middleware::from_fn(middleware::to_the_end));
+    // Never compressed: responses that carry secrets, media and event streams.
+    let protected = Router::new()
         .route("/api/v1/events", get(events::events))
+        .merge(access)
         .merge(media)
         .merge(json);
     with_layers(public.merge(auth::protect(protected, state.clone())), state)

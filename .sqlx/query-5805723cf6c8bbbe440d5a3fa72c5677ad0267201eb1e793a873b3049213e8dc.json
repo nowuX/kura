@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT hour, photos AS \"photos: u32\", videos AS \"videos: u32\", failed AS \"failed: u32\"\n           FROM job_history WHERE hour >= ? ORDER BY hour",
+  "describe": {
+    "columns": [
+      {
+        "name": "hour",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "job_history",
+            "name": "hour"
+          }
+        }
+      },
+      {
+        "name": "photos: u32",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "job_history",
+            "name": "photos"
+          }
+        }
+      },
+      {
+        "name": "videos: u32",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "job_history",
+            "name": "videos"
+          }
+        }
+      },
+      {
+        "name": "failed: u32",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "job_history",
+            "name": "failed"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "5805723cf6c8bbbe440d5a3fa72c5677ad0267201eb1e793a873b3049213e8dc"
+}

@@ -49,7 +49,7 @@ pub struct BackupAlbum {
 }
 
 impl Repository {
-    /// The users being deleted, the first asked for first.
+    /// The users being deleted, the first created first.
     ///
     /// # Errors
     ///

@@ -165,7 +165,14 @@ impl SignIn {
             attempt.failed(Instant::now());
             return Err(invalid_credentials());
         }
-        let password_hash = store_rehash(&state, user.id, user.password_hash, verification).await;
+        let password_hash = store_rehash(
+            &state,
+            user.id,
+            user.password_hash,
+            &self.password,
+            verification,
+        )
+        .await?;
         let signed_in = match self.key_name {
             None => signed_in(&state, user.id, &password_hash, self.user_agent.as_deref()).await,
             Some(name) => signed_in_with_key(&state, user.id, &password_hash, &name.display).await,
@@ -243,9 +250,7 @@ pub(crate) async fn signed_in(
     else {
         return Ok(None);
     };
-    for token_id in ended {
-        state.token_ended(token_id);
-    }
+    state.tokens_ended(&ended);
     let mut response = StatusCode::NO_CONTENT.into_response();
     response.headers_mut().insert(
         header::SET_COOKIE,
@@ -255,8 +260,8 @@ pub(crate) async fn signed_in(
 }
 
 /// Signs out: revokes the token that made the request (session or API key),
-/// closes its event streams, clears the cookie and the browser's cache, so cached thumbnails do not stay
-/// on a shared computer.
+/// closes its event streams, clears the cookie and the browser's cache, so
+/// cached thumbnails do not stay on a shared computer.
 ///
 /// # Errors
 ///
@@ -276,7 +281,7 @@ pub async fn logout(State(state): State<AppState>, auth: Auth) -> Result<Respons
         .delete_token(auth.user_id, auth.token_id)
         .await
         .map_err(ApiError::internal)?;
-    state.token_ended(auth.token_id);
+    state.tokens_ended(&[auth.token_id]);
     Ok(signed_out(&state))
 }
 

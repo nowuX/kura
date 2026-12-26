@@ -84,7 +84,14 @@ async fn check(
         .map_err(ApiError::from)?;
     if verification.matches {
         attempt.succeeded();
-        return Ok(store_rehash(&state, auth.user_id, user.password_hash, verification).await);
+        let stored = store_rehash(
+            &state,
+            auth.user_id,
+            user.password_hash,
+            &current_password,
+            verification,
+        );
+        return Ok(stored.await?);
     }
 
     let failure = attempt.failed(Instant::now());
@@ -101,7 +108,7 @@ async fn check(
             state.reauthentications().token_kept(auth.token_id);
             return Err(ApiError::internal(error).into());
         }
-        state.token_ended(auth.token_id);
+        state.tokens_ended(&[auth.token_id]);
         tracing::warn!(
             name = %user.name,
             %client,
@@ -133,8 +140,9 @@ pub struct Reauthentications {
 struct Counts {
     /// The waits and locks, per user and IP.
     table: Table,
-    /// Only the tokens being checked or with wrong passwords; each leaves with
-    /// a correct one or when it ends, so there are never more than valid tokens.
+    /// Only the tokens being checked or with wrong passwords. Each leaves with
+    /// a correct one or when it is revoked; one that expires stays until `api`
+    /// restarts, a few bytes for each session that ended on a wrong password.
     tokens: HashMap<Id, TokenState>,
 }
 

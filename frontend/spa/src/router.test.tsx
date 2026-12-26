@@ -27,9 +27,7 @@ vi.mock("@/albums/album-page", () => ({
   AlbumViewer: () => null,
   loadAlbum: async () => {},
 }));
-// The sizes and the dates read the language from the browser.
-vi.mock("@/uploads/sizes", () => ({}));
-vi.mock("@/grid/dates", () => ({}));
+vi.mock("@/preferences/language", () => ({}));
 
 vi.stubGlobal("window", new EventTarget());
 const uploads = createUploads(() => {});

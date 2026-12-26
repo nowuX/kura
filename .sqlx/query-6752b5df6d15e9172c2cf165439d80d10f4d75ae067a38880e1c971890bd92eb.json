@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO job_history (hour, photos, videos, failed) VALUES (?1, ?2, ?3, ?4)\n         ON CONFLICT (hour) DO UPDATE\n         SET photos = photos + excluded.photos, videos = videos + excluded.videos,\n             failed = failed + excluded.failed",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "6752b5df6d15e9172c2cf165439d80d10f4d75ae067a38880e1c971890bd92eb"
+}

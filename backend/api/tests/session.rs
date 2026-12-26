@@ -21,6 +21,7 @@ use api::{
     openapi::ApiDoc,
     repository::{NewSession, PasswordChange, PasswordChanged, Repository},
 };
+use argon2::{Algorithm, Argon2, Params, Version, password_hash::PasswordHasher};
 use axum::{
     Router,
     body::{Body, Bytes},
@@ -1127,6 +1128,53 @@ async fn a_request_held_back_buys_no_guess_once_its_token_is_revoked() {
         );
     }
     instance.session().await;
+}
+
+#[tokio::test]
+async fn the_right_password_works_for_all_who_bring_its_rehash_at_once() {
+    let instance = Instance::with_owner().await;
+    let session = instance.session().await;
+    // As stored by a release with other parameters.
+    let old = Params::new(8 * 1024, 1, 1, None).expect("parameters");
+    let old = Argon2::new(Algorithm::Argon2id, Version::V0x13, old)
+        .hash_password(PASSWORD.as_bytes())
+        .expect("hash")
+        .to_string();
+    let mut database = instance.database().await;
+    sqlx::query("UPDATE users SET password_hash = ?")
+        .bind(&old)
+        .execute(&mut database)
+        .await
+        .expect("store the old hash");
+    // Holds the one writer, so all of them check the password against the old
+    // hash before the first one stores its own.
+    let writing = database
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .expect("take the writer");
+    let key = json!({ "name": "nas", "current_password": PASSWORD });
+    let new_key = with_credential(Request::post("/api/v1/tokens"), &session)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ORIGIN, ORIGIN)
+        .body(Body::from(key.to_string()))
+        .expect("request");
+    let (first, second, key, ()) = tokio::join!(
+        instance.sign_in_from("198.51.100.1", "owner", PASSWORD),
+        instance.sign_in_from("198.51.100.2", "owner", PASSWORD),
+        instance.send(new_key),
+        async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            writing.commit().await.expect("commit");
+        }
+    );
+    assert_eq!(first.0.status(), StatusCode::NO_CONTENT, "{}", first.1);
+    assert_eq!(second.0.status(), StatusCode::NO_CONTENT, "{}", second.1);
+    assert_eq!(key.0.status(), StatusCode::CREATED, "{}", key.1);
+    let stored: String = sqlx::query_scalar("SELECT password_hash FROM users")
+        .fetch_one(&mut database)
+        .await
+        .expect("the hash");
+    assert_ne!(stored, old, "with the release's parameters");
 }
 
 /// A log kept in memory.

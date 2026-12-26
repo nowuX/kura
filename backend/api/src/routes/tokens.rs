@@ -276,7 +276,7 @@ pub async fn delete(
     if !deleted {
         return Err(Refused::NotFound);
     }
-    state.token_ended(id);
+    state.tokens_ended(&[id]);
     Ok(if id == auth.token_id {
         signed_out(&state)
     } else {
@@ -308,8 +308,6 @@ pub async fn revoke_sessions(
         .end_other_sessions(auth.user_id, auth.token_id)
         .await
         .map_err(ApiError::internal)?;
-    for token_id in ended {
-        state.token_ended(token_id);
-    }
+    state.tokens_ended(&ended);
     Ok(StatusCode::NO_CONTENT)
 }

@@ -158,9 +158,9 @@ pub async fn admit(state: &AppState, user_id: Id, declared: u64) -> Result<Reser
 }
 
 /// The free-space reserve for a user write that adds rows other than an
-/// upload (creating an album, adding to one, reprocessing everything): the data disk's actual free
-/// space against `min_free_space`, without subtracting the uploads in
-/// progress (design/ingest.md#upload-gates).
+/// upload, such as creating an album: the data disk's actual free space
+/// against `min_free_space`, without subtracting the uploads in progress
+/// (design/ingest.md#upload-gates).
 ///
 /// # Errors
 ///

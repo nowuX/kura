@@ -65,28 +65,50 @@ pub struct Verification {
     pub rehash: Option<String>,
 }
 
-/// Stores the rehash a correct password brought, if any, and returns the hash
-/// stored now. When it cannot, the request goes on and the next one tries again.
+/// Stores the rehash the correct `password` brought, if any, and returns the
+/// hash stored now, or `current` when the password was changed meanwhile. When
+/// it cannot store it, the request goes on and the next one tries again.
+///
+/// # Errors
+///
+/// `429 auth.busy` or `500 server.internal`, when another hash was stored
+/// meanwhile and the password could not be checked against it.
 pub async fn store_rehash(
     state: &AppState,
     user_id: Id,
     current: String,
+    password: &str,
     verification: Verification,
-) -> String {
+) -> Result<String, ApiError> {
     let Some(rehash) = verification.rehash else {
-        return current;
+        return Ok(current);
     };
     match state
         .repository()
         .replace_password_hash(user_id, &current, &rehash)
         .await
     {
-        Ok(true) => rehash,
-        // The password was changed meanwhile.
-        Ok(false) => current,
+        Ok(true) => Ok(rehash),
+        // Another request stored its own rehash first, or a new password.
+        Ok(false) => {
+            let user = state
+                .repository()
+                .credentials(user_id)
+                .await
+                .map_err(ApiError::internal)?;
+            let Some(user) = user else {
+                return Ok(current);
+            };
+            let verification = state.hasher().verify(&user.password_hash, password).await?;
+            Ok(if verification.matches {
+                user.password_hash
+            } else {
+                current
+            })
+        }
         Err(error) => {
             tracing::warn!(%error, "could not store a rehashed password");
-            current
+            Ok(current)
         }
     }
 }

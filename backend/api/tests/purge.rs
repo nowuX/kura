@@ -559,6 +559,25 @@ async fn the_daily_pass_purges_the_trash_past_its_retention() {
 }
 
 #[tokio::test]
+async fn the_daily_pass_trims_the_job_history() {
+    let instance = Instance::new().await;
+    let hour = days_ago(8, 0).div_euclid(3_600_000) * 3_600_000;
+    for hour in [0, hour, hour + 2 * 3_600_000] {
+        sqlx::query("INSERT INTO job_history (hour, photos, videos, failed) VALUES (?, 1, 0, 0)")
+            .bind(hour)
+            .execute(&mut instance.database().await)
+            .await
+            .expect("an hour");
+    }
+    background::daily(instance.state.clone()).await;
+    let left: Vec<i64> = sqlx::query_scalar("SELECT hour FROM job_history")
+        .fetch_all(&mut instance.database().await)
+        .await
+        .expect("read the history");
+    assert_eq!(left, [hour + 2 * 3_600_000], "only what is not past 8 days");
+}
+
+#[tokio::test]
 async fn every_purge_takes_the_asset_out_of_its_albums_when_it_marks_it() {
     let instance = Instance::new().await;
     let deleted = instance.upload(&instance.session, "plain.jpg").await;

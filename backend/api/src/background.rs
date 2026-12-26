@@ -58,15 +58,18 @@ pub async fn run(state: AppState) {
 }
 
 /// The daily pass (design/maintenance.md): purges the trash past its
-/// retention, then checkpoints, vacuums and optimizes the database and writes
-/// the daily copy. A step that fails is logged and tried again on the next
-/// pass; the steps after it still run.
+/// retention, trims the job history, then checkpoints, vacuums and optimizes
+/// the database and writes the daily copy. A step that fails is logged and
+/// tried again on the next pass; the steps after it still run.
 pub async fn daily(state: AppState) {
     let stop = state.stopping();
     purge_expired_trash(&state).await;
     purge(state.clone()).await;
     if *stop.borrow() {
         return;
+    }
+    if let Err(error) = state.repository().trim_job_history(now_ms()).await {
+        tracing::error!(%error, "trimming the job history failed; tried again on the next pass");
     }
     tidy_database(&state).await;
     if *stop.borrow() {

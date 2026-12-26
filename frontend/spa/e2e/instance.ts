@@ -22,6 +22,8 @@ export interface Instance {
 }
 
 interface Fixtures {
+  /** Of one test, removed after it, with the instance's data in `data`. */
+  folder: string;
   /** The host of its address, which the browser must find on this machine. */
   host: string;
   /** Not set up yet. */
@@ -32,8 +34,16 @@ interface Fixtures {
 
 export const test = base.extend<Fixtures>({
   host: ["localhost", { option: true }],
-  instance: async ({ host }, use) => {
+  // biome-ignore lint/correctness/noEmptyPattern: Playwright reads the fixtures from the pattern
+  folder: async ({}, use) => {
     const folder = await mkdtemp(join(tmpdir(), "kura-e2e-"));
+    try {
+      await use(folder);
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+    }
+  },
+  instance: async ({ folder, host }, use) => {
     let api: ChildProcess | undefined;
     let codec: ChildProcess | undefined;
     try {
@@ -50,7 +60,6 @@ export const test = base.extend<Fixtures>({
       await stop(codec, "SIGTERM");
       // Its data goes with it, so there is nothing to finish.
       await stop(api, "SIGKILL");
-      await rm(folder, { recursive: true, force: true });
     }
   },
   kura: async ({ instance, playwright }, use) => {

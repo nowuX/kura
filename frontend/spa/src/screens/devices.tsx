@@ -302,8 +302,11 @@ function NewKey() {
     <Dialog
       open={isOpen}
       onOpenChange={(isOpening) => {
-        create.reset();
-        setIsOpen(isOpening);
+        // Closed while it is sent, the key would be there and its secret lost.
+        if (!create.isPending) {
+          create.reset();
+          setIsOpen(isOpening);
+        }
       }}
     >
       <DialogTrigger asChild>

@@ -28,6 +28,7 @@ mod albums;
 mod assets;
 mod backup;
 mod bulk;
+mod job_history;
 mod jobs_panel;
 mod maintenance;
 mod purge;
@@ -45,6 +46,7 @@ pub use assets::{
 };
 pub use backup::{BackupAlbum, BackupAsset, CapturedAt, DeletedUser};
 pub use bulk::{BulkAction, BulkOutcome, BulkTarget, Trashed};
+pub use job_history::HistoryHour;
 pub use jobs_panel::{Failure, JobCounts, JobsPanel, RunningJob};
 pub use maintenance::Checkpoint;
 pub use purge::{ExpiredAsset, FreedFiles, MarkedAsset, PurgedAsset};
@@ -1212,6 +1214,26 @@ mod tests {
                 .await
                 .expect("read the jobs");
         assert_eq!(failed_at, [Some(40), None]);
+    }
+
+    #[tokio::test]
+    async fn the_job_history_starts_empty_and_keeps_the_jobs() {
+        let data = Data::new();
+        let repository = before(&data, "0014").await;
+        sqlx::raw_sql(
+            "INSERT INTO jobs (id, content_hash, stage, priority, state, attempts, queued_at,
+                 run_after, error, failed_at)
+             VALUES (randomblob(16), randomblob(32), 'codec', 'bulk', 'failed', 3, 10, 40, 'x', 50);",
+        )
+        .execute(&repository.writer)
+        .await
+        .expect("insert a job");
+        repository.close().await;
+
+        let repository = Repository::open(&data.0).await.expect("migrate");
+        let ended = "SELECT COUNT(*) FROM job_history";
+        assert_eq!(scalar(&repository, ended).await, 0);
+        assert_eq!(scalar(&repository, "SELECT COUNT(*) FROM jobs").await, 1);
     }
 
     /// A database with `rows` rows of 4,000 random bytes in table `t1`, each

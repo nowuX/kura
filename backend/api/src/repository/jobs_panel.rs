@@ -3,7 +3,12 @@
 
 use common::{id::Id, metadata::Format};
 
-use super::{Repository, assets::format_from, id_from};
+use super::{
+    Repository,
+    assets::format_from,
+    id_from,
+    job_history::{self, HistoryHour},
+};
 
 /// The queue at one moment.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -13,6 +18,8 @@ pub struct JobsPanel {
     pub running: Vec<RunningJob>,
     /// The ones that failed last, latest first.
     pub failures: Vec<Failure>,
+    /// What ended in each of the last hours, oldest first.
+    pub history: Vec<HistoryHour>,
 }
 
 /// How many jobs are in each state.
@@ -46,12 +53,12 @@ pub struct Failure {
 
 impl Repository {
     /// The queue as the jobs panel shows it, with at most `max_failures`
-    /// failed jobs.
+    /// failed jobs and the history up to `now`.
     ///
     /// # Errors
     ///
     /// Any SQLite error.
-    pub async fn jobs_panel(&self, max_failures: u32) -> Result<JobsPanel, sqlx::Error> {
+    pub async fn jobs_panel(&self, max_failures: u32, now: i64) -> Result<JobsPanel, sqlx::Error> {
         // One snapshot, so the counts and the lists agree.
         let mut snapshot = self.reader.begin().await?;
         let counts = sqlx::query_as!(
@@ -95,7 +102,9 @@ impl Repository {
         )
         .fetch_all(&mut *snapshot)
         .await?;
+        let history = job_history::hours(&mut snapshot, now).await?;
         Ok(JobsPanel {
+            history,
             counts,
             running: running
                 .into_iter()

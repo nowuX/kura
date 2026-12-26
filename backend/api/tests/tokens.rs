@@ -619,6 +619,36 @@ async fn ending_the_other_sessions_keeps_the_current_one_and_the_keys() {
 }
 
 #[tokio::test]
+async fn a_revocation_ends_the_streams_even_if_who_asked_hangs_up() {
+    let instance = Instance::new().await;
+    let current = instance.session().await;
+    let password = json!({
+        "current_password": PASSWORD,
+        "new": "a brand new owner password",
+        "revoke_keys": false,
+    });
+    for (path, body) in [
+        ("/api/v1/tokens/revoke-sessions", None),
+        ("/api/v1/me/password", Some(&password)),
+    ] {
+        let other = instance.session().await;
+        let mut stream = instance.open_stream(&other.cookie).await;
+        // Another connection has the writer, so the request waits.
+        let mut database = instance.database().await;
+        let writing = database
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .expect("take the writer");
+        let request = instance.send(Method::POST, path, &current.cookie, body);
+        let answered = tokio::time::timeout(Duration::from_secs(1), request).await;
+        assert!(answered.is_err(), "{path} waits");
+        writing.commit().await.expect("commit");
+        assert!(ends(&mut stream).await, "{path}");
+        assert!(!instance.is_valid(&other.cookie).await, "{path}");
+    }
+}
+
+#[tokio::test]
 async fn a_key_whose_token_or_password_is_no_longer_current_is_not_created() {
     let instance = Instance::new().await;
     let session = instance.session().await;
