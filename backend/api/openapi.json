@@ -920,6 +920,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "hash",
+            "in": "query",
+            "description": "The file's BLAKE3 as the client computed it, to refuse one that arrives different",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ContentHash"
+            }
           }
         ],
         "requestBody": {
@@ -944,7 +953,7 @@
             }
           },
           "400": {
-            "description": "request.invalid, asset.empty or asset.filename_too_long",
+            "description": "request.invalid, asset.empty, asset.filename_too_long or asset.hash_mismatch",
             "content": {
               "application/json": {
                 "schema": {
@@ -1629,6 +1638,30 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/v1/openapi.json": {
+      "get": {
+        "tags": [
+          "openapi"
+        ],
+        "summary": "This document: every route and schema of the API, of the exact release that\nanswers.",
+        "operationId": "openapi",
+        "responses": {
+          "200": {
+            "description": "The OpenAPI document",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid token"
           }
         }
       }

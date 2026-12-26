@@ -12,14 +12,14 @@ use axum::{
     extract::State,
     response::{IntoResponse, Response},
 };
-use common::id::Id;
+use common::{api::AssetType, id::Id};
 use http::StatusCode;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use super::{
     admin::{CurrentPassword, refuse, requester},
-    assets::{AssetType, utc_instant},
+    assets::utc_instant,
 };
 use crate::{
     access::Refused,

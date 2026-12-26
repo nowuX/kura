@@ -27,7 +27,7 @@ export async function createKey(
 }
 
 /** The status of a request with that API key. */
-export async function keyStatus(
+async function keyStatus(
   request: APIRequestContext,
   kura: string,
   secret: string,

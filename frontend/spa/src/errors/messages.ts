@@ -48,6 +48,7 @@ const translations = new Map<string, (entry: ErrorEntry) => string>([
   ["asset.too_many_pixels", () => m["error.asset.too_many_pixels"]()],
   ["asset.too_many_uploads", () => m["error.asset.too_many_uploads"]()],
   ["asset.filename_too_long", () => m["error.asset.filename_too_long"]()],
+  ["asset.hash_mismatch", () => m["error.asset.hash_mismatch"]()],
   ["album.name_invalid", () => m["error.album.name_invalid"]()],
   ["album.name_too_long", () => m["error.album.name_too_long"]()],
   ["album.name_taken", () => m["error.album.name_taken"]()],

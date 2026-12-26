@@ -1,24 +1,25 @@
 //! Signing in and out (design/api.md, "Session and server").
 
-use std::{fmt, net::IpAddr, time::Instant};
+use std::{net::IpAddr, time::Instant};
 
 use axum::{
     Extension,
     extract::State,
     response::{IntoResponse, Response},
 };
-use common::id::Id;
+use common::{
+    api::{LoginKey, LoginRequest, TokenKind},
+    id::Id,
+};
 use http::{HeaderMap, HeaderValue, StatusCode, header};
-use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
-use super::tokens::{KeyCreated, KeyRequest, TokenKind, create_key};
+use super::tokens::{KeyCreated, KeyRequest, create_key};
 use crate::{
     accounts::{
         auth::{Auth, check_origin, now_ms},
         device,
         password::{DUMMY_HASH, store_rehash},
-        token::{Secret, clearing_cookie, serialize_exposed, session_cookie},
+        token::{Secret, clearing_cookie, session_cookie},
     },
     app::AppState,
     client_ip::ClientIp,
@@ -29,39 +30,6 @@ use crate::{
 };
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
-
-/// A sign-in with a user name and password. `Debug` never shows the password.
-#[derive(Deserialize, ToSchema)]
-pub struct LoginRequest {
-    pub user: String,
-    pub password: String,
-    /// What to create: a session, or an API key (for `kura-cli`).
-    pub kind: TokenKind,
-    /// A label for an API key, required for one; a session ignores it and is
-    /// named from its `User-Agent`.
-    #[serde(default)]
-    pub name: Option<String>,
-}
-
-impl fmt::Debug for LoginRequest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("LoginRequest")
-            .field("user", &self.user)
-            .field("password", &"<redacted>")
-            .field("kind", &self.kind)
-            .field("name", &self.name)
-            .finish()
-    }
-}
-
-/// The API key an `api_key` sign-in creates.
-#[derive(Debug, Serialize, ToSchema)]
-pub struct LoginKey {
-    /// Shown only here.
-    #[serde(serialize_with = "serialize_exposed")]
-    #[schema(value_type = String)]
-    pub secret: Secret,
-}
 
 /// Signs in, with a session or a new API key. Wrong user name, wrong password
 /// and an inactive user all answer the same `401 auth.invalid_credentials` in
@@ -204,7 +172,9 @@ async fn signed_in_with_key(
     };
     Ok(match create_key(state, request).await? {
         KeyCreated::Done(key) => {
-            let body = Json(LoginKey { secret: key.secret });
+            let body = Json(LoginKey {
+                secret: key.secret.expose(),
+            });
             Some((StatusCode::CREATED, body).into_response())
         }
         KeyCreated::Unauthorized | KeyCreated::Stale => None,

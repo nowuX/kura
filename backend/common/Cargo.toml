@@ -7,7 +7,28 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-async-logging = []
+default = ["server"]
+# What only `api`, `codec` and other workers use: the CLI builds without it, on
+# macOS and Windows too.
+server = [
+    "dep:bytes",
+    "dep:futures-util",
+    "dep:http",
+    "dep:http-body-util",
+    "dep:hyper",
+    "dep:hyper-util",
+    "dep:num_cpus",
+    "dep:rustix",
+    "dep:serde_json",
+    "dep:tokio",
+    "dep:toml",
+    "dep:tower-http",
+    "dep:tracing-subscriber",
+    "dep:tracing",
+    "dep:unicode-normalization",
+    "dep:url",
+]
+async-logging = ["server"]
 bench-timing = ["async-logging"]
 
 [lints]
@@ -15,27 +36,29 @@ workspace = true
 
 [dependencies]
 blake3.workspace = true
-bytes.workspace = true
-futures-util.workspace = true
-http.workspace = true
-http-body-util.workspace = true
-hyper.workspace = true
-hyper-util.workspace = true
+bytes = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
+http = { workspace = true, optional = true }
+http-body-util = { workspace = true, optional = true }
+hyper = { workspace = true, optional = true }
+hyper-util = { workspace = true, optional = true }
 jiff.workspace = true
 kamadak-exif.workspace = true
-num_cpus.workspace = true
-rustix.workspace = true
+num_cpus = { workspace = true, optional = true }
+rustix = { workspace = true, optional = true }
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, optional = true }
 thiserror.workspace = true
-tokio = { workspace = true, features = ["macros", "net", "rt", "signal", "time"] }
-toml.workspace = true
-tower-http.workspace = true
-tracing-subscriber.workspace = true
-tracing.workspace = true
-unicode-normalization.workspace = true
-url.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt", "signal", "time"], optional = true }
+toml = { workspace = true, optional = true }
+tower-http = { workspace = true, optional = true }
+tracing-subscriber = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
+unicode-normalization = { workspace = true, optional = true }
+url = { workspace = true, optional = true }
+utoipa.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

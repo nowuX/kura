@@ -27,7 +27,7 @@ use crate::{
         reauthentication::Reauthentications, setup_code::SetupCode,
     },
     events::Events,
-    health, middleware,
+    health, middleware, openapi,
     repository::Repository,
     routes::{
         account, admin, albums, assets, events, jobs, media, session, setup, timeline, tokens,
@@ -297,6 +297,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/v1/me", get(account::me))
         .route("/api/v1/server", get(account::server))
+        .route("/api/v1/openapi.json", get(openapi::serve))
         .route("/api/v1/timeline/buckets", get(timeline::buckets))
         .route("/api/v1/timeline/buckets/{month}", get(timeline::bucket))
         .merge(admin)

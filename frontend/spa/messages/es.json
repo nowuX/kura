@@ -120,6 +120,7 @@
   "error.asset.too_many_pixels": "La resolución es más alta de lo que acepta el servidor.",
   "error.asset.too_many_uploads": "Demasiadas subidas a la vez, espera un momento.",
   "error.asset.filename_too_long": "El nombre del archivo es demasiado largo.",
+  "error.asset.hash_mismatch": "El archivo llegó distinto al servidor. Súbelo otra vez.",
   "selection": "Selección",
   "selected_count": [
     {

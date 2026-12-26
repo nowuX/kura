@@ -1123,7 +1123,11 @@ impl Library {
             }
             (
                 "GET",
-                "/api/v1/albums" | "/api/v1/events" | "/api/v1/me" | "/api/v1/server"
+                "/api/v1/albums"
+                | "/api/v1/events"
+                | "/api/v1/me"
+                | "/api/v1/openapi.json"
+                | "/api/v1/server"
                 | "/api/v1/tokens",
             )
             | (

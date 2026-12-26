@@ -752,6 +752,22 @@ async fn the_server_reports_its_version_limits_and_retention_to_signed_in_users(
 }
 
 #[tokio::test]
+async fn the_openapi_document_is_served_to_a_session_and_to_a_key() {
+    let instance = Instance::with_owner().await;
+    let committed: Value =
+        serde_json::from_str(include_str!("../openapi.json")).expect("the committed document");
+    for credential in [instance.session().await, instance.api_key().await] {
+        let request = with_credential(Request::get("/api/v1/openapi.json"), &credential)
+            .body(Body::empty())
+            .expect("request");
+        let (response, body) = instance.send(request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+        assert_eq!(body, committed);
+    }
+}
+
+#[tokio::test]
 async fn resetting_the_owner_password_revokes_every_owner_token() {
     let instance = Instance::with_owner().await;
     let (response, _) = instance.sign_in("owner", PASSWORD).await;

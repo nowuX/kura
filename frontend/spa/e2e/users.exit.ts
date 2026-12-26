@@ -40,6 +40,42 @@ async function others(page: Page, url: string): Promise<string[]> {
   return items.filter((user) => !user.is_owner).map(({ id }) => id);
 }
 
+/** What the server answers without a password. */
+async function withoutPassword(
+  page: Page,
+  method: string,
+  path: string,
+  data = {},
+) {
+  const { origin } = new URL(page.url());
+  const answer = await page.request.fetch(`${origin}/api/v1/${path}`, {
+    method,
+    headers: { origin },
+    data,
+  });
+  expect(answer.status(), path).toBe(400);
+}
+
+/** Submits with no password, which sends nothing, and then with it. */
+async function confirm(place: Locator, action: string, password: string) {
+  const page = place.page();
+  const field = place.locator("input[name=current_password]");
+  await expect(field).toHaveValue("");
+  const sent: string[] = [];
+  const note = (request: Request) => {
+    if (request.method() !== "GET") {
+      sent.push(request.url());
+    }
+  };
+  page.on("request", note);
+  await place.getByRole("button", { name: action, exact: true }).click();
+  await expect(field).toBeFocused();
+  page.off("request", note);
+  expect(sent, action).toEqual([]);
+  await field.fill(password);
+  await place.getByRole("button", { name: action, exact: true }).click();
+}
+
 async function choose(page: Page, action: string) {
   await page.getByRole("button", { name: `Actions for ${BEA.name}` }).click();
   await page.getByRole("menuitem", { name: action, exact: true }).click();
@@ -92,9 +128,10 @@ test("the owner creates, unlocks and disables a user, who has a library of their
 
     await page.goto(`${stack.url}/admin/users`);
     await expect(row(page, BEA.name)).toContainText("Sign-in locked");
+    const [id] = await others(page, stack.url);
+    await withoutPassword(page, "POST", `admin/users/${id}/unlock`);
     await choose(page, "Unlock sign-in");
-    await dialog.getByLabel("Your password").fill(OWNER.password);
-    await dialog.getByRole("button", { name: "Unlock sign-in" }).click();
+    await confirm(dialog, "Unlock sign-in", OWNER.password);
     await expect(row(page, BEA.name)).not.toContainText("Sign-in locked");
     await signIn(guesser, BEA.password, BEA.name);
     await expect(photos(guesser)).toBeAttached();
@@ -160,121 +197,71 @@ test("deleting a user with a backup shows its path, and the backup is there", as
   }
 });
 
+// Unlocking does too: the first test does it, since a lock takes its waits.
 test("each re-authenticated action asks for the password", async ({
   page,
-  playwright,
   stack,
 }) => {
-  test.setTimeout(180_000);
+  test.slow();
   await setUpOwner(page, stack);
   await upload(page, "full-exif.jpg");
   await createBea(page, stack.url);
   const [bea] = await others(page, stack.url);
-
-  /** What the server answers without a password. */
-  const withoutPassword = async (method: string, path: string, data = {}) => {
-    const answer = await page.request.fetch(`${stack.url}/api/v1/${path}`, {
-      method,
-      headers: { origin: stack.url },
-      data,
-    });
-    expect(answer.status(), path).toBe(400);
-  };
-  /** Submits with no password, which sends nothing, and then with it. */
-  const confirm = async (place: Locator, action: string, password: string) => {
-    const field = place.locator("input[name=current_password]");
-    await expect(field).toHaveValue("");
-    const sent: string[] = [];
-    const note = (request: Request) => {
-      if (request.method() !== "GET") {
-        sent.push(request.url());
-      }
-    };
-    page.on("request", note);
-    await place.getByRole("button", { name: action, exact: true }).click();
-    await expect(field).toBeFocused();
-    page.off("request", note);
-    expect(sent, action).toEqual([]);
-    await field.fill(password);
-    await place.getByRole("button", { name: action, exact: true }).click();
-  };
   const dialog = page.getByRole("dialog");
 
-  const browser = await playwright.chromium.launch();
-  try {
-    // Meanwhile, three wrong passwords for Bea, with their waits.
-    const guesser = await browser.newPage({ locale: "en-US" });
-    const locked = (async () => {
-      await guesser.goto(`${stack.url}/login`);
-      for (const wait of [5_500, 30_500, 0]) {
-        await signIn(guesser, "a wrong password", BEA.name);
-        await expect(guesser.getByRole("alert")).toHaveText(
-          "Wrong user name or password.",
-        );
-        await guesser.waitForTimeout(wait);
-      }
-    })();
+  await page.goto(`${stack.url}/account`);
+  await withoutPassword(page, "POST", "tokens", { name: "nas" });
+  await page.getByRole("button", { name: "New API key" }).click();
+  await dialog.getByLabel("Name").fill("nas");
+  await confirm(dialog, "Create", OWNER.password);
+  await expect(dialog.getByLabel("API key")).toHaveValue(/\w+/);
+  await dialog.getByRole("button", { name: "Close" }).click();
 
-    await page.goto(`${stack.url}/account`);
-    await withoutPassword("POST", "tokens", { name: "nas" });
-    await page.getByRole("button", { name: "New API key" }).click();
-    await dialog.getByLabel("Name").fill("nas");
-    await confirm(dialog, "Create", OWNER.password);
-    await expect(dialog.getByLabel("API key")).toHaveValue(/\w+/);
-    await dialog.getByRole("button", { name: "Close" }).click();
+  const password = "another horse battery";
+  await withoutPassword(page, "POST", "me/password", {
+    new: password,
+  });
+  const change = page.getByRole("region", { name: "Password" });
+  await change.getByLabel("New password").fill(password);
+  await confirm(change, "Change password", OWNER.password);
+  await expect(change.getByRole("status")).toHaveText("Password changed.");
 
-    const password = "another horse battery";
-    await withoutPassword("POST", "me/password", { new: password });
-    const change = page.getByRole("region", { name: "Password" });
-    await change.getByLabel("New password").fill(password);
-    await confirm(change, "Change password", OWNER.password);
-    await expect(change.getByRole("status")).toHaveText("Password changed.");
+  const carl = { name: "Carl", password: "a password for carl" };
+  await page.goto(`${stack.url}/admin/users`);
+  await withoutPassword(page, "POST", "admin/users", carl);
+  await page.getByRole("button", { name: "New user" }).click();
+  await dialog.getByLabel("User name").fill(carl.name);
+  await dialog.getByLabel("Password", { exact: true }).fill(carl.password);
+  await confirm(dialog, "Create", password);
+  await expect(row(page, carl.name)).toContainText("Active");
 
-    const carl = { name: "Carl", password: "a password for carl" };
-    await page.goto(`${stack.url}/admin/users`);
-    await withoutPassword("POST", "admin/users", carl);
-    await page.getByRole("button", { name: "New user" }).click();
-    await dialog.getByLabel("User name").fill(carl.name);
-    await dialog.getByLabel("Password", { exact: true }).fill(carl.password);
-    await confirm(dialog, "Create", password);
-    await expect(row(page, carl.name)).toContainText("Active");
+  // The only one that does not.
+  await choose(page, "Disable");
+  const question = page.getByRole("alertdialog");
+  await question.getByRole("button", { name: "Disable" }).click();
+  await expect(row(page, BEA.name)).toContainText("Disabled");
+  await withoutPassword(page, "PATCH", `admin/users/${bea}`, {
+    disabled: false,
+  });
+  await choose(page, "Enable");
+  await confirm(dialog, "Enable", password);
+  await expect(row(page, BEA.name)).toContainText("Active");
 
-    await locked;
-    await page.reload();
-    await expect(row(page, BEA.name)).toContainText("Sign-in locked");
-    await withoutPassword("POST", `admin/users/${bea}/unlock`);
-    await choose(page, "Unlock sign-in");
-    await confirm(dialog, "Unlock sign-in", password);
-    await expect(row(page, BEA.name)).not.toContainText("Sign-in locked");
+  const next = "a new password for bea";
+  await withoutPassword(page, "POST", `admin/users/${bea}/password`, {
+    password: next,
+  });
+  await choose(page, "Reset password");
+  await dialog.getByLabel("New password").fill(next);
+  await confirm(dialog, "Reset password", password);
+  await expect(dialog).toHaveCount(0);
 
-    // The only one that does not.
-    await choose(page, "Disable");
-    const question = page.getByRole("alertdialog");
-    await question.getByRole("button", { name: "Disable" }).click();
-    await expect(row(page, BEA.name)).toContainText("Disabled");
-    await withoutPassword("PATCH", `admin/users/${bea}`, { disabled: false });
-    await choose(page, "Enable");
-    await confirm(dialog, "Enable", password);
-    await expect(row(page, BEA.name)).toContainText("Active");
-
-    const next = "a new password for bea";
-    await withoutPassword("POST", `admin/users/${bea}/password`, {
-      password: next,
-    });
-    await choose(page, "Reset password");
-    await dialog.getByLabel("New password").fill(next);
-    await confirm(dialog, "Reset password", password);
-    await expect(dialog).toHaveCount(0);
-
-    await withoutPassword("POST", `admin/users/${bea}/delete`);
-    await choose(page, "Delete");
-    await dialog.getByLabel("Save a backup on the server first").uncheck();
-    await dialog.getByLabel("Type the user name to confirm").fill(BEA.name);
-    await confirm(dialog, "Delete", password);
-    await expect(row(page, BEA.name)).toHaveCount(0, { timeout: 20_000 });
-  } finally {
-    await browser.close();
-  }
+  await withoutPassword(page, "POST", `admin/users/${bea}/delete`);
+  await choose(page, "Delete");
+  await dialog.getByLabel("Save a backup on the server first").uncheck();
+  await dialog.getByLabel("Type the user name to confirm").fill(BEA.name);
+  await confirm(dialog, "Delete", password);
+  await expect(row(page, BEA.name)).toHaveCount(0, { timeout: 20_000 });
 
   // Stopped, so what is queued stays in the queue.
   await stack.compose("stop", "codec");
@@ -282,7 +269,7 @@ test("each re-authenticated action asks for the password", async ({
   await expect(page.getByText("No worker connected")).toBeVisible({
     timeout: 15_000,
   });
-  await withoutPassword("POST", "admin/jobs/reprocess-all");
+  await withoutPassword(page, "POST", "admin/jobs/reprocess-all");
   const queue = page.getByRole("region", { name: "Queue" });
   await expect(queue).toContainText("Nothing to process.");
   await page.getByRole("button", { name: "Reprocess everything" }).click();

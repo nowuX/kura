@@ -14,12 +14,10 @@ const SHAPES = [
   [1000, 1000],
 ];
 
-export interface Library {
+interface Library {
   /** Newest first. */
   months: { month: string; count: number }[];
   pageSize?: number;
-  /** What a month has, newest first. */
-  list?: (month: string) => Asset[];
   /** Takes the request of a page instead of the library, when it wants it. */
   answer?: (route: Route, month: string) => Promise<boolean>;
 }
@@ -30,7 +28,6 @@ export async function mockLibrary(
   library: Library,
 ): Promise<string[]> {
   const { months, pageSize = 1000, answer } = library;
-  const list = library.list ?? ((month) => generate(months, month));
   const asked: string[] = [];
   await page.route("**/api/v1/assets/*/thumb?*", (route) =>
     route.fulfill({ contentType: "image/png", body: PIXEL }),
@@ -46,7 +43,7 @@ export async function mockLibrary(
     if (await answer?.(route, month)) {
       return;
     }
-    const all = list(month);
+    const all = generate(months, month);
     const items = all.slice(from, from + pageSize);
     const end = from + items.length;
     await route.fulfill({
@@ -58,7 +55,9 @@ export async function mockLibrary(
   );
   await page.route(/\/api\/v1\/assets\/[^/]+$/, async (route) => {
     const id = new URL(route.request().url()).pathname.split("/").at(-1) ?? "";
-    const found = list(id.slice(0, 7)).find((item) => item.id === id);
+    const found = generate(months, id.slice(0, 7)).find(
+      (item) => item.id === id,
+    );
     if (!found) {
       return route.fulfill({ status: 404 });
     }
@@ -79,12 +78,12 @@ export async function mockLibrary(
 }
 
 /** The made-up assets of a month of `months`. */
-export function generate(months: Library["months"], month: string) {
+function generate(months: Library["months"], month: string) {
   const count = months.find((item) => item.month === month)?.count ?? 0;
   return Array.from({ length: count }, (_, i) => asset(month, i, count));
 }
 
-export function asset(month: string, index: number, count: number): Asset {
+function asset(month: string, index: number, count: number): Asset {
   const day = 28 - Math.floor((index / count) * 28);
   const [width = 1, height = 1] = SHAPES[index % SHAPES.length] ?? [];
   return {
@@ -106,41 +105,6 @@ export function twoYears(count: number) {
       month: `${year}-${String(12 - index).padStart(2, "0")}`,
       count,
     })),
-  );
-}
-
-/** Holds what waits for `held` until `release` is called. */
-export function gate() {
-  let release = () => {};
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  return { held, release };
-}
-
-/** Lets the test send the events, instead of `api`. */
-export async function mockEvents(page: Page) {
-  await page.addInitScript({
-    content: `
-      window.EventSource = class extends EventTarget {
-        constructor() {
-          super();
-          window.events = this;
-          setTimeout(() => this.dispatchEvent(new Event("open")));
-        }
-        close() {}
-      };
-    `,
-  });
-  return (name: string, month: string, id: string) =>
-    sendEvent(page, name, { assets: [{ id, capture_month: month }] });
-}
-
-/** Sends an event of any kind, once `mockEvents` took the stream's place. */
-export function sendEvent(page: Page, name: string, data: unknown) {
-  const init = JSON.stringify({ data: JSON.stringify(data) });
-  return page.evaluate(
-    `events.dispatchEvent(new MessageEvent(${JSON.stringify(name)}, ${init}))`,
   );
 }
 

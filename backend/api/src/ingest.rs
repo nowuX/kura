@@ -13,6 +13,7 @@ use jiff::Timestamp;
 use tokio::time::Instant;
 
 use common::{
+    api::ContentHash,
     bench::{Bench, Stage, short_hash},
     id::Id,
     metadata::{self, CaptureDate, Dimensions, Format, Metadata, ReadError},
@@ -49,6 +50,8 @@ pub struct Upload {
     pub mtime_ms: i64,
     /// The client's IANA time zone.
     pub tz: Option<String>,
+    /// The BLAKE3 the client computed, which the bytes received must have.
+    pub declared_hash: Option<ContentHash>,
     pub user_id: Id,
     pub token_id: Id,
     pub priority: Priority,
@@ -299,7 +302,7 @@ pub(crate) type UploadBench = Bench<UploadStage>;
 ///
 /// # Errors
 ///
-/// [`Refused`], with `400 request.invalid`, `409 asset.duplicate` or
+/// [`Refused`], with `400 asset.hash_mismatch`, `409 asset.duplicate` or
 /// `asset.duplicate_in_trash`, `413 asset.too_many_pixels`, `415
 /// asset.unsupported_format` or `500 server.internal`.
 ///
@@ -424,14 +427,25 @@ pub async fn empty_staging(store: &Store) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// The checks before the file takes its place: its format, the pixel cap on
-/// its decoder dimensions, and that the user does not have it.
+/// The checks before the file takes its place: the client's hash, its format,
+/// the pixel cap on its decoder dimensions, and that the user does not have it.
 async fn check(
     state: &AppState,
     received: &Received,
     upload: &Upload,
     bench: &mut UploadBench,
 ) -> Result<Metadata, ApiError> {
+    let received_hash = ContentHash::from(blake3::Hash::from_bytes(received.hash));
+    if upload
+        .declared_hash
+        .as_ref()
+        .is_some_and(|declared| *declared != received_hash)
+    {
+        return Err(ApiError::bad_request(
+            "asset.hash_mismatch",
+            "The file received is not the one the client hashed",
+        ));
+    }
     let path = state.store().local_file(&received.staging);
     // Blocking and over an untrusted file: off the async workers.
     let read = bench

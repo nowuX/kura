@@ -8,11 +8,18 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use base64::prelude::{BASE64_STANDARD, Engine};
-use common::{id::Id, metadata::Format, storage::stored_file_name};
+use common::{
+    api::{
+        Asset, AssetState, AssetType, BulkAction, BulkRequest, ContentHash, Existence,
+        ExistenceState, Existences, ExistsRequest,
+    },
+    id::Id,
+    storage::stored_file_name,
+};
 use http::{HeaderMap, StatusCode, header};
 use jiff::Timestamp;
 use percent_encoding::percent_decode_str;
-use serde::{Deserialize, Deserializer, Serialize, de};
+use serde::Serialize;
 use utoipa::ToSchema;
 
 use crate::{
@@ -37,61 +44,6 @@ const MAX_FILE_NAME_BYTES: usize = 1024;
 const MAX_HASHES: usize = 1000;
 /// Most ids one bulk action takes.
 const MAX_BULK_IDS: usize = 1000;
-
-/// An asset as a timeline shows it.
-#[derive(Debug, Serialize, ToSchema)]
-pub struct Asset {
-    pub id: String,
-    /// The local capture date-time, `YYYY-MM-DDTHH:MM:SS.sss`.
-    pub captured_at: String,
-    /// Display width in pixels.
-    pub width: u32,
-    /// Display height in pixels.
-    pub height: u32,
-    #[serde(rename = "type")]
-    pub kind: AssetType,
-    /// A video's duration in whole milliseconds; absent for a photo and when
-    /// unknown.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(nullable = false)]
-    pub duration: Option<u64>,
-    pub state: AssetState,
-    /// The ThumbHash in base64, once `ready`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(nullable = false)]
-    pub thumbhash: Option<String>,
-    /// The thumbnail's `v`, once `ready`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(nullable = false)]
-    pub v: Option<String>,
-}
-
-/// What an asset is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum AssetType {
-    Photo,
-    Video,
-}
-
-impl From<Format> for AssetType {
-    fn from(format: Format) -> Self {
-        if format.is_video() {
-            Self::Video
-        } else {
-            Self::Photo
-        }
-    }
-}
-
-/// Whether an asset's thumbnail and preview can be shown.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum AssetState {
-    Processing,
-    Ready,
-    Failed,
-}
 
 impl From<TimelineItem> for Asset {
     fn from(item: TimelineItem) -> Self {
@@ -203,34 +155,6 @@ pub async fn detail(
         trashed: detail.trashed_at.is_some(),
         trashed_at: detail.trashed_at.map(utc_instant).transpose()?,
     }))
-}
-
-/// One action on several of the caller's assets.
-#[derive(Debug, Deserialize, ToSchema)]
-pub struct BulkRequest {
-    /// Up to 1000, counted as sent; a repeated id counts once.
-    #[schema(value_type = Vec<String>, max_items = 1000)]
-    pub ids: Vec<Id>,
-    pub action: BulkAction,
-    /// The album, for `album_add` and `album_remove` only.
-    #[serde(default)]
-    #[schema(value_type = Option<String>, nullable = false)]
-    pub album: Option<Id>,
-}
-
-/// What a bulk request does to each asset.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum BulkAction {
-    Favorite,
-    Unfavorite,
-    Archive,
-    Unarchive,
-    Trash,
-    Restore,
-    Purge,
-    AlbumAdd,
-    AlbumRemove,
 }
 
 /// A bulk request, once its action and `album` agree.
@@ -422,62 +346,6 @@ pub async fn empty_trash(
     Ok(StatusCode::ACCEPTED)
 }
 
-/// A BLAKE3 hash in lowercase hex.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
-#[serde(transparent)]
-#[schema(value_type = String, pattern = "^[0-9a-f]{64}$")]
-pub struct ContentHash(String);
-
-impl<'de> Deserialize<'de> for ContentHash {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let hash = String::deserialize(deserializer)?;
-        let is_hash = hash.len() == 64
-            && hash
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
-        if is_hash {
-            Ok(Self(hash))
-        } else {
-            Err(de::Error::custom("not a BLAKE3 hash in lowercase hex"))
-        }
-    }
-}
-
-/// The hashes of files to look for in the caller's library.
-#[derive(Debug, Deserialize, ToSchema)]
-pub struct ExistsRequest {
-    /// Up to 1000; an empty list is allowed.
-    #[schema(max_items = 1000)]
-    pub hashes: Vec<ContentHash>,
-}
-
-/// Each hash of the request, in its order.
-#[derive(Debug, Serialize, ToSchema)]
-pub struct Existences {
-    pub items: Vec<Existence>,
-}
-
-/// Whether the caller's library has a file.
-#[derive(Debug, Serialize, ToSchema)]
-pub struct Existence {
-    pub hash: ContentHash,
-    pub state: ExistenceState,
-    /// The asset with that content, in the library or the trash; absent when
-    /// `missing`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(nullable = false)]
-    pub asset_id: Option<String>,
-}
-
-/// Where a file is in the caller's library.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ExistenceState {
-    Missing,
-    Present,
-    InTrash,
-}
-
 /// Which of those files the caller's library already has, looking only at
 /// the caller's own assets, never the whole server's.
 ///
@@ -508,7 +376,7 @@ pub async fn exists(
             Some("hashes".to_owned()),
         ));
     }
-    let hex: Vec<&str> = hashes.iter().map(|hash| hash.0.as_str()).collect();
+    let hex: Vec<&str> = hashes.iter().map(ContentHash::as_str).collect();
     let found = state
         .repository()
         .assets_by_content(auth.user_id, &hex)
@@ -517,7 +385,7 @@ pub async fn exists(
     let items = hashes
         .into_iter()
         .map(|hash| {
-            let asset = found.get(&hash.0);
+            let asset = found.get(hash.as_str());
             Existence {
                 state: match asset.map(|asset| asset.trashed) {
                     None => ExistenceState::Missing,
@@ -545,11 +413,12 @@ pub struct FileBytes(());
         ("filename" = String, Query, description = "The file's name, up to 1024 bytes of UTF-8"),
         ("mtime" = i64, Query, description = "The file's modification time, Unix milliseconds"),
         ("tz" = Option<String>, Query, description = "The client's IANA time zone"),
+        ("hash" = Option<ContentHash>, Query, description = "The file's BLAKE3 as the client computed it, to refuse one that arrives different"),
     ),
     request_body(content = FileBytes, content_type = "application/octet-stream"),
     responses(
         (status = 201, body = Asset, description = "Stored"),
-        (status = 400, body = crate::error::ErrorBody, description = "request.invalid, asset.empty or asset.filename_too_long"),
+        (status = 400, body = crate::error::ErrorBody, description = "request.invalid, asset.empty, asset.filename_too_long or asset.hash_mismatch"),
         (status = 401, description = "No valid token, or it stopped being valid during the upload"),
         (status = 403, body = crate::error::ErrorBody, description = "request.origin_invalid"),
         (status = 408, body = crate::error::ErrorBody, description = "asset.upload_stalled"),
@@ -579,6 +448,7 @@ async fn store_upload(state: &AppState, auth: Auth, request: Request) -> Result<
         file_name: stored_file_name(&params.file_name),
         mtime_ms: params.mtime_ms,
         tz: params.tz,
+        declared_hash: params.hash,
         user_id: auth.user_id,
         token_id: auth.token_id,
         priority: match auth.kind {
@@ -631,6 +501,7 @@ struct Params {
     file_name: String,
     mtime_ms: i64,
     tz: Option<String>,
+    hash: Option<ContentHash>,
 }
 
 impl Params {
@@ -640,12 +511,14 @@ impl Params {
         let mut file_name = None;
         let mut mtime = None;
         let mut tz = None;
+        let mut hash = None;
         for pair in query.split('&') {
             let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
             let (name, target) = match name {
                 "filename" => ("filename", &mut file_name),
                 "mtime" => ("mtime", &mut mtime),
                 "tz" => ("tz", &mut tz),
+                "hash" => ("hash", &mut hash),
                 _ => continue,
             };
             if target.replace(decode(value, name)?).is_some() {
@@ -665,10 +538,15 @@ impl Params {
         let mtime_ms = mtime
             .and_then(|mtime| mtime.parse().ok())
             .ok_or_else(|| invalid("mtime"))?;
+        let hash = hash
+            .map(ContentHash::try_from)
+            .transpose()
+            .map_err(|_| invalid("hash"))?;
         Ok(Self {
             file_name,
             mtime_ms,
             tz,
+            hash,
         })
     }
 }
@@ -707,6 +585,7 @@ mod tests {
                 file_name: "a+b ñ%25.jpg".to_owned(),
                 mtime_ms: -5,
                 tz: Some("Europe/Madrid".to_owned()),
+                hash: None,
             }
         );
         let bare = Params::parse("mtime=0&filename=a+b.jpg").expect("valid");
@@ -726,6 +605,8 @@ mod tests {
             ("filename=a&mtime=1.5", "mtime"),
             ("filename=a&mtime=99999999999999999999", "mtime"),
             ("filename=a&mtime=1&tz=%FF", "tz"),
+            ("filename=a&mtime=1&hash=", "hash"),
+            ("filename=a&mtime=1&hash=abc", "hash"),
         ] {
             assert_eq!(
                 refused(query),

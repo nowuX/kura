@@ -1,10 +1,15 @@
 //! The OpenAPI document, the source of the web's TypeScript client. It is
 //! committed as `backend/api/openapi.json`, which a test keeps in step with the
-//! code; serving it at `/api/v1/openapi.json` comes in 0.6.
+//! code, and served at `/api/v1/openapi.json` for scripts.
 
+use std::sync::LazyLock;
+
+use axum::response::{IntoResponse, Response};
+use http::header;
 use utoipa::OpenApi;
 
 use crate::{
+    accounts::auth::Auth,
     error::{ErrorBody, ErrorEntry},
     health,
     routes::{
@@ -54,10 +59,33 @@ use crate::{
         timeline::buckets,
         timeline::bucket,
         events::events,
+        serve,
     ),
     components(schemas(ErrorBody, ErrorEntry, timeline::ViewName))
 )]
 pub struct ApiDoc;
+
+static DOCUMENT: LazyLock<String> = LazyLock::new(document);
+
+/// This document: every route and schema of the API, of the exact release that
+/// answers.
+#[utoipa::path(
+    get,
+    path = "/api/v1/openapi.json",
+    operation_id = "openapi",
+    tag = "openapi",
+    responses(
+        (status = 200, body = Object, description = "The OpenAPI document"),
+        (status = 401, description = "No valid token"),
+    ),
+)]
+pub async fn serve(_auth: Auth) -> Response {
+    (
+        [(header::CONTENT_TYPE, "application/json")],
+        DOCUMENT.as_str(),
+    )
+        .into_response()
+}
 
 /// The document as committed: pretty JSON with a final newline.
 ///

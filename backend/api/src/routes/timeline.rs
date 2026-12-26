@@ -2,12 +2,12 @@
 //! month's assets page by page, for the caller's views and for an album.
 
 use axum::extract::State;
-use common::id::Id;
+use common::{api::Asset, id::Id};
 use jiff::civil::DateTime;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use super::assets::{Asset, utc_instant};
+use super::assets::utc_instant;
 use crate::{
     access::{self, Refused},
     accounts::auth::Auth,

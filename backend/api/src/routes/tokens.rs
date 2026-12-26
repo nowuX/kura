@@ -7,7 +7,7 @@ use axum::{
     extract::State,
     response::{IntoResponse, Response},
 };
-use common::id::Id;
+use common::{api::TokenKind, id::Id};
 use http::StatusCode;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -28,16 +28,6 @@ use crate::{
     names::{self, Name},
     repository::{self, ApiKeyOutcome, NewApiKey},
 };
-
-/// What a token is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum TokenKind {
-    /// A browser session, carried by the session cookie.
-    Session,
-    /// A key for `kura-cli` and scripts, sent as `Authorization: Bearer`.
-    ApiKey,
-}
 
 impl From<repository::TokenKind> for TokenKind {
     fn from(kind: repository::TokenKind) -> Self {

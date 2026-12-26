@@ -3,8 +3,11 @@
 //! actions.
 
 use axum::{extract::State, http::StatusCode};
-use common::id::Id;
-use serde::{Deserialize, Serialize};
+use common::{
+    api::{AlbumCover, AlbumItem, AlbumList, AlbumName, AlbumOwner},
+    id::Id,
+};
+use serde::Serialize;
 use utoipa::ToSchema;
 
 use super::assets::utc_instant;
@@ -20,40 +23,6 @@ use crate::{
     names::{self, Name},
     repository::{Album, AlbumError, NewAlbum, Renamed},
 };
-
-/// The caller's albums.
-#[derive(Debug, Serialize, ToSchema)]
-pub struct AlbumList {
-    /// Last changed first.
-    pub items: Vec<AlbumItem>,
-}
-
-/// An album as the list shows it. Its numbers count only assets that are not
-/// in the trash.
-#[derive(Debug, Serialize, ToSchema)]
-pub struct AlbumItem {
-    pub id: String,
-    pub name: String,
-    pub owner: AlbumOwner,
-    pub item_count: u32,
-    /// The oldest local capture date-time, `YYYY-MM-DDTHH:MM:SS.sss`; absent
-    /// when the album shows no asset.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(nullable = false)]
-    pub first_captured_at: Option<String>,
-    /// The newest local capture date-time; absent like `first_captured_at`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(nullable = false)]
-    pub last_captured_at: Option<String>,
-    /// The newest asset that has a thumbnail; absent when none has one yet.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(nullable = false)]
-    pub cover: Option<AlbumCover>,
-    /// The last change (assets added or removed, renamed), RFC 3339 in UTC.
-    pub changed_at: String,
-    /// Whether the caller owns it.
-    pub owned: bool,
-}
 
 /// An album page's header.
 #[derive(Debug, Serialize, ToSchema)]
@@ -71,47 +40,25 @@ pub struct AlbumHeader {
     pub owned: bool,
 }
 
-/// Who owns an album.
-#[derive(Debug, Serialize, ToSchema)]
-pub struct AlbumOwner {
-    pub id: String,
-    pub name: String,
-}
-
-/// An album's cover: an asset and its thumbnail's `v`.
-#[derive(Debug, Serialize, ToSchema)]
-pub struct AlbumCover {
-    pub asset_id: String,
-    pub v: String,
-}
-
-/// A name for an album.
-#[derive(Debug, Deserialize, ToSchema)]
-pub struct AlbumName {
-    /// Up to 200 characters, unique among the owner's albums ignoring case.
-    pub name: String,
-}
-
-impl AlbumItem {
-    fn new(mut album: Album, auth: Auth) -> Result<Self, ApiError> {
-        let changed_at = utc_instant(album.changed_at)?;
-        let cover = album.cover.take().map(|cover| AlbumCover {
-            asset_id: cover.asset_id.to_string(),
-            v: cover.thumb_v,
-        });
-        let header = AlbumHeader::new(album, auth);
-        Ok(Self {
-            id: header.id,
-            name: header.name,
-            owner: header.owner,
-            item_count: header.item_count,
-            first_captured_at: header.first_captured_at,
-            last_captured_at: header.last_captured_at,
-            cover,
-            changed_at,
-            owned: header.owned,
-        })
-    }
+/// `album` as the list shows it to the caller.
+fn album_item(mut album: Album, auth: Auth) -> Result<AlbumItem, ApiError> {
+    let changed_at = utc_instant(album.changed_at)?;
+    let cover = album.cover.take().map(|cover| AlbumCover {
+        asset_id: cover.asset_id.to_string(),
+        v: cover.thumb_v,
+    });
+    let header = AlbumHeader::new(album, auth);
+    Ok(AlbumItem {
+        id: header.id,
+        name: header.name,
+        owner: header.owner,
+        item_count: header.item_count,
+        first_captured_at: header.first_captured_at,
+        last_captured_at: header.last_captured_at,
+        cover,
+        changed_at,
+        owned: header.owned,
+    })
 }
 
 impl AlbumHeader {
@@ -159,7 +106,7 @@ pub async fn list(State(state): State<AppState>, auth: Auth) -> Result<Json<Albu
     let albums = access::albums(state.repository(), auth).await?;
     let items = albums
         .into_iter()
-        .map(|album| AlbumItem::new(album, auth))
+        .map(|album| album_item(album, auth))
         .collect::<Result<_, _>>()?;
     Ok(Json(AlbumList { items }))
 }
@@ -218,7 +165,7 @@ pub async fn create(
         Err(AlbumError::Database(error)) => return Err(ApiError::internal(error)),
     };
     state.events().publish(auth.user_id, &Change::Album(id));
-    Ok((StatusCode::CREATED, Json(AlbumItem::new(album, auth)?)))
+    Ok((StatusCode::CREATED, Json(album_item(album, auth)?)))
 }
 
 /// An album page's header. Its assets come from the timeline endpoints with

@@ -62,7 +62,7 @@ Everything except the last two sections applies to every deployment profile; Pro
 ## Profile C: plain HTTP
 
 [Profile C](deployment.md) runs without TLS, on a LAN and over Tailscale. On top of the rules above:
-- `api` accepts connections only from loopback, private, link-local and Tailscale addresses, as a safety net against a port opened to the internet by mistake; a request whose `Host` (host and port) matches neither `public_url` nor `lan_url` answers `421`, except `/health` (the healthcheck calls it on loopback), so a web page that points its own domain at the LAN address (DNS rebinding) cannot use a visitor's browser to reach `api`; `trusted_proxies` stays empty; `[[oidc]]` providers are refused (1.0).
+- `api` accepts connections only from loopback, private, link-local and Tailscale addresses, as a safety net against a port opened to the internet by mistake; a request whose `Host` (host and port) matches neither `public_url` nor `lan_url` answers `421`, except `/health` (the healthcheck calls it on loopback), so a web page that points its own domain at the LAN address (DNS rebinding) cannot use a visitor's browser to reach `api`. `Host` is compared ignoring case, with `:80` equal to no port, and before every other check; a missing or invalid one is `421` too. `trusted_proxies` stays empty; `[[oidc]]` providers are refused (1.0).
 - Accepted risks, documented for whoever chooses it:
   - On the LAN, credentials, sessions, API keys, public link tokens and media travel in clear, and the SPA could be altered in transit. Inside Tailscale, WireGuard encrypts them.
   - Every app on the same IP receives Kura's session cookie and can plant one; cookies are per host, not per port, and there is no `__Host-` prefix without HTTPS.

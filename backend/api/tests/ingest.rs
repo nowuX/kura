@@ -414,6 +414,12 @@ async fn the_gates_answer_before_the_body_is_read() {
             StatusCode::BAD_REQUEST,
             "request.invalid",
         ),
+        (
+            "filename=a&mtime=1&hash=not-a-hash",
+            Some("9"),
+            StatusCode::BAD_REQUEST,
+            "request.invalid",
+        ),
     ] {
         let sent = instance.send(request(&instance.session, query, length, unread()));
         let (response, body) = tokio::time::timeout(Duration::from_secs(5), sent)
@@ -539,6 +545,39 @@ async fn unsupported_files_are_refused_whatever_their_name() {
         assert_eq!(code(&body), "asset.unsupported_format", "{case}");
         instance.assert_nothing_stored(case).await;
     }
+}
+
+#[tokio::test]
+async fn a_file_that_is_not_the_one_the_client_hashed_is_refused() {
+    let instance = Instance::new().await;
+    let jpeg = fixture("plain.jpg");
+    let right = format!("{QUERY}&hash={}", blake3_hex(&jpeg));
+    let wrong = format!("{QUERY}&hash={}", blake3_hex(b"another file"));
+
+    // Before the format: damaged bytes say nothing about the file.
+    for (case, bytes) in [
+        ("a photo", jpeg.clone()),
+        ("not a photo", b"GIF89a".to_vec()),
+    ] {
+        let (response, body) = instance.upload(&wrong, bytes).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{case}");
+        assert_eq!(code(&body), "asset.hash_mismatch", "{case}");
+        instance.assert_nothing_stored(case).await;
+    }
+
+    let (response, stored) = instance.upload(&right, jpeg.clone()).await;
+    assert_eq!(response.status(), StatusCode::CREATED, "{stored}");
+
+    // Before the duplicate too, which stays as it was.
+    let (response, body) = instance.upload(&wrong, jpeg.clone()).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body), "asset.hash_mismatch");
+    let (response, body) = instance.upload(&right, jpeg).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(body["errors"][0]["asset_id"], stored["id"]);
+    assert_eq!(instance.files("library").await.len(), 1);
+    assert_eq!(instance.count("assets").await, 1);
+    instance.assert_no_staging().await;
 }
 
 #[tokio::test]

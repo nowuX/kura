@@ -11,7 +11,8 @@ product: the code implements it, phase by phase (see `design/roadmap.md`).
   roadmap, Not on the roadmap).
 
 ## Layout
-- Cargo workspace at the root: `backend/common` (lib), `backend/api` and
+- Cargo workspace at the root: `backend/common` (lib; its default
+  feature `server` is what the CLI leaves out), `backend/api` and
   `backend/codec` (binaries `api` and `codec`). `cli/` arrives in 0.6.
 - `frontend/spa`: Vite + React + TypeScript, managed with pnpm.
 - `deploy/backend`: the images' Dockerfile, Compose (`compose.build.yaml` builds from here),
@@ -60,6 +61,9 @@ too and publishes the images (`.github/workflows/release.yml`).
   instance): `pnpm -C frontend/spa e2e` (once: `pnpm -C frontend/spa exec playwright install --only-shell chromium`)
 - Exit tests of each phase (`e2e/*.exit.ts`), against the images in the Compose stack, which it builds
   first: `pnpm -C frontend/spa e2e:compose`
+- Both suites stay minimal: the exit tests the roadmap names, and beside them only what needs a real
+  browser and no unit or API test can prove (scrolling, touch, a session that ends). Error texts,
+  languages, phone or keyboard variants of a screen and mocked answers go in unit tests or nowhere
 - Images: `KURA_VERSION=dev docker compose -f deploy/backend/compose.yaml -f deploy/backend/compose.build.yaml build`
 
 ## Dependencies

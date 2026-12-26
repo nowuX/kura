@@ -5,11 +5,9 @@
 use std::{fmt::Display, future::Future};
 
 use axum::response::{IntoResponse, Response};
-use http::{StatusCode, header};
-use serde::Serialize;
-use utoipa::ToSchema;
-
+pub use common::api::{ErrorBody, ErrorEntry};
 use common::id::Id;
+use http::{StatusCode, header};
 
 tokio::task_local! {
     /// The id of the request being served, set by the request middleware.
@@ -42,37 +40,14 @@ where
         .map_err(ApiError::internal)?
 }
 
+const SERVER_INTERNAL: &str = "server.internal";
+
 /// An API error: a status and the one entry of the body.
 #[derive(Debug)]
 pub struct ApiError {
     status: StatusCode,
+    code: &'static str,
     entry: Box<ErrorEntry>,
-}
-
-/// The body of every error answer.
-#[derive(Debug, Serialize, ToSchema)]
-pub struct ErrorBody {
-    pub errors: Vec<ErrorEntry>,
-}
-
-/// One error: a stable `code` (listed in design/errors.md), the form `field`
-/// it belongs to when there is one, and an English `message`.
-#[derive(Debug, Serialize, ToSchema)]
-pub struct ErrorEntry {
-    pub code: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub field: Option<String>,
-    pub message: String,
-    /// Only on `server.internal`: the id the details are logged under.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub request_id: Option<String>,
-    /// Only on `auth.*` waits: seconds to wait before trying again.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub retry_after: Option<u64>,
-    /// Only on `asset.duplicate` and `asset.duplicate_in_trash`: the asset
-    /// the user already has.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub asset_id: Option<String>,
 }
 
 impl ApiError {
@@ -123,7 +98,7 @@ impl ApiError {
     /// The error code.
     #[must_use]
     pub fn code(&self) -> &'static str {
-        self.entry.code
+        self.code
     }
 
     /// The English message, for logs and the command line.
@@ -184,8 +159,9 @@ impl ApiError {
         tracing::error!(%request_id, %error, "internal error");
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
+            code: SERVER_INTERNAL,
             entry: Box::new(ErrorEntry {
-                code: "server.internal",
+                code: SERVER_INTERNAL.to_owned(),
                 field: None,
                 message: "Internal server error".to_owned(),
                 request_id: Some(request_id),
@@ -203,8 +179,9 @@ impl ApiError {
     ) -> Self {
         Self {
             status,
+            code,
             entry: Box::new(ErrorEntry {
-                code,
+                code: code.to_owned(),
                 field,
                 message: message.into(),
                 request_id: None,
