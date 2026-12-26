@@ -8,7 +8,7 @@ so running it again is how an upload goes on.
 On Linux x86_64, the only system supported for now. The binary needs nothing else installed:
 
 ```sh
-version=v0.5.1
+version=v0.6.0
 name="kura-cli-${version}-x86_64-unknown-linux-musl"
 url="https://github.com/nowuX/kura/releases/download/${version}/${name}.tar.gz"
 curl -fL --remote-name-all "${url}" "${url}.sha256"
@@ -23,7 +23,7 @@ warns when the server is older than it, since something may then be missing.
 Or build it, with Rust 1.100 or newer and a C compiler:
 
 ```sh
-cargo install --locked --git https://github.com/nowuX/kura --tag v0.5.1 kura-cli
+cargo install --locked --git https://github.com/nowuX/kura --tag v0.6.0 kura-cli
 ```
 
 ## Sign in
