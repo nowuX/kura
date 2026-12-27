@@ -8,7 +8,7 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
-import { BlockList } from "node:net";
+import { BlockList, isIPv4 } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -59,7 +59,9 @@ export const test = base.extend<Fixtures>({
   stack: [
     async ({ folder, maxUploadSize, isProfileC }, use, testInfo) => {
       const port = await freePort();
-      const [bindIp, lanIp] = isProfileC ? networkAddresses() : ["127.0.0.1"];
+      const [bindIp, lanIp] = isProfileC
+        ? await networkAddresses()
+        : ["127.0.0.1"];
       const url = `http://${isProfileC ? bindIp : "localhost"}:${port}`;
       const lanUrl = lanIp && `http://${lanIp}:${port}`;
       const compose = composeIn(folder, port, bindIp, lanIp);
@@ -81,7 +83,8 @@ export const test = base.extend<Fixtures>({
             await testInfo.attach("compose.log", { body });
           }
         } finally {
-          await compose("down", "--volumes");
+          // At once: nobody needs what a clean stop, of 4 s, would keep.
+          await compose("down", "--volumes", "--timeout", "0");
         }
       }
     },
@@ -108,18 +111,25 @@ export const test = base.extend<Fixtures>({
 });
 
 /** Two addresses of this machine that Profile C allows, none of them loopback. */
-function networkAddresses(): [string, string] {
+async function networkAddresses(): Promise<[string, string]> {
   const allowed = new BlockList();
   allowed.addSubnet("10.0.0.0", 8);
   allowed.addSubnet("172.16.0.0", 12);
   allowed.addSubnet("192.168.0.0", 16);
   allowed.addSubnet("100.64.0.0", 10);
-  const [first, second] = Object.values(networkInterfaces())
+  const interfaces = Object.values(networkInterfaces())
     .flatMap((addresses) => addresses ?? [])
-    .filter(
-      ({ family, address }) => family === "IPv4" && allowed.check(address),
-    )
+    .filter(({ family }) => family === "IPv4")
     .map(({ address }) => address);
+  // Docker's bridge works too, but Node lists it only while a container is on it.
+  const { stdout } = await run("docker", [
+    ...["network", "inspect", "bridge", "--format"],
+    "{{range .IPAM.Config}}{{println .Gateway}}{{end}}",
+  ]);
+  const bridge = stdout.split("\n").filter((address) => isIPv4(address));
+  const [first, second] = new Set(
+    [...interfaces, ...bridge].filter((address) => allowed.check(address)),
+  );
   if (first === undefined || second === undefined) {
     throw new Error(
       "Profile C needs two private or Tailscale IPv4 addresses, such as the LAN's and Docker's bridge",

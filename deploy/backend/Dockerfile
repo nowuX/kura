@@ -39,21 +39,29 @@ RUN rustup toolchain install
 
 # The dependencies alone (cargo-chef's recipe), so a change in Kura's code keeps
 # their layer and rebuilds only Kura.
+# The stages after it build at the same time, so each one has a cache mount of its own:
+# Cargo's lock of the registry is outside of it, and two that shared it would clash.
 FROM rust AS recipe
 COPY Cargo.toml Cargo.lock ./
 COPY backend backend
 COPY cli cli
 RUN cargo chef prepare --recipe-path recipe.json
 
+# The notices of every Rust binary, next to their builds instead of between their steps:
+# they need only the dependencies, which the recipe's skeleton has.
+FROM rust AS notices
+COPY --from=recipe /kura/recipe.json ./
+RUN cargo chef cook --no-build --recipe-path recipe.json
+COPY backend/licenses backend/licenses
+RUN --mount=type=cache,id=kura-cargo-notices,target=/usr/local/cargo/registry \
+    backend/licenses/notices.sh
+
 FROM rust AS build
-COPY .cargo .cargo
+# Not the folder: the other files in it change no build.
+COPY .cargo/config.toml .cargo/
 COPY --from=recipe /kura/recipe.json ./
 RUN --mount=type=cache,id=kura-cargo,target=/usr/local/cargo/registry \
     cargo chef cook --release --locked --recipe-path recipe.json --package api --package codec
-# The notices need only the dependencies, which the recipe's skeleton has.
-COPY backend/licenses backend/licenses
-RUN --mount=type=cache,id=kura-cargo,target=/usr/local/cargo/registry \
-    backend/licenses/notices.sh api codec
 # Over the skeleton, whose manifests and Cargo.lock carry placeholder versions.
 COPY Cargo.toml Cargo.lock ./
 COPY .sqlx .sqlx
@@ -70,7 +78,8 @@ RUN cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" /out/
 
 FROM gcr.io/distroless/cc-debian13:nonroot@sha256:29ee70762214fe8190cea04ef1c0a84a8365879e047ce8f911ae5a5ab2355fa2 AS api
 COPY LICENSE /usr/share/doc/kura/
-COPY --from=build /out/COPYRIGHT-library.html /kura/backend/api/THIRD-PARTY-LICENSES /usr/share/doc/kura/
+COPY --from=build /out/COPYRIGHT-library.html /usr/share/doc/kura/
+COPY --from=notices /kura/backend/api/THIRD-PARTY-LICENSES /usr/share/doc/kura/
 COPY --from=spa /kura/frontend/spa/dist /usr/share/kura/web
 COPY --from=build /out/api /usr/local/bin/
 ARG KURA_SOURCE_URL
@@ -90,7 +99,8 @@ RUN apt-get update \
     && test -n "$(find /usr/lib/*/vips-modules-* -maxdepth 1 -name 'vips-heif.so' -print -quit)" \
     && rm -rf /var/lib/apt/lists/*
 COPY LICENSE /usr/share/doc/kura/
-COPY --from=build /out/COPYRIGHT-library.html /kura/backend/codec/THIRD-PARTY-LICENSES /usr/share/doc/kura/
+COPY --from=build /out/COPYRIGHT-library.html /usr/share/doc/kura/
+COPY --from=notices /kura/backend/codec/THIRD-PARTY-LICENSES /usr/share/doc/kura/
 COPY --from=build /out/codec /usr/local/bin/
 ARG KURA_SOURCE_URL
 LABEL org.opencontainers.image.source=${KURA_SOURCE_URL:-https://github.com/nowuX/kura}
@@ -103,27 +113,25 @@ RUN apt-get update \
     && apt-get install --yes --no-install-recommends musl-tools \
     && rm -rf /var/lib/apt/lists/* \
     && rustup target add x86_64-unknown-linux-musl
-COPY .cargo .cargo
+COPY .cargo/config.toml .cargo/
 COPY --from=recipe /kura/recipe.json ./
-RUN --mount=type=cache,id=kura-cargo,target=/usr/local/cargo/registry \
+RUN --mount=type=cache,id=kura-cargo-cli,target=/usr/local/cargo/registry \
     cargo chef cook --release --locked --recipe-path recipe.json \
         --package kura-cli --target x86_64-unknown-linux-musl
-COPY backend/licenses backend/licenses
-RUN --mount=type=cache,id=kura-cargo,target=/usr/local/cargo/registry \
-    backend/licenses/notices.sh kura-cli
 COPY Cargo.toml Cargo.lock ./
 # Members of the workspace, but not built here.
 COPY backend/api/Cargo.toml backend/api/
 COPY backend/codec/Cargo.toml backend/codec/
 COPY backend/common backend/common
 COPY cli cli
-RUN --mount=type=cache,id=kura-cargo,target=/usr/local/cargo/registry \
+RUN --mount=type=cache,id=kura-cargo-cli,target=/usr/local/cargo/registry \
     cargo build --release --locked --package kura-cli --target x86_64-unknown-linux-musl \
     && install -D --target-directory /out target/x86_64-unknown-linux-musl/release/kura-cli \
     && rm -rf target
 # What the binary includes besides its dependencies: Rust's standard library and musl.
 COPY LICENSE /out/
-RUN cp cli/THIRD-PARTY-LICENSES "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" /out/ \
+COPY --from=notices /kura/cli/THIRD-PARTY-LICENSES /out/
+RUN cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" /out/ \
     && cp /usr/share/doc/musl-dev/copyright /out/COPYRIGHT-musl
 RUN name="kura-cli-v$(/out/kura-cli --version | cut -d ' ' -f 2)-x86_64-unknown-linux-musl" \
     && mkdir /release \
