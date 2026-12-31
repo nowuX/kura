@@ -2,7 +2,10 @@
 
 High performance self-hosted photo and video management solution, written in Rust.
 
-**Status:** beta, phase 0.7. One person or a family can upload, browse and organize their photos and videos. Keep a backup.
+> [!WARNING]
+> Kura is in development: features and settings can still change. Keep a backup of your photos and videos.
+
+**Status:** beta, phase 0.7. One person or a family can upload, browse and organize their photos and videos.
 
 ## What it does
 
