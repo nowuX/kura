@@ -39,6 +39,12 @@ impl Original {
         original
     }
 
+    fn avif(image: &Image) -> Self {
+        let original = Self::new();
+        image.save_avif(&original.0);
+        original
+    }
+
     fn process(&self, format: Format) -> Processed {
         Processed::of(process(&self.0, format).expect("processed"))
     }
@@ -136,6 +142,7 @@ fn every_format_fits_the_same_boxes() {
         for (format, original) in [
             (Format::Jpeg, Original::jpeg(&image)),
             (Format::Webp, Original::webp(&image)),
+            (Format::Avif, Original::avif(&image)),
         ] {
             let case = format!("{format:?} of {width}x{height}");
             let processed = original.process(format);
@@ -286,19 +293,84 @@ fn images_are_turned_by_their_exif_orientation() {
     }
 }
 
+/// Where a point of the photo as it is shown is in its coded image; both from 0
+/// to 1, across and down.
+type Place = fn(f64, f64) -> (f64, f64);
+
+/// The corpus' gradient gets redder across and greener down, before anything
+/// turns it.
+#[test]
+fn heic_and_avif_are_turned_only_by_their_own_boxes() {
+    let cases: [(&str, (u32, u32), Place); 11] = [
+        ("plain.heic", (64, 48), |x, y| (x, y)),
+        ("rotated-1.heic", (64, 128), |x, y| (1.0 - y, x)),
+        ("rotated-2.heic", (128, 64), |x, y| (1.0 - x, 1.0 - y)),
+        ("rotated-3.heic", (64, 128), |x, y| (y, 1.0 - x)),
+        ("mirrored-0.heic", (128, 64), |x, y| (x, 1.0 - y)),
+        ("mirrored-1.heic", (128, 64), |x, y| (1.0 - x, y)),
+        ("rotated-mirrored.heic", (64, 128), |x, y| {
+            (1.0 - y, 1.0 - x)
+        }),
+        // 100 x 40 from (10, 4), then a quarter turn.
+        ("cropped-rotated.heic", (40, 100), |x, y| {
+            ((10.0 + 100.0 * (1.0 - y)) / 128.0, (4.0 + 40.0 * x) / 64.0)
+        }),
+        // A quarter turn, then 60 x 40 from (2, 80).
+        ("rotated-cropped.heic", (60, 40), |x, y| {
+            (1.0 - (80.0 + 40.0 * y) / 128.0, (2.0 + 60.0 * x) / 64.0)
+        }),
+        // Their EXIF asks for a quarter turn: the first has no box for it, and the
+        // second has one, so it is turned once.
+        ("full-exif.avif", (64, 48), |x, y| (x, y)),
+        ("apple-iphone-15-pro.heic", (1536, 2048), |x, y| {
+            (y, 1.0 - x)
+        }),
+    ];
+    for (name, size, place) in cases {
+        let path = corpus("heif").join(name);
+        let mut file = File::open(&path).expect("open");
+        let format = read_image(&mut file).expect("read").format;
+        let processed = Processed::of(process(&path, format).expect("processed"));
+        let preview = &processed.preview;
+        assert_eq!(processed.sizes()[0], size, "{name}");
+        for (x, y) in [(1, 1), (9, 1), (1, 9), (9, 9)] {
+            let pixel = preview.pixel(at(x, size.0), at(y, size.1));
+            let (x, y) = (f64::from(x) / 10.0, f64::from(y) / 10.0);
+            let (across, down) = place(x, y);
+            // Loose: Display P3 and the coding move the values, never this far.
+            for (channel, expected) in [(pixel[0], across), (pixel[1], down)] {
+                let shown = f64::from(channel) / 255.0;
+                assert!(
+                    (shown - expected).abs() < 0.12,
+                    "{name} at ({x}, {y}): {pixel:?}, not ({across}, {down})"
+                );
+            }
+        }
+    }
+}
+
+/// The pixel at so many tenths of a side.
+fn at(tenths: u32, side: u32) -> u32 {
+    side * tenths / 10
+}
+
 #[test]
 fn the_size_is_the_one_stored_at_ingest() {
-    let photos = fs::read_dir(fixture("")).expect("the fixtures");
+    let photos = [fixture(""), corpus("heif")]
+        .into_iter()
+        .flat_map(|folder| fs::read_dir(folder).expect("the folder"));
     for path in photos.map(|entry| entry.expect("an entry").path()) {
         let name = path.display();
         let metadata = read_image(&mut File::open(&path).expect("open")).expect("read");
         let display = metadata.display_dimensions();
         let processed = Processed::of(process(&path, metadata.format).expect("processed"));
-        assert_eq!(
-            processed.sizes(),
-            [(display.width, display.height); 2],
-            "{name}"
-        );
+        // Only the iPhone's is larger than its derived images.
+        let expected = if display.height > PREVIEW_LONG_SIDE {
+            [(1536, 2048), (400, 533)]
+        } else {
+            [(display.width, display.height); 2]
+        };
+        assert_eq!(processed.sizes(), expected, "{name}");
         assert_eq!(processed.derived.result.camera, metadata.camera, "{name}");
     }
 }
@@ -339,6 +411,16 @@ fn too_many_pixels_are_refused_before_decoding() {
         matches!(over, Err(ImageError::TooManyPixels { .. })),
         "one pixel over: {over:?}"
     );
+    for name in [
+        "grid-over-the-pixel-cap.heic",
+        "crop-over-the-pixel-cap.heic",
+    ] {
+        let over = process(&corpus("refused").join(name), Format::Heic);
+        assert!(
+            matches!(over, Err(ImageError::TooManyPixels { .. })),
+            "{name}: {over:?}"
+        );
+    }
 }
 
 #[test]
@@ -360,10 +442,49 @@ fn colors_are_converted_to_srgb() {
         ("P3 JPEG", Original::jpeg(&wide), Format::Jpeg),
         ("P3 PNG", Original::png(&wide), Format::Png),
         ("P3 WebP", Original::webp(&wide), Format::Webp),
+        ("P3 AVIF", Original::avif(&wide), Format::Avif),
         ("CMYK JPEG", Original::jpeg(&cmyk), Format::Jpeg),
     ] {
         original.process(format).assert_color(&ORANGE, case);
     }
+}
+
+/// The same gradient in the same Display P3, as a phone's HEIC and as a PNG.
+#[test]
+fn a_heic_in_display_p3_is_converted_like_any_other_photo() {
+    let path = corpus("heif/apple-iphone-15-pro.heic");
+    let heic = Processed::of(process(&path, Format::Heic).expect("processed"));
+    let gradient = Image::new(302, 403, |x, y| {
+        // Shown a quarter turn clockwise.
+        [(y * 255 / 402), (301 - x) * 255 / 301, 128].map(|v| v.to_le_bytes()[0])
+    });
+    let profile = profile_of(&plain(8, 8).converted(c"p3"));
+    let png = Original::png(&gradient.with_blob(c"icc-profile-data", &profile));
+    let png = png.process(Format::Png);
+    for (x, y) in [(5, 5), (1, 9), (9, 9), (2, 6)] {
+        let [heic, png] = [&heic.preview, &png.preview]
+            .map(|image| image.pixel(at(x, image.width()), at(y, image.height())));
+        assert_near(&heic, &png, &format!("({x}, {y})"));
+    }
+}
+
+/// BT.2020 and PQ as `nclx` codes, without a profile: read as sRGB, so the
+/// values are the coded ones.
+#[test]
+fn hdr_with_only_nclx_codes_is_srgb() {
+    let path = corpus("heif/hdr-nclx.avif");
+    let processed = Processed::of(process(&path, Format::Avif).expect("processed"));
+    for (x, y) in [(6, 6), (57, 6), (6, 41), (32, 24)] {
+        let expected = [x * 255 / 63, y * 255 / 47, 128].map(|v: u32| v.to_le_bytes()[0]);
+        assert_near(&processed.preview.pixel(x, y), &expected, "HDR");
+    }
+}
+
+#[test]
+fn a_transparent_avif_stays_transparent() {
+    let path = corpus("heif/transparent.avif");
+    let processed = Processed::of(process(&path, Format::Avif).expect("processed"));
+    processed.assert_color(&[130, 130, 128, 102], "transparent");
 }
 
 #[test]
@@ -412,6 +533,7 @@ fn a_missing_or_unusable_profile_is_srgb() {
             (Format::Jpeg, Original::jpeg(&image)),
             (Format::Png, Original::png(&image)),
             (Format::Webp, Original::webp(&image)),
+            (Format::Avif, Original::avif(&image)),
         ] {
             original
                 .process(format)
@@ -495,6 +617,8 @@ fn derived_images_carry_no_metadata() {
     let derived = [
         process(&path, Format::Jpeg).expect("processed"),
         process(&wide.0, Format::Jpeg).expect("processed"),
+        process(&corpus("heif/apple-iphone-15-pro.heic"), Format::Heic).expect("processed"),
+        process(&corpus("heif/full-exif.avif"), Format::Avif).expect("processed"),
     ];
     for derived in derived {
         let processed = Processed::of(derived);
@@ -518,21 +642,9 @@ fn a_video_itself_is_refused() {
 }
 
 #[test]
-fn heic_and_avif_have_no_loader_yet() {
-    for (name, format) in [
-        ("apple-iphone-15-pro.heic", Format::Heic),
-        ("plain.avif", Format::Avif),
-    ] {
-        let error = process(&corpus(&format!("heif/{name}")), format).expect_err("refused");
-        let expected = format!("{} photos cannot be processed yet", format.as_str());
-        assert_eq!(error.to_string(), expected);
-    }
-}
-
-#[test]
 fn a_file_is_only_decoded_as_its_detected_format() {
     let jpeg = fixture("plain.jpg");
-    for format in [Format::Png, Format::Webp] {
+    for format in [Format::Png, Format::Webp, Format::Heic, Format::Avif] {
         let error = process(&jpeg, format).expect_err("not that format");
         assert!(matches!(error, ImageError::Vips(_)), "{format:?}: {error}");
     }

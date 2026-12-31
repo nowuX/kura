@@ -35,7 +35,7 @@ Each binary reads its own file once, at start, from `/etc/kura/kura.toml` or the
 | `job_deadline` | 2m | 1m–6h | Maximum run time of a `codec` job, sent with each job ([pipeline](pipeline.md)) |
 
 - Lowering a limit deletes nothing: it only refuses what would go past it. Sessions over a lower `sessions_per_user` end, least recently used first, at the user's next sign-in; a shorter `session_lifetime_days` applies to every session from its next use.
-- The `job_deadline` default is six times the measured worst real case on the [reference hardware](README.md), with the release's derived image settings: four 200 MP progressive JPEGs at once take 19 s each. Videos cost less: four 8K HEVC videos at once take 14 s each, and four 4K60 HEVC phone videos 2.5 s, whatever their length. Hardware more than six times slower raises it.
+- The `job_deadline` default is six times the measured worst real case on the [reference hardware](README.md), with the release's derived image settings: four 200 MP progressive JPEGs at once take 19 s each, and four 200 MP HEICs (1.0) 14 s. Videos cost less: four 8K HEVC videos at once take 14 s each, and four 4K60 HEVC phone videos 2.5 s, whatever their length. Hardware more than six times slower raises it.
 
 ```toml
 [limits]

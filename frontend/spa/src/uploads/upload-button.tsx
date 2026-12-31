@@ -5,11 +5,17 @@ import { Button } from "@/components/ui/button";
 import { m } from "@/paraglide/messages";
 import type { Uploads } from "./uploads";
 
-/** The supported formats (design/ingest.md), by MIME type and extension. */
+/**
+ * The supported formats (design/ingest.md), by MIME type and extension. An iPhone
+ * sends a HEIC as it is only where the list has it, and else a JPEG made from it.
+ */
 const ACCEPT = [
   "image/jpeg",
   "image/png",
   "image/webp",
+  "image/heic",
+  "image/heif",
+  "image/avif",
   "video/mp4",
   "video/quicktime",
   ".jpg",
@@ -18,6 +24,10 @@ const ACCEPT = [
   ".jfif",
   ".png",
   ".webp",
+  ".heic",
+  ".heif",
+  ".hif",
+  ".avif",
   ".mp4",
   ".m4v",
   ".mov",

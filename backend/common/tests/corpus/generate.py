@@ -14,7 +14,8 @@ segment layout, with made-up dates and no GPS, serials or names.
 
 - `../fixtures/`: photos, each within 128 KiB, since `cargo fuzz` seeds from that folder
   with `-max_len=131072`.
-- `large/`: photos whose layout does not fit a seed.
+- `large/`: photos whose layout does not fit a seed, or with too many pixels to decode in
+  every test.
 - `videos/`: MP4 and MOV files, also fuzz seeds, so each within 128 KiB too.
 - `heif/`: HEIC and AVIF photos, fuzz seeds too.
 - `refused/`: HEIC files an upload is refused for, fuzz seeds too.
@@ -511,8 +512,13 @@ def boxes(data: bytes, start: int = 0) -> list:
 
 def heif_enc(work: Path, width: int, height: int, *options: str) -> bytes:
     """A gradient as heif-enc writes it."""
-    png, out = work / "heif.png", work / "heif.out"
+    png = work / "heif.png"
     vips_save(work, png, width, height)
+    return heif_enc_png(work, png, *options)
+
+
+def heif_enc_png(work: Path, png: Path, *options: str) -> bytes:
+    out = work / "heif.out"
     run("heif-enc", *options, str(png), "-o", str(out))
     return out.read_bytes()
 
@@ -673,6 +679,31 @@ def heif_photos(work: Path) -> None:
     }.items():
         (HEIF / f"{name}.heic").write_bytes(single(*transforms))
     (HEIF / "cut-exif.heic").write_bytes(single(exif=sony, cut_exif=True))
+
+    # The gradient at 40% opacity, its alpha in an image of its own.
+    vips_save(work, work / "opaque.png", 64, 48)
+    run("vips", "bandjoin_const", str(work / "opaque.png"), f"{work / 'transparent.png'}[keep=none]", "102")
+    (HEIF / "transparent.avif").write_bytes(heif_enc_png(work, work / "transparent.png", "-A"))
+
+    # HDR as `nclx` codes alone say it: BT.2020 colors and the PQ curve, in 10 bits.
+    run("vips", "linear", str(work / "opaque.png"), str(work / "deep.v"), "257", "0")
+    run("vips", "cast", str(work / "deep.v"), str(work / "deep-16.v"), "ushort")
+    run("vips", "copy", str(work / "deep-16.v"), f"{work / 'deep.png'}[keep=none]", "--interpretation", "rgb16")
+    codes = ("--colour_primaries", "9", "--transfer_characteristic", "16", "--matrix_coefficients", "9")
+    (HEIF / "hdr-nclx.avif").write_bytes(heif_enc_png(work, work / "deep.png", "-A", "-b", "10", *codes))
+
+    # The most pixels an upload may have, all black so they take little: coded in one piece,
+    # which takes a decoder the most memory, and in tiles as a phone does. Each tile is an
+    # item of its own, since libheif refuses a grid that repeats one too many times.
+    size = (16320, 12240)
+    run("vips", "black", str(work / "black.png"), *map(str, size), "--bands", "3")
+    (LARGE / "200-mp.avif").write_bytes(heif_enc_png(work, work / "black.png", "-A", "-p", "speed=9"))
+    run("vips", "black", str(work / "tile.png"), "1024", "1024", "--bands", "3")
+    [(config, tile)] = coded_images(heif_enc_png(work, work / "tile.png"), b"hvc1")
+    tiles = [(b"hvc1", tile, [config, ispe(1024, 1024)])] * (12 * 16)
+    (LARGE / "200-mp.heic").write_bytes(
+        heif(HEIC, [(b"grid", grid(12, 16, *size), [ispe(*size)]), *tiles], [(b"dimg", 1, list(range(2, 2 + len(tiles))))])
+    )
 
     # An animation: three frames in a track, and the first one as its primary image.
     run(

@@ -2,7 +2,7 @@
 
 High performance self-hosted photo and video management solution, written in Rust.
 
-**Status:** alpha, phase 0.6: the first usable release. One person or a family can upload, browse and organize their photos and videos. Keep a backup.
+**Status:** beta, phase 0.7. One person or a family can upload, browse and organize their photos and videos. Keep a backup.
 
 ## What it does
 
@@ -13,7 +13,7 @@ High performance self-hosted photo and video management solution, written in Rus
 - Runs behind your reverse proxy, or without one at home and over Tailscale.
 - In English and Spanish, on computers and phones.
 
-Not yet: HEIC, HEIF and AVIF photos, search and sharing. The [roadmap](design/roadmap.md) says when each one comes.
+Not yet: search and sharing. The [roadmap](design/roadmap.md) says when each one comes.
 
 ## Install
 

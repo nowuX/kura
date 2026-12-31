@@ -191,6 +191,10 @@ impl Subprocess {
         command
             .args(arguments)
             .env("TMPDIR", &tmp.0)
+            // libheif decodes with threads of its own, more of them on a CPU with
+            // more cores, and each of glibc's arenas reserves address space: with
+            // one arena, what a file needs is the same on every machine.
+            .env("MALLOC_ARENA_MAX", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

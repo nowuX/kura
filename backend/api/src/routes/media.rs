@@ -93,9 +93,11 @@ pub struct Download {
     ),
     responses(
         (status = 200, description = "The original, of the format detected at ingest",
-            content(("image/jpeg"), ("image/png"), ("image/webp"), ("video/mp4"), ("video/quicktime"))),
+            content(("image/jpeg"), ("image/png"), ("image/webp"), ("image/heic"), ("image/avif"),
+                ("video/mp4"), ("video/quicktime"))),
         (status = 206, description = "The range asked for",
-            content(("image/jpeg"), ("image/png"), ("image/webp"), ("video/mp4"), ("video/quicktime"))),
+            content(("image/jpeg"), ("image/png"), ("image/webp"), ("image/heic"), ("image/avif"),
+                ("video/mp4"), ("video/quicktime"))),
         (status = 304, description = "`If-None-Match` names the content"),
         (status = 401, description = "No valid token"),
         (status = 404, description = "No such asset, or not the caller's to see"),

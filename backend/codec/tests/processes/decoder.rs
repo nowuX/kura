@@ -37,10 +37,23 @@ async fn it_answers_with_what_the_image_step_makes() {
         ("full-exif.jpg", Format::Jpeg),
         ("plain.png", Format::Png),
         ("lossy.webp", Format::Webp),
+        ("../corpus/heif/apple-iphone-15-pro.heic", Format::Heic),
+        ("../corpus/heif/full-exif.avif", Format::Avif),
     ] {
         let derived = decode(PROGRAM, format, &fixture(name)).await;
         let expected = images::process(&fixture(name), format, MAX_PIXELS).expect("processed");
         assert_eq!(derived, Ok(expected), "{name}");
+    }
+}
+
+/// At the default `max_image_pixels`: an AVIF coded in one piece, and a HEIC in
+/// tiles as a phone writes it.
+#[tokio::test]
+async fn the_largest_heic_and_avif_fit_in_its_limits() {
+    for (name, format) in [("200-mp.avif", Format::Avif), ("200-mp.heic", Format::Heic)] {
+        let path = fixture("../corpus/large").join(name);
+        let derived = decode(PROGRAM, format, &path).await;
+        assert!(derived.is_ok(), "{name}: {:?}", derived.err());
     }
 }
 
@@ -110,7 +123,7 @@ async fn it_runs_limited_and_leaves_nothing() {
         let mut values = line.split_whitespace().map(str::to_owned);
         (values.next(), values.next())
     };
-    for (name, value) in [("Max address space", 2_u64 << 30), ("Max file size", 0)] {
+    for (name, value) in [("Max address space", 5_u64 << 29), ("Max file size", 0)] {
         let value = Some(value.to_string());
         assert_eq!(limit(name), (value.clone(), value), "{name}");
     }
@@ -122,6 +135,12 @@ async fn it_runs_limited_and_leaves_nothing() {
         .and_then(|rest| rest.split_whitespace().nth(2));
     assert_eq!(group, Some(pid.to_string().as_str()), "its own group");
     let environment = read("environ");
+    // One arena, so the threads a decoder starts take no address space each.
+    assert!(
+        environment
+            .split('\0')
+            .any(|each| each == "MALLOC_ARENA_MAX=1")
+    );
     let tmp = environment
         .split('\0')
         .find_map(|variable| variable.strip_prefix("TMPDIR="))

@@ -33,7 +33,7 @@ pub(super) fn read<R: Read + Seek>(
     let mut parts = None;
     match scan(source, file, &mut parts) {
         Err(error @ ReadError::Io(_)) => return Err(error),
-        // A second `meta` could be past the last box counted.
+        // A second `meta`, or a `mini`, could be past the last box counted.
         Err(error) if source.over_element_cap() || parts.is_none() => return Err(error),
         // Such as a file cut in its image data.
         Ok(()) | Err(_) => {}
@@ -64,8 +64,9 @@ pub(super) fn read<R: Read + Seek>(
 }
 
 /// Finds `meta`, and goes over every other box at the top of the file, since a
-/// decoder may take a second `meta` instead of the first: `parts` is then left
-/// empty, as when the only one cannot be read.
+/// decoder may take a second `meta` instead of the first, and takes a `mini`,
+/// the compact form of it, before any: `parts` is then left empty, as when the
+/// only one cannot be read.
 fn scan<R: Read + Seek>(
     source: &mut Source<R>,
     file: &BoxHeader,
@@ -78,6 +79,10 @@ fn scan<R: Read + Seek>(
                 return Err(ReadError::Malformed("a second meta box"));
             }
             *parts = Some(Parts::read(source, &header)?);
+        }
+        if &header.kind == b"mini" {
+            *parts = None;
+            return Err(ReadError::Malformed("a compact mini box"));
         }
         skip_rest(source, &header)?;
     }

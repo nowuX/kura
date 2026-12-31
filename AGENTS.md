@@ -32,10 +32,10 @@ too, publishes the images and drafts the release with `kura-cli` (`.github/workf
 - `backend/licenses/notices.sh` writes the gitignored `THIRD-PARTY-LICENSES` of `api`, `codec` and `kura-cli`, and needs network
   (cargo-about 0.9.3: `cargo install --locked cargo-about@0.9.3 --features cli`; config in `backend/licenses/about.toml`).
   The SPA's comes from its build (`frontend/spa/scripts/notices.ts`)
-- `codec` links libvips 8.15 or newer, built with lcms2 and with AVIF through aom, and runs
-  `ffprobe` and `ffmpeg` from the `PATH` for videos, so its build and tests need the
+- `codec` links libvips 8.15 or newer, built with lcms2, and libheif with aom to encode AVIF, dav1d
+  to decode it and libde265 to decode HEIC, and runs `ffprobe` and `ffmpeg` from the `PATH` for videos, so its build and tests need the
   development files and ffmpeg (Debian and Ubuntu: `libvips-dev libheif-plugin-aomenc
-  libheif-plugin-aomdec ffmpeg`; Arch: `libvips libheif aom ffmpeg`)
+  libheif-plugin-dav1d libheif-plugin-libde265 ffmpeg`; Arch: `libvips libheif aom dav1d libde265 ffmpeg`)
 - `kura-cli`'s tests of signing in run it inside util-linux's `script`, for a terminal (Linux only)
 - Rust fuzz, part of the tests (a bounded run of the metadata reader, seeded with
   `backend/common/tests/fixtures` and the `videos`, `heif` and `refused` folders of `backend/common/tests/corpus`), from `backend/common`:

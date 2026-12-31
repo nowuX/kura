@@ -71,6 +71,11 @@ mod ffi {
             out: *mut *mut VipsImage,
             ...
         ) -> c_int;
+        pub(super) fn vips_heifload(
+            filename: *const c_char,
+            out: *mut *mut VipsImage,
+            ...
+        ) -> c_int;
         pub(super) fn vips_copy(image: *mut VipsImage, out: *mut *mut VipsImage, ...) -> c_int;
         pub(super) fn vips_thumbnail_image(
             image: *mut VipsImage,
@@ -287,6 +292,23 @@ impl Image {
                 ffi::ACCESS_SEQUENTIAL,
                 c"scale".as_ptr(),
                 scale,
+                END,
+            )
+        })
+    }
+
+    /// The primary image of a HEIC or an AVIF, already cropped and turned by the
+    /// file's own properties.
+    pub(crate) fn load_heif(path: &Path) -> Result<Self, Error> {
+        start()?;
+        let path = c_path(path)?;
+        // SAFETY: a nul-terminated path, and options of the types libvips declares.
+        Self::from(|out| unsafe {
+            ffi::vips_heifload(
+                path.as_ptr(),
+                out,
+                c"access".as_ptr(),
+                ffi::ACCESS_SEQUENTIAL,
                 END,
             )
         })

@@ -11,6 +11,7 @@ use super::{END, Error, Image, c_path, c_size, ffi::VipsImage, start};
 const FORMAT_UCHAR: c_int = 0;
 const FORMAT_USHORT: c_int = 2;
 const JPEG_QUALITY: c_int = 95;
+const AVIF_QUALITY: c_int = 90;
 const INTERPRETATION_RGB16: c_int = 25;
 const INTERPRETATION_GREY16: c_int = 26;
 
@@ -46,6 +47,7 @@ unsafe extern "C" {
     fn vips_jpegsave(image: *mut VipsImage, filename: *const c_char, ...) -> c_int;
     fn vips_pngsave(image: *mut VipsImage, filename: *const c_char, ...) -> c_int;
     fn vips_webpsave(image: *mut VipsImage, filename: *const c_char, ...) -> c_int;
+    fn vips_heifsave(image: *mut VipsImage, filename: *const c_char, ...) -> c_int;
     fn vips_heifload_buffer(
         buffer: *const c_void,
         length: usize,
@@ -181,6 +183,25 @@ impl Image {
         // SAFETY: a live image, a nul-terminated path and no options.
         Error::status(|| unsafe { vips_webpsave(self.ptr(), path.as_ptr(), END) })
             .expect("saved as WebP");
+    }
+
+    pub(crate) fn save_avif(&self, path: &Path) {
+        let path = c_path(path).expect("path");
+        // SAFETY: a live image, a nul-terminated path, and libvips' option types.
+        Error::status(|| unsafe {
+            vips_heifsave(
+                self.ptr(),
+                path.as_ptr(),
+                c"compression".as_ptr(),
+                super::ffi::HEIF_COMPRESSION_AV1,
+                c"Q".as_ptr(),
+                AVIF_QUALITY,
+                c"effort".as_ptr(),
+                super::ffi::HEIF_FASTEST,
+                END,
+            )
+        })
+        .expect("saved as AVIF");
     }
 
     pub(crate) fn from_avif(bytes: &[u8]) -> Self {

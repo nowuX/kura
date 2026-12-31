@@ -15,10 +15,10 @@ use crate::{
 
 /// Largest answer read, above what `api` accepts in a result.
 const MAX_ANSWER: u64 = 16 * 1024 * 1024;
-/// A decoder's limits: the largest original (200 MP progressive 4:4:4 JPEG)
-/// takes 1.9 GiB, and libvips writes no file for these formats.
+/// A decoder's limits: the largest originals (200 MP, as a progressive JPEG or
+/// an AVIF) take 2 GiB, and libvips writes no file for these formats.
 const LIMITS: Limits = Limits {
-    address_space: 2 * 1024 * 1024 * 1024,
+    address_space: 5 * 512 * 1024 * 1024,
     file_size: 0,
 };
 

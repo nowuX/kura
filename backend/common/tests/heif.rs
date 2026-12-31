@@ -350,6 +350,15 @@ fn a_photo_needs_one_primary_image_with_one_size() {
             "a second meta that cannot be read",
             heic(&[whole(), atom(*b"meta", &[])]),
         ),
+        // libheif decodes what `mini` describes, whatever `meta` says.
+        (
+            "a mini box after meta",
+            heic(&[whole(), atom(*b"mini", &[0; 4])]),
+        ),
+        (
+            "a mini box before meta",
+            heic(&[atom(*b"mini", &[0; 4]), whole()]),
+        ),
         (
             "two sets of properties",
             small_then_large([ipma(&[1]), ipma(&[2])].concat()),

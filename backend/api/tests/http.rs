@@ -18,6 +18,7 @@ use axum::{
 };
 use common::{
     config::{DEFAULT_TRASH_RETENTION_DAYS, Limits, PublicUrl, UploadLimits},
+    metadata::Format,
     storage::Store,
 };
 use http::{Request, Response, StatusCode, header};
@@ -327,6 +328,30 @@ async fn the_server_answers_the_healthcheck_and_stops_on_its_signal() {
         .await
         .expect("healthcheck task");
     assert!(!healthy, "nothing answers once stopped");
+}
+
+#[test]
+fn the_openapi_document_lists_every_media_type_of_an_original() {
+    let document: serde_json::Value =
+        serde_json::from_str(&api::openapi::document()).expect("JSON");
+    let answers = &document["paths"]["/api/v1/assets/{id}/original"]["get"]["responses"];
+    for format in [
+        Format::Jpeg,
+        Format::Png,
+        Format::Webp,
+        Format::Heic,
+        Format::Avif,
+        Format::Mp4,
+        Format::Mov,
+    ] {
+        let media_type = format.content_type();
+        for status in ["200", "206"] {
+            assert!(
+                answers[status]["content"][media_type].is_object(),
+                "{status} without {media_type}"
+            );
+        }
+    }
 }
 
 #[test]

@@ -7,7 +7,7 @@
       "name": "AGPL-3.0-or-later",
       "identifier": "AGPL-3.0-or-later"
     },
-    "version": "0.6.0"
+    "version": "0.7.0"
   },
   "paths": {
     "/api/v1/admin/jobs": {
@@ -1266,6 +1266,8 @@
               "image/jpeg": {},
               "image/png": {},
               "image/webp": {},
+              "image/heic": {},
+              "image/avif": {},
               "video/mp4": {},
               "video/quicktime": {}
             }
@@ -1276,6 +1278,8 @@
               "image/jpeg": {},
               "image/png": {},
               "image/webp": {},
+              "image/heic": {},
+              "image/avif": {},
               "video/mp4": {},
               "video/quicktime": {}
             }
