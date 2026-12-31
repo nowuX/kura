@@ -1,9 +1,9 @@
 import { Upload } from "lucide-react";
 import { type ReactNode, useState } from "react";
-import { Logo } from "@/components/logo";
 import { Button } from "@/components/ui/button";
 import { m } from "@/paraglide/messages";
 import { HeaderSlot } from "./header-slot";
+import { HomeLink } from "./home-link";
 import { Navigation } from "./navigation";
 
 /**
@@ -28,10 +28,7 @@ export function Frame({
         <header className="group/header sticky top-0 z-10 flex h-14 items-center border-b bg-background px-4">
           {/* Hidden, not only covered, while a bar is drawn over it. */}
           <div className="flex flex-1 items-center gap-2 group-has-data-selection-bar/header:invisible">
-            <span className="mr-auto flex items-center gap-2 font-medium md:invisible">
-              <Logo className="size-8" />
-              {m.app_name()}
-            </span>
+            <HomeLink className="mr-auto md:invisible" />
             {upload ?? (
               <Button disabled>
                 <Upload aria-hidden />
