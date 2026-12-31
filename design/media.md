@@ -19,8 +19,8 @@ How `api` serves originals, thumbnails and previews: URLs, caching, `ETag`s, the
 
 ## Headers
 
-- Media responses carry `Content-Security-Policy: sandbox` and `X-Content-Type-Options: nosniff`, with a `Content-Type` that always comes from the format detected at ingest, never from the client, so a file that is also valid HTML is never served as a page. The headers of every response, and those added on public link routes, are in [security](security.md#http-headers-and-media).
+- Media responses carry `Content-Security-Policy: sandbox` and `X-Content-Type-Options: nosniff`, with a `Content-Type` that always comes from the format detected at ingest (`image/heic` for every HEIC/HEIF, 1.0), never from the client, so a file that is also valid HTML is never served as a page. The headers of every response, and those added on public link routes, are in [security](security.md#http-headers-and-media).
 
 ## Originals
 
-- Served inline, which is what `<video>` playback uses, with Range support and the content hash as `ETag`. With `?download` it adds `Content-Disposition: attachment` with the original file name (RFC 6266, UTF-8 encoded), which is what the download button uses. If the name's extension does not match the detected format (compared ignoring case, `.jpeg` also matching JPEG), the detected one is appended (`.jpg`, `.png`, `.webp`, `.mp4`, `.mov`, and from 1.0 `.heic` and `.avif`), so a name built to look like something else (`photo‮gpj.exe`) is never saved with an executable extension.
+- Served inline, which is what `<video>` playback uses, with Range support and the content hash as `ETag`. With `?download` it adds `Content-Disposition: attachment` with the original file name (RFC 6266, UTF-8 encoded), which is what the download button uses. If the name's extension does not match the detected format (compared ignoring case, `.jpeg` also matching JPEG and, from 1.0, `.heif` and `.hif` matching HEIC), the detected one is appended (`.jpg`, `.png`, `.webp`, `.mp4`, `.mov`, and from 1.0 `.heic` and `.avif`), so a name built to look like something else (`photo‮gpj.exe`) is never saved with an executable extension.

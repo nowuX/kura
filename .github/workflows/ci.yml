@@ -225,7 +225,8 @@ jobs:
         run: >-
           mkdir -p fuzz/corpus/read_metadata &&
           cargo "+${NIGHTLY}" fuzz run --target x86_64-unknown-linux-gnu read_metadata
-          fuzz/corpus/read_metadata tests/fixtures tests/corpus/videos --
+          fuzz/corpus/read_metadata tests/fixtures tests/corpus/videos
+          tests/corpus/heif tests/corpus/refused --
           -max_total_time=60 -timeout=5 -rss_limit_mb=1024 -malloc_limit_mb=64 -max_len=131072
 
   spa:

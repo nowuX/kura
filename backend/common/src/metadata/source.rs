@@ -35,6 +35,16 @@ impl<R: Read + Seek> Source<R> {
         Ok(())
     }
 
+    /// Goes to `position`, from the start of the file.
+    pub(super) fn seek(&mut self, position: u64) -> Result<(), ReadError> {
+        if position > self.len {
+            return Err(ReadError::Malformed("block larger than the file"));
+        }
+        self.inner.seek(SeekFrom::Start(position))?;
+        self.position = position;
+        Ok(())
+    }
+
     pub(super) fn position(&self) -> u64 {
         self.position
     }

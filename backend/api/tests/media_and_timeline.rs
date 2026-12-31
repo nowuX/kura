@@ -1275,6 +1275,8 @@ async fn each_format_has_its_own_content_type_whatever_the_name() {
     for (format, content_type) in [
         ("jpeg", "image/jpeg"),
         ("png", "image/png"),
+        ("heic", "image/heic"),
+        ("avif", "image/avif"),
         ("webp", "image/webp"),
         ("mp4", "video/mp4"),
         ("mov", "video/quicktime"),
@@ -1322,6 +1324,26 @@ async fn a_download_is_named_after_the_upload_with_the_detected_extension() {
             "clip.mp4",
             "mov",
             "attachment; filename=\"clip.mp4.mov\"; filename*=UTF-8''clip.mp4.mov",
+        ),
+        (
+            "IMG_0001.HEIC",
+            "heic",
+            "attachment; filename=\"IMG_0001.HEIC\"; filename*=UTF-8''IMG_0001.HEIC",
+        ),
+        (
+            "DSC1.HIF",
+            "heic",
+            "attachment; filename=\"DSC1.HIF\"; filename*=UTF-8''DSC1.HIF",
+        ),
+        (
+            "a.heif",
+            "heic",
+            "attachment; filename=\"a.heif\"; filename*=UTF-8''a.heif",
+        ),
+        (
+            "a.heic",
+            "avif",
+            "attachment; filename=\"a.heic.avif\"; filename*=UTF-8''a.heic.avif",
         ),
         (
             "scan",

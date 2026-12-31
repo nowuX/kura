@@ -38,14 +38,16 @@ too, publishes the images and drafts the release with `kura-cli` (`.github/workf
   libheif-plugin-aomdec ffmpeg`; Arch: `libvips libheif aom ffmpeg`)
 - `kura-cli`'s tests of signing in run it inside util-linux's `script`, for a terminal (Linux only)
 - Rust fuzz, part of the tests (a bounded run of the metadata reader, seeded with
-  `backend/common/tests/fixtures` and `backend/common/tests/corpus/videos`), from `backend/common`:
-  `mkdir -p fuzz/corpus/read_metadata && cargo +nightly-2026-11-26 fuzz run --target x86_64-unknown-linux-gnu read_metadata fuzz/corpus/read_metadata tests/fixtures tests/corpus/videos -- -max_total_time=60 -timeout=5 -rss_limit_mb=1024 -malloc_limit_mb=64 -max_len=131072`
+  `backend/common/tests/fixtures` and the `videos`, `heif` and `refused` folders of `backend/common/tests/corpus`), from `backend/common`:
+  `mkdir -p fuzz/corpus/read_metadata && cargo +nightly-2026-11-26 fuzz run --target x86_64-unknown-linux-gnu read_metadata fuzz/corpus/read_metadata tests/fixtures tests/corpus/videos tests/corpus/heif tests/corpus/refused -- -max_total_time=60 -timeout=5 -rss_limit_mb=1024 -malloc_limit_mb=64 -max_len=131072`
   (`rustup toolchain install nightly-2026-11-26 --profile minimal`; cargo-fuzz 0.13.2:
   `cargo install --locked cargo-fuzz@0.13.2`)
 - Test corpus: every test photo and video is generated, never real, and committed (the fuzz
-  seeds in `backend/common/tests/fixtures/` and `corpus/videos/`, each within `-max_len`;
+  seeds in `backend/common/tests/fixtures/`, `corpus/videos/`, `corpus/heif/` and, for the HEIC and AVIF files
+  an upload is refused for, `corpus/refused/`, each within `-max_len`;
   bigger photos in `corpus/large/`). After changing a case, regenerate with
-  `python3 backend/common/tests/corpus/generate.py` (needs `vips`, `exiftool` and `ffmpeg`)
+  `python3 backend/common/tests/corpus/generate.py` (needs `vips`, `exiftool`, `ffmpeg` and
+  libheif's `heif-enc` with x265 and aom)
 - OpenAPI document: `backend/api/openapi.json` is generated from the code and committed;
   a test fails when it is stale. Regenerate: `UPDATE_OPENAPI=1 cargo test -p api --test http`
 - SQL offline data: `.sqlx/` is committed and every build uses it (`SQLX_OFFLINE` in

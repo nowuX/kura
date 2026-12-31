@@ -15,7 +15,7 @@
 | IDs | UUIDv7 | Time-ordered |
 | Hash | BLAKE3 | Computed while the upload streams in |
 | Metadata | Pure-Rust metadata reader in `common`: an EXIF crate (picked when coding) plus MP4/MOV atom parsing and, from 1.0, HEIF/AVIF box parsing | One reader for `api` (capture date, display geometry and decoder dimensions for the pixel cap, [ingest](ingest.md#upload-flow)) and `codec` (everything else). No exiftool, no Perl. Revisit exiftool when RAW formats arrive |
-| Images | libvips (+ libheif with aom for AVIF and, from 1.0, libde265 for HEIC) | Thumbnails and previews, see [derived images](derived-images.md) |
+| Images | libvips (+ libheif, encoding AVIF with aom and, from 1.0, decoding AVIF with dav1d and HEIC with libde265) | Thumbnails and previews, see [derived images](derived-images.md) |
 | Video | ffprobe + ffmpeg | Metadata and a frame for the thumbnail |
 | ML (planned) | ort (ONNX Runtime) + OpenVINO EP | Multilingual CLIP model |
 | Observability | tracing | Structured logs to stdout (read with `docker logs`). OpenTelemetry and Prometheus metrics are planned |

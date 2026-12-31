@@ -162,6 +162,20 @@ fn what_matches_ignore_is_left_out_of_each_folder() {
 }
 
 #[test]
+fn heic_and_avif_photos_are_uploaded() {
+    let (kura, home) = signed_in();
+    let plain: &[u8] = include_bytes!("../../../backend/common/tests/corpus/heif/plain.heic");
+    let avif = include_bytes!("../../../backend/common/tests/corpus/heif/plain.avif");
+    let turned = include_bytes!("../../../backend/common/tests/corpus/heif/rotated-1.heic");
+    for (name, content) in [("a.heic", plain), ("b.avif", avif), ("c.HIF", turned)] {
+        home.add(format!("photos/{name}"), content);
+    }
+    let output = home.upload(&["photos"], &[]);
+    assert_eq!(output.code, 0, "{}", output.stderr);
+    assert_eq!(kura.names(), ["a.heic", "b.avif", "c.HIF"]);
+}
+
+#[test]
 fn what_the_server_would_refuse_is_skipped() {
     let (kura, home) = signed_in();
     home.photo("photos/limit.jpg", 1);

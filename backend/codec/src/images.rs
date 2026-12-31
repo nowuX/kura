@@ -66,6 +66,9 @@ pub enum ImageError {
     /// A video goes through the image step as its frame, a PNG.
     #[error("a video is processed through its frame")]
     Video,
+    /// Accepted at ingest, but `codec` has no loader for it yet.
+    #[error("{} photos cannot be processed yet", .0.as_str())]
+    NoLoader(Format),
     /// Its decoder dimensions hold more pixels than `max_image_pixels`.
     #[error("the image has {pixels} pixels, more than max_image_pixels ({max})")]
     TooManyPixels { pixels: u64, max: u64 },
@@ -199,6 +202,7 @@ fn loader(format: Format) -> Result<Loader, ImageError> {
         Format::Jpeg => Ok(|path, dimensions| Image::load_jpeg(path, jpeg_shrink(dimensions))),
         Format::Png => Ok(|path, _| Image::load_png(path)),
         Format::Webp => Ok(|path, dimensions| Image::load_webp(path, webp_scale(dimensions))),
+        Format::Heic | Format::Avif => Err(ImageError::NoLoader(format)),
         Format::Mp4 | Format::Mov => Err(ImageError::Video),
     }
 }

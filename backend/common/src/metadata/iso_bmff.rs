@@ -1,5 +1,5 @@
-//! ISO BMFF, the box format of MP4 and MOV: the format its `ftyp` brands
-//! decide, then from `moov` the display geometry, the coded size, the
+//! ISO BMFF, the box format of MP4, MOV, HEIF and AVIF: the format its `ftyp`
+//! brands decide, then for a video, from `moov`, the display geometry, the coded size, the
 //! duration, the creation dates and the camera (design/ingest.md,
 //! design/data-model.md).
 //!
@@ -9,12 +9,14 @@
 //! large file is still found; only the few small boxes needed are read, each
 //! under a fixed cap.
 
+mod heif;
+
 use std::io::{Read, Seek};
 
 use jiff::Timestamp;
 
 use super::{
-    CaptureDate, Dimensions, FileDates, Format, Orientation, ReadError, capture, exif,
+    CaptureDate, Dimensions, FileDates, Format, Metadata, Orientation, ReadError, capture, exif,
     source::Source,
 };
 
@@ -23,9 +25,10 @@ const MAX_BOX_LEN: usize = 1024 * 1024;
 /// Deepest box walked; real files use fewer than ten levels.
 const MAX_DEPTH: u32 = 16;
 
-/// Brands of the formats read only from 1.0 (AVIF, HEIF), checked before the
-/// others so such a file is never taken for a video by a compatible brand.
-const LATER_BRANDS: [&[u8; 4]; 6] = [b"avif", b"avis", b"heic", b"heix", b"heim", b"heis"];
+/// The photos' brands, checked before the others so a photo is never taken for
+/// a video by a compatible brand.
+const AVIF_BRANDS: [&[u8; 4]; 2] = [b"avif", b"avis"];
+const HEIC_BRANDS: [&[u8; 4]; 4] = [b"heic", b"heix", b"heim", b"heis"];
 const MOV_BRAND: &[u8; 4] = b"qt  ";
 const MP4_BRANDS: [&[u8; 4]; 10] = [
     b"isom", b"iso2", b"iso3", b"iso4", b"iso5", b"iso6", b"mp41", b"mp42", b"avc1", b"M4V ",
@@ -89,28 +92,35 @@ impl VideoMetadata {
 }
 
 /// Reads an ISO BMFF file, whose first box is `ftyp`, from its start.
-pub(super) fn read<R: Read + Seek>(source: &mut Source<R>) -> Result<VideoMetadata, ReadError> {
+pub(super) fn read<R: Read + Seek>(source: &mut Source<R>) -> Result<Metadata, ReadError> {
     let file = BoxHeader::root(source.len());
     let ftyp = BoxHeader::read(source, &file)?;
     let format = format(&payload(source, &ftyp)?).ok_or(ReadError::Unsupported)?;
+    if !format.is_video() {
+        return heif::read(source, &file, format).map(Metadata::Image);
+    }
     while source.position() < file.end {
         let header = BoxHeader::read(source, &file)?;
         if &header.kind == b"moov" {
-            return moov(source, &header)?.metadata(format);
+            return moov(source, &header)?.metadata(format).map(Metadata::Video);
         }
         skip_rest(source, &header)?;
     }
     Err(ReadError::Malformed("no moov box"))
 }
 
-/// The format the brands decide: the major brand, then the compatible ones.
+/// The format the brands decide: AVIF, then HEIF, whichever brand says so, then
+/// the first video one, from the major brand to the compatible ones.
 fn format(ftyp: &[u8]) -> Option<Format> {
     // The major brand, a minor version, then the compatible brands.
     let major: &[u8; 4] = ftyp.get(..4)?.try_into().ok()?;
     let (compatible, _) = ftyp.get(8..)?.as_chunks::<4>();
     let brands = || std::iter::once(major).chain(compatible);
-    if brands().any(|brand| LATER_BRANDS.contains(&brand)) {
-        return None;
+    if brands().any(|brand| AVIF_BRANDS.contains(&brand)) {
+        return Some(Format::Avif);
+    }
+    if brands().any(|brand| HEIC_BRANDS.contains(&brand)) {
+        return Some(Format::Heic);
     }
     brands().find_map(|brand| {
         if brand == MOV_BRAND {
@@ -124,6 +134,7 @@ fn format(ftyp: &[u8]) -> Option<Format> {
 }
 
 /// A box's type and where it ends.
+#[derive(Clone, Copy)]
 struct BoxHeader {
     kind: [u8; 4],
     /// Where its payload ends, from the start of the file.
@@ -793,13 +804,22 @@ mod tests {
             (b"isom", b"qt  ", Some(Format::Mp4)),
             (b"3gp4", b"isomqt  ", Some(Format::Mp4)),
             (b"3gp4", b"qt  isom", Some(Format::Mov)),
-            // AVIF and HEIF win over any other brand, until 1.0 reads them.
-            (b"isom", b"avif", None),
-            (b"mif1", b"heicmp41", None),
-            (b"heix", b"", None),
-            (b"avis", b"", None),
-            (b"heim", b"", None),
-            (b"heis", b"", None),
+            // AVIF, then HEIF, win over any other brand.
+            (b"avif", b"", Some(Format::Avif)),
+            (b"avis", b"", Some(Format::Avif)),
+            (b"isom", b"avif", Some(Format::Avif)),
+            (b"qt  ", b"isomavis", Some(Format::Avif)),
+            (b"heic", b"mif1avif", Some(Format::Avif)),
+            (b"heic", b"", Some(Format::Heic)),
+            (b"heix", b"", Some(Format::Heic)),
+            (b"heim", b"", Some(Format::Heic)),
+            (b"heis", b"", Some(Format::Heic)),
+            (b"mif1", b"heicmp41", Some(Format::Heic)),
+            (b"mif1", b"heix", Some(Format::Heic)),
+            (b"isom", b"heim", Some(Format::Heic)),
+            (b"msf1", b"heis", Some(Format::Heic)),
+            // HEIF of an unknown coding.
+            (b"mif1", b"miaf", None),
             (b"iso3", b"iso4iso5", Some(Format::Mp4)),
             // Any other ISO BMFF file.
             (b"M4A ", b"M4A ", None),

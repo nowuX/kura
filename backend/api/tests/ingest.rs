@@ -33,6 +33,8 @@ use tower::ServiceExt;
 const ORIGIN: &str = "https://photos.example.com";
 /// 2024-06-15T10:30:05.250Z.
 const MTIME: i64 = 1_718_447_405_250;
+/// [`MTIME`] in Tokyo, for photos without a date.
+const MTIME_IN_TOKYO: &str = "2024-06-15T19:30:05.250";
 const QUERY: &str = "filename=IMG_0001.jpg&mtime=1718447405250";
 
 struct Instance {
@@ -328,8 +330,9 @@ async fn the_size_is_the_displayed_one() {
 async fn every_corpus_photo_is_stored_with_its_displayed_size() {
     let instance = Instance::new().await;
     let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../common/tests");
-    let photos = std::fs::read_dir(corpus.join("fixtures"))
-        .expect("the fixtures")
+    let photos = ["fixtures", "corpus/heif"]
+        .into_iter()
+        .flat_map(|folder| std::fs::read_dir(corpus.join(folder)).expect("the photos"))
         .map(|entry| entry.expect("an entry").path())
         .chain([corpus.join("corpus/large/xiaomi-poco-x8-pro.jpg")]);
     for path in photos {
@@ -348,6 +351,62 @@ async fn every_corpus_photo_is_stored_with_its_displayed_size() {
             assert_eq!(body["captured_at"], "2024-06-15T14:30:05.069", "{name}");
         }
     }
+}
+
+#[tokio::test]
+async fn heic_and_avif_are_stored_with_their_format_shape_and_date() {
+    let instance = Instance::new().await;
+    for (name, format, width, height, captured_at, offset) in [
+        // Its EXIF orientation repeats its own turn, which counts once.
+        (
+            "apple-iphone-15-pro.heic",
+            "heic",
+            3024,
+            4032,
+            "2024-06-15T14:30:05.123",
+            -4,
+        ),
+        // Its EXIF orientation says a turn that it does not have.
+        (
+            "full-exif.avif",
+            "avif",
+            64,
+            48,
+            "2024-06-15T14:30:05.000",
+            9,
+        ),
+        ("cropped-rotated.heic", "heic", 40, 100, MTIME_IN_TOKYO, 9),
+        ("rotated-cropped.heic", "heic", 60, 40, MTIME_IN_TOKYO, 9),
+        // Its Exif item cannot be read.
+        ("cut-exif.heic", "heic", 128, 64, MTIME_IN_TOKYO, 9),
+    ] {
+        let query = format!("filename={name}&mtime={MTIME}&tz=Asia%2FTokyo");
+        let (response, body) = instance
+            .upload(&query, corpus(&format!("heif/{name}")))
+            .await;
+        assert_eq!(response.status(), StatusCode::CREATED, "{name}: {body}");
+        assert_eq!(body["type"], "photo", "{name}");
+        assert_eq!(body["state"], "processing", "{name}");
+        assert_eq!(
+            (&body["width"], &body["height"]),
+            (&json!(width), &json!(height)),
+            "{name}"
+        );
+        assert_eq!(body["captured_at"], captured_at, "{name}");
+        let id = body["id"].as_str().expect("an id").to_owned();
+        let (stored_offset, stored_format): (Option<i64>, String) = sqlx::query_as(
+            "SELECT a.capture_offset, c.format
+                 FROM assets a JOIN contents c ON c.hash = a.content_hash
+                 WHERE a.id = unhex(?, '-')",
+        )
+        .bind(&id)
+        .fetch_one(&mut instance.database().await)
+        .await
+        .expect("the asset");
+        assert_eq!(stored_offset, Some(offset * 3600), "{name}");
+        assert_eq!(stored_format, format, "{name}");
+    }
+    assert_eq!(instance.count("jobs").await, 5, "each one queued for codec");
 }
 
 #[tokio::test]
@@ -525,6 +584,14 @@ async fn unsupported_files_are_refused_whatever_their_name() {
         ("no dimensions", jpeg[..20].to_vec()),
         // `moov` is cut short, so its tracks cannot be read.
         ("a video without dimensions", mp4[..200].to_vec()),
+        (
+            "a grid of two sizes",
+            corpus("refused/grid-of-two-sizes.heic"),
+        ),
+        (
+            "a sequence without a primary image",
+            corpus("refused/sequence-without-primary.avif"),
+        ),
         // Every brand of its 32-byte `ftyp` swapped for an audio one.
         (
             "an M4A",
@@ -1287,6 +1354,18 @@ async fn a_small_file_that_declares_too_many_pixels_is_refused() {
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE, "{body}");
     assert_eq!(code(&body), "asset.too_many_pixels");
     instance.assert_nothing_stored("30,000 × 30,000").await;
+    // A grid of 20,480 × 12,288, and a photo of that size cropped to 100 × 40.
+    for name in ["grid-over-the-pixel-cap", "crop-over-the-pixel-cap"] {
+        let heic = corpus(&format!("refused/{name}.heic"));
+        let (response, body) = instance.upload(QUERY, heic).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "{name}: {body}"
+        );
+        assert_eq!(code(&body), "asset.too_many_pixels", "{name}");
+        instance.assert_nothing_stored(name).await;
+    }
 }
 
 /// A body whose chunks each come after a wait, in seconds, then ends.

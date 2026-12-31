@@ -441,7 +441,7 @@ fn other_formats_are_unsupported() {
         b"\xFF\xD8\xFF",
         b"GIF89a\x07\x00\x05\x00\x00\x00\x00",
         b"RIFF\x24\0\0\0WAVEfmt \x10\0\0\0",
-        b"\0\0\0\x18ftypheic\0\0\0\0mif1heic",
+        b"\0\0\0\x18ftypmif1\0\0\0\0mif1miaf",
         b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
     ] {
         assert!(

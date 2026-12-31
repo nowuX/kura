@@ -68,7 +68,7 @@ Every phase keeps the end-to-end tests of the earlier ones green: a phase is don
 ## Beta: up to 1.0
 
 **0.7 HEIC/HEIF and AVIF**
-- HEIC/HEIF photos (iPhones save HEIC by default) and AVIF: detected by their `ftyp` brands, compatible ones included, the pixel cap from the primary item's `ispe` (grid images included), display size from `ispe` with `irot` and `imir`, the capture date from the Exif item, decoded by libvips `heifload` (libheif, with libde265 for HEVC), and the metadata reader's fuzzing extended to them ([ingest](ingest.md#formats))
+- HEIC/HEIF photos (iPhones save HEIC by default) and AVIF: detected by their `ftyp` brands, compatible ones included, the pixel cap from the primary item's `ispe` (grid images included), display size from `ispe` with `clap`, `irot` and `imir`, the capture date from the Exif item, decoded by libvips `heifload` (libheif, with libde265 for HEVC and dav1d for AV1), and the metadata reader's fuzzing extended to them ([ingest](ingest.md#formats))
 - Exit tests: upload an iPhone HEIC and an AVIF → their thumbnails and EXIF dates; a HEIC whose grid exceeds the pixel cap is rejected
 
 **0.8 Benchmark against Immich**

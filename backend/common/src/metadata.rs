@@ -106,7 +106,7 @@ pub fn read<R: Read + Seek>(file: R) -> Result<Metadata, ReadError> {
     // ISO BMFF starts with its `ftyp` box, whose brands decide the format. An
     // image signature is checked first: a JPEG segment can hold these bytes.
     if &head[4..8] == b"ftyp" {
-        return iso_bmff::read(&mut source).map(Metadata::Video);
+        return iso_bmff::read(&mut source);
     }
     Err(ReadError::Unsupported)
 }

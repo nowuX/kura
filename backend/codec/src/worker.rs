@@ -304,7 +304,7 @@ impl Worker {
         let path = self.store.local_file(&job.key);
         let max_image_pixels = job.max_image_pixels;
         let (frame, camera) = match job.format {
-            Format::Jpeg | Format::Png | Format::Webp => (None, None),
+            Format::Jpeg | Format::Png | Format::Webp | Format::Heic | Format::Avif => (None, None),
             Format::Mp4 | Format::Mov => {
                 let mut video_bench = VideoBench::start();
                 let frame =

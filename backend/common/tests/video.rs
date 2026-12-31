@@ -297,14 +297,15 @@ fn the_brands_decide_the_format() {
             .format,
         Format::Mov
     );
-    for unsupported in [
-        ftyp(*b"isom", b"avif"),
-        ftyp(*b"heic", b"mif1"),
-        ftyp(*b"M4A ", b""),
-    ] {
+    assert!(matches!(
+        read(Cursor::new(with(ftyp(*b"M4A ", b"")))),
+        Err(ReadError::Unsupported)
+    ));
+    // A photo by any of its brands, so one without its primary image.
+    for photo in [ftyp(*b"isom", b"avif"), ftyp(*b"heic", b"mif1")] {
         assert!(matches!(
-            read(Cursor::new(with(unsupported))),
-            Err(ReadError::Unsupported)
+            read(Cursor::new(with(photo))),
+            Err(ReadError::Malformed(_))
         ));
     }
 }

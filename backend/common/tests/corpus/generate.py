@@ -5,7 +5,8 @@ Run it by hand from anywhere, after changing a case:
 
     python3 backend/common/tests/corpus/generate.py
 
-It needs `vips`, `exiftool` and `ffmpeg` on the PATH. Its output is committed, so the
+It needs `vips`, `exiftool`, `ffmpeg` and libheif's `heif-enc` (with x265 and aom) on the
+PATH. Its output is committed, so the
 tests never need those tools, and encoder versions may change the bytes but never what a
 file holds. Everything is generated: no real photo or video, no real thumbnail, no vendor
 ICC profile (libvips' built-in ones are CC0). A real device only gives its tags and
@@ -15,6 +16,8 @@ segment layout, with made-up dates and no GPS, serials or names.
   with `-max_len=131072`.
 - `large/`: photos whose layout does not fit a seed.
 - `videos/`: MP4 and MOV files, also fuzz seeds, so each within 128 KiB too.
+- `heif/`: HEIC and AVIF photos, fuzz seeds too.
+- `refused/`: HEIC files an upload is refused for, fuzz seeds too.
 """
 
 import json
@@ -30,6 +33,8 @@ HERE = Path(__file__).resolve().parent
 FIXTURES = HERE.parent / "fixtures"
 LARGE = HERE / "large"
 VIDEOS = HERE / "videos"
+HEIF = HERE / "heif"
+REFUSED = HERE / "refused"
 MAX_SEED = 128 * 1024
 
 # The one made-up capture date every dated case uses.
@@ -485,19 +490,232 @@ def videos() -> None:
     )
 
 
+# HEIC and AVIF: heif-enc codes the pixels, and the boxes around them are written byte by
+# byte, so any property, order or value can be made
+
+
+def box(kind: bytes, *parts: bytes) -> bytes:
+    body = b"".join(parts)
+    return struct.pack(">I", 8 + len(body)) + kind + body
+
+
+def boxes(data: bytes, start: int = 0) -> list:
+    """The boxes in `data` from `start`, as (type, payload, whole box)."""
+    found = []
+    while start < len(data):
+        (size,) = struct.unpack(">I", data[start : start + 4])
+        found.append((data[start + 4 : start + 8], data[start + 8 : start + size], data[start : start + size]))
+        start += size
+    return found
+
+
+def heif_enc(work: Path, width: int, height: int, *options: str) -> bytes:
+    """A gradient as heif-enc writes it."""
+    png, out = work / "heif.png", work / "heif.out"
+    vips_save(work, png, width, height)
+    run("heif-enc", *options, str(png), "-o", str(out))
+    return out.read_bytes()
+
+
+def coded_images(file: bytes, kind: bytes) -> list:
+    """What heif-enc coded, in order: the decoder configuration and the data of each item of
+    type `kind`. It writes one extent per item."""
+    meta = next(payload for name, payload, _ in boxes(file) if name == b"meta")
+    parts = {name: payload for name, payload, _ in boxes(meta, 4)}
+    properties = {name: payload for name, payload, _ in boxes(parts[b"iprp"])}
+    configuration = {b"hvc1": b"hvcC", b"av01": b"av1C"}[kind]
+    config = next(whole for name, _, whole in boxes(properties[b"ipco"]) if name == configuration)
+    wanted = {payload[4:6] for _, payload, _ in boxes(parts[b"iinf"], 6) if payload[8:12] == kind}
+    iloc = parts[b"iloc"]
+    assert iloc[4:6] == b"\x44\x40", "4-byte base offsets, offsets and lengths"
+    at, data = 8, []
+    for _ in range(struct.unpack(">H", iloc[6:8])[0]):
+        item = iloc[at : at + 2]
+        at += 4 if iloc[0] == 0 else 6
+        base, extents, offset, length = struct.unpack(">IHII", iloc[at : at + 14])
+        assert extents == 1
+        at += 14
+        if item in wanted:
+            data.append(file[base + offset :][:length])
+    return [(config, item) for item in data]
+
+
+def ispe(width: int, height: int) -> bytes:
+    return box(b"ispe", struct.pack(">III", 0, width, height))
+
+
+def irot(quarters: int) -> bytes:
+    """Turned `quarters` times 90 degrees counterclockwise."""
+    return box(b"irot", bytes((quarters,)))
+
+
+def imir(axis: int) -> bytes:
+    return box(b"imir", bytes((axis,)))
+
+
+def clap(size: tuple, crop: tuple, left: int, top: int) -> bytes:
+    """`crop` (width, height) out of an image of `size`, from `left` and `top`. The offsets
+    are those between both centers, in halves."""
+    across = 2 * left + crop[0] - size[0]
+    down = 2 * top + crop[1] - size[1]
+    return box(b"clap", struct.pack(">IIIIiIiI", crop[0], 1, crop[1], 1, across, 2, down, 2))
+
+
+def grid(rows: int, columns: int, width: int, height: int) -> bytes:
+    return struct.pack(">BBBBHH", 0, 0, rows - 1, columns - 1, width, height)
+
+
+def heif(brands: tuple, items: list, references: list, exif: bytes | None = None, cut_exif: bool = False) -> bytes:
+    """A HEIF file. The first of `brands` is the major one. Each of `items` is (type, data,
+    properties) and gets the ids from 1 on; item 1 is the primary one. A grid's data goes in
+    `idat`, as Apple writes it, and the rest in `mdat`. `references` are (type, from, to). An
+    Exif item describes the primary one; `cut_exif` puts it past the end of the file."""
+    items = list(items)
+    if exif is not None:
+        # The Exif item: where the TIFF block starts after these 4 bytes, then the block.
+        items.append((b"Exif", struct.pack(">I", 6) + b"Exif\0\0" + exif, []))
+        references = [*references, (b"cdsc", len(items), [1])]
+    shared = list(dict.fromkeys(entry for _, _, entries in items for entry in entries))
+    assert len(shared) < 128, "one-byte associations"
+    associations = [(number, entries) for number, (_, _, entries) in enumerate(items, 1) if entries]
+    ipma = struct.pack(">II", 0, len(associations)) + b"".join(
+        struct.pack(">HB", number, len(entries)) + bytes(0x80 | (shared.index(entry) + 1) for entry in entries)
+        for number, entries in associations
+    )
+    infes = [box(b"infe", struct.pack(">IHH", 0x02000000, number, 0), kind, b"\0") for number, (kind, _, _) in enumerate(items, 1)]
+    irefs = [box(kind, struct.pack(">HH", source, len(targets)), *(struct.pack(">H", target) for target in targets)) for kind, source, targets in references]
+    idat = b"".join(data for kind, data, _ in items if kind == b"grid")
+    ftyp = box(b"ftyp", brands[0], bytes(4), *brands[1:])
+
+    def meta(mdat: int) -> bytes:
+        """`meta`, for an `mdat` whose payload starts at `mdat`."""
+        iloc, in_idat = b"", 0
+        for number, (kind, data, _) in enumerate(items, 1):
+            if kind == b"grid":
+                method, offset, in_idat = 1, in_idat, in_idat + len(data)
+            else:
+                method, offset, mdat = 0, mdat, mdat + len(data)
+            if kind == b"Exif" and cut_exif:
+                offset += len(data)
+            iloc += struct.pack(">HHHHII", number, method, 0, 1, offset, len(data))
+        return box(
+            b"meta",
+            bytes(4),
+            box(b"hdlr", bytes(8), b"pict", bytes(13)),
+            box(b"pitm", struct.pack(">IH", 0, 1)),
+            box(b"iloc", struct.pack(">IBBH", 0x01000000, 0x44, 0, len(items)), iloc),
+            box(b"iinf", struct.pack(">IH", 0, len(items)), *infes),
+            box(b"iref", bytes(4), *irefs) if irefs else b"",
+            box(b"iprp", box(b"ipco", *shared), box(b"ipma", ipma)),
+            box(b"idat", idat) if idat else b"",
+        )
+
+    mdat = box(b"mdat", *(data for kind, data, _ in items if kind != b"grid"))
+    return ftyp + meta(len(ftyp) + len(meta(0)) + 8) + mdat
+
+
+HEIC = (b"heic", b"mif1", b"heic")
+AVIF = (b"avif", b"mif1", b"avif", b"miaf")
+
+
+def heif_photos(work: Path) -> None:
+    # An iPhone's: 512 x 512 tiles in a grid, a Display P3 profile, a thumbnail, and a quarter
+    # turn that its EXIF orientation repeats. Its shape is real, its pixels a gradient.
+    size = (4032, 3024)
+    tiles = coded_images(heif_enc(work, *size, "-q", "25", "--cut-tiles", "512"), b"hvc1")
+    assert len(tiles) == 48, f"{len(tiles)} tiles"
+    [thumbnail] = coded_images(heif_enc(work, 320, 256, "-q", "50"), b"hvc1")
+    profile = box(b"colr", b"prof", icc_segment(work, "p3")[4 + 14 :])
+    apple = tiff(
+        ">",
+        [*camera("Apple", "iPhone 15 Pro"), orientation(6), (EXIF_IFD, IFD, dated(offset_original="-04:00", offset="-04:00", subsec="123"))],
+    )
+    turned = irot(3)
+    (HEIF / "apple-iphone-15-pro.heic").write_bytes(
+        heif(
+            (b"heic", b"mif1", b"MiHB", b"miaf", b"MiHE", b"heic"),
+            [
+                (b"grid", grid(6, 8, *size), [profile, ispe(*size), turned]),
+                *((b"hvc1", data, [profile, config, ispe(512, 512)]) for config, data in tiles),
+                (b"hvc1", thumbnail[1], [thumbnail[0], ispe(320, 256), turned]),
+            ],
+            [(b"dimg", 1, list(range(2, 50))), (b"thmb", 50, [1])],
+            exif=apple,
+        )
+    )
+
+    # As heif-enc writes them. HEVC codes blocks of 64 pixels here, so the HEIC is 64 x 64
+    # with a crop to 64 x 48.
+    (HEIF / "plain.heic").write_bytes(heif_enc(work, 64, 48))
+    (HEIF / "plain.avif").write_bytes(heif_enc(work, 64, 48, "-A"))
+
+    # An EXIF orientation that the file's own boxes do not repeat, which counts for nothing.
+    sony = tiff("<", [*camera("SONY", "ILCE-7M4"), orientation(6), (EXIF_IFD, IFD, dated(offset_original="+09:00"))])
+    [(config, data)] = coded_images(heif_enc(work, 64, 48, "-A"), b"av01")
+    (HEIF / "full-exif.avif").write_bytes(heif(AVIF, [(b"av01", data, [config, ispe(64, 48)])], [], exif=sony))
+
+    # Each turn and mirror, and crops on either side of a turn, which give other shapes.
+    size = (128, 64)
+    [(config, data)] = coded_images(heif_enc(work, *size), b"hvc1")
+
+    def single(*transforms: bytes, coded: tuple = size, **exif) -> bytes:
+        return heif(HEIC, [(b"hvc1", data, [config, ispe(*coded), *transforms])], [], **exif)
+
+    for name, transforms in {
+        "rotated-1": [irot(1)],
+        "rotated-2": [irot(2)],
+        "rotated-3": [irot(3)],
+        "mirrored-0": [imir(0)],
+        "mirrored-1": [imir(1)],
+        "rotated-mirrored": [irot(1), imir(1)],
+        "cropped-rotated": [clap(size, (100, 40), 10, 4), irot(1)],
+        "rotated-cropped": [irot(1), clap((64, 128), (60, 40), 2, 80)],
+    }.items():
+        (HEIF / f"{name}.heic").write_bytes(single(*transforms))
+    (HEIF / "cut-exif.heic").write_bytes(single(exif=sony, cut_exif=True))
+
+    # An animation: three frames in a track, and the first one as its primary image.
+    run(
+        "ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=10:duration=0.3",
+        "-map_metadata", "-1", "-fflags", "+bitexact", "-flags:v", "+bitexact", "-pix_fmt", "yuv420p",
+        "-c:v", "libaom-av1", "-cpu-used", "8", str(HEIF / "sequence.avif"),
+    )  # fmt: skip
+
+    # The same without `meta`, so without a primary image.
+    sequence = (HEIF / "sequence.avif").read_bytes()
+    (REFUSED / "sequence-without-primary.avif").write_bytes(b"".join(whole for name, _, whole in boxes(sequence) if name != b"meta"))
+    # 252 MP that take 1 KB: every tile of the grid is the same one.
+    [(tile_config, tile)] = coded_images(heif_enc(work, 512, 512, "-q", "10"), b"hvc1")
+
+    def tiled(declared: tuple, output: tuple) -> bytes:
+        return heif(
+            HEIC,
+            [(b"grid", grid(24, 40, *output), [ispe(*declared)]), (b"hvc1", tile, [tile_config, ispe(512, 512)])],
+            [(b"dimg", 1, [2] * (24 * 40))],
+        )
+
+    huge = (20480, 12288)
+    (REFUSED / "grid-over-the-pixel-cap.heic").write_bytes(tiled(huge, huge))
+    # It declares fewer pixels than its grid has.
+    (REFUSED / "grid-of-two-sizes.heic").write_bytes(tiled((640, 480), huge))
+    # Over the cap, though what it shows is not.
+    (REFUSED / "crop-over-the-pixel-cap.heic").write_bytes(single(clap(huge, (100, 40), 10, 4), coded=huge))
+
+
 def main() -> None:
-    for tool in ["vips", "exiftool", "ffmpeg"]:
+    for tool in ["vips", "exiftool", "ffmpeg", "heif-enc"]:
         if shutil.which(tool) is None:
             sys.exit(f"generate.py needs {tool}")
-    for folder in [FIXTURES, LARGE, VIDEOS]:
+    for folder in [FIXTURES, LARGE, VIDEOS, HEIF, REFUSED]:
         folder.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as work:
         work = Path(work)
         standard_photos(work)
         odd_photos(work)
         xiaomi_photos(work)
+        heif_photos(work)
     videos()
-    for path in sorted([*FIXTURES.iterdir(), *VIDEOS.iterdir()]):
+    for path in sorted(path for folder in [FIXTURES, VIDEOS, HEIF, REFUSED] for path in folder.iterdir()):
         assert path.stat().st_size <= MAX_SEED, f"{path.name} is over {MAX_SEED} bytes"
 
 

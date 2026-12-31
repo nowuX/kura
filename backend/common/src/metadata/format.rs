@@ -8,6 +8,8 @@ pub enum Format {
     Jpeg,
     Png,
     Webp,
+    Heic,
+    Avif,
     Mp4,
     Mov,
 }
@@ -17,7 +19,7 @@ impl Format {
     pub(super) const SIGNATURE_LEN: usize = 12;
 
     /// The image format whose signature starts `head`, or `None` for anything
-    /// else. ISO BMFF files (MP4, MOV) are decided by their `ftyp` brands.
+    /// else. ISO BMFF files (HEIF, AVIF, MP4, MOV) are decided by their `ftyp` brands.
     #[must_use]
     pub(super) fn detect(head: &[u8]) -> Option<Self> {
         if head.starts_with(&[0xFF, 0xD8, 0xFF]) {
@@ -38,6 +40,8 @@ impl Format {
             Self::Jpeg => "jpeg",
             Self::Png => "png",
             Self::Webp => "webp",
+            Self::Heic => "heic",
+            Self::Avif => "avif",
             Self::Mp4 => "mp4",
             Self::Mov => "mov",
         }
@@ -50,6 +54,8 @@ impl Format {
             Self::Jpeg => "image/jpeg",
             Self::Png => "image/png",
             Self::Webp => "image/webp",
+            Self::Heic => "image/heic",
+            Self::Avif => "image/avif",
             Self::Mp4 => "video/mp4",
             Self::Mov => "video/quicktime",
         }
@@ -62,24 +68,33 @@ impl Format {
             Self::Jpeg => "jpg",
             Self::Png => "png",
             Self::Webp => "webp",
+            Self::Heic => "heic",
+            Self::Avif => "avif",
             Self::Mp4 => "mp4",
             Self::Mov => "mov",
         }
     }
 
     /// Whether `extension` names this format, ignoring case: its own
-    /// extension, or `jpeg` for JPEG.
+    /// extension, `jpeg` for JPEG, or `heif` and `hif` for HEIC.
     #[must_use]
     pub fn has_extension(self, extension: &str) -> bool {
+        let others: &[&str] = match self {
+            Self::Jpeg => &["jpeg"],
+            Self::Heic => &["heif", "hif"],
+            _ => &[],
+        };
         extension.eq_ignore_ascii_case(self.extension())
-            || (self == Self::Jpeg && extension.eq_ignore_ascii_case("jpeg"))
+            || others
+                .iter()
+                .any(|other| extension.eq_ignore_ascii_case(other))
     }
 
     /// Whether it is a video format.
     #[must_use]
     pub const fn is_video(self) -> bool {
         match self {
-            Self::Jpeg | Self::Png | Self::Webp => false,
+            Self::Jpeg | Self::Png | Self::Webp | Self::Heic | Self::Avif => false,
             Self::Mp4 | Self::Mov => true,
         }
     }
@@ -87,9 +102,17 @@ impl Format {
     /// The format with that name, the inverse of [`Format::as_str`].
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
-        [Self::Jpeg, Self::Png, Self::Webp, Self::Mp4, Self::Mov]
-            .into_iter()
-            .find(|format| format.as_str() == name)
+        [
+            Self::Jpeg,
+            Self::Png,
+            Self::Webp,
+            Self::Heic,
+            Self::Avif,
+            Self::Mp4,
+            Self::Mov,
+        ]
+        .into_iter()
+        .find(|format| format.as_str() == name)
     }
 }
 
@@ -98,11 +121,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn extensions_match_ignoring_case_and_jpeg_has_two() {
+    fn extensions_match_ignoring_case_and_some_formats_have_several() {
         assert!(Format::Jpeg.has_extension("JPG"));
         assert!(Format::Jpeg.has_extension("jpeg"));
         assert!(Format::Mov.has_extension("MOV"));
         assert!(!Format::Mov.has_extension("mp4"));
+        for extension in ["heic", "HEIF", "hif"] {
+            assert!(Format::Heic.has_extension(extension), "{extension}");
+            assert!(!Format::Avif.has_extension(extension), "{extension}");
+        }
         assert!(!Format::Png.has_extension("jpeg"));
         assert!(!Format::Webp.has_extension(""));
     }
@@ -126,6 +153,8 @@ mod tests {
             Format::Jpeg,
             Format::Png,
             Format::Webp,
+            Format::Heic,
+            Format::Avif,
             Format::Mp4,
             Format::Mov,
         ] {
@@ -134,7 +163,7 @@ mod tests {
             let json = serde_json::to_string(&format).expect("json");
             assert_eq!(json, format!("{name:?}"));
         }
-        assert_eq!(Format::from_name("heic"), None);
+        assert_eq!(Format::from_name("gif"), None);
     }
 
     #[test]

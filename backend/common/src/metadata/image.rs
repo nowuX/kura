@@ -100,7 +100,12 @@ pub struct ImageMetadata {
     /// The size the decoder decodes, which the pixel cap uses: never an EXIF
     /// dimension tag, which the file's author can set freely.
     pub dimensions: Dimensions,
-    /// From EXIF; [`Orientation::Normal`] when it is missing or unreadable.
+    /// The size of what the decoder gives, before `orientation`: `dimensions`,
+    /// but for HEIF and AVIF, whose decoder applies the file's own crop,
+    /// rotation and mirroring.
+    pub presentation: Dimensions,
+    /// From EXIF; [`Orientation::Normal`] when it is missing or unreadable, and
+    /// for HEIF and AVIF, whose own rotation takes its place.
     pub orientation: Orientation,
     /// EXIF `DateTimeOriginal`, with its sub-seconds and offset.
     pub exif_capture_date: Option<CaptureDate>,
@@ -109,13 +114,13 @@ pub struct ImageMetadata {
 }
 
 impl ImageMetadata {
-    /// The size it is shown at: the decoder dimensions turned by the orientation.
+    /// The size it is shown at: the presentation size turned by the orientation.
     #[must_use]
     pub fn display_dimensions(&self) -> Dimensions {
         if self.orientation.swaps_dimensions() {
-            self.dimensions.transposed()
+            self.presentation.transposed()
         } else {
-            self.dimensions
+            self.presentation
         }
     }
 
@@ -175,12 +180,16 @@ pub(super) fn read<R: Read + Seek>(
         Format::Jpeg => jpeg::read(source)?,
         Format::Png => png::read(source)?,
         Format::Webp => webp::read(source)?,
-        Format::Mp4 | Format::Mov => return Err(ReadError::Unsupported),
+        // ISO BMFF, read by its boxes.
+        Format::Heic | Format::Avif | Format::Mp4 | Format::Mov => {
+            return Err(ReadError::Unsupported);
+        }
     };
     let fields = found.exif.map_or_default(exif::read);
     Ok(ImageMetadata {
         format,
         dimensions: found.dimensions,
+        presentation: found.dimensions,
         orientation: fields.orientation.unwrap_or_default(),
         exif_capture_date: fields.capture_date,
         camera: fields.camera,

@@ -518,6 +518,18 @@ fn a_video_itself_is_refused() {
 }
 
 #[test]
+fn heic_and_avif_have_no_loader_yet() {
+    for (name, format) in [
+        ("apple-iphone-15-pro.heic", Format::Heic),
+        ("plain.avif", Format::Avif),
+    ] {
+        let error = process(&corpus(&format!("heif/{name}")), format).expect_err("refused");
+        let expected = format!("{} photos cannot be processed yet", format.as_str());
+        assert_eq!(error.to_string(), expected);
+    }
+}
+
+#[test]
 fn a_file_is_only_decoded_as_its_detected_format() {
     let jpeg = fixture("plain.jpg");
     for format in [Format::Png, Format::Webp] {
