@@ -546,71 +546,83 @@ mod tests {
 
     #[test]
     fn a_file_is_given_once_it_is_whole() {
-        for notice in [Notice::Events, POLL] {
-            let watched = Watched::new(new_folder(), notice);
-            let whole = PHOTO.repeat(8);
-            for end in 1..=8 {
-                watched.write("slow.jpg", &whole[..PHOTO.len() * end]);
-                thread::sleep(QUIET / 4);
+        thread::scope(|scope| {
+            for notice in [Notice::Events, POLL] {
+                scope.spawn(move || {
+                    let watched = Watched::new(new_folder(), notice);
+                    let whole = PHOTO.repeat(8);
+                    for end in 1..=8 {
+                        watched.write("slow.jpg", &whole[..PHOTO.len() * end]);
+                        thread::sleep(QUIET / 4);
+                    }
+                    watched.expect("slow.jpg", &whole);
+                    watched.expect_nothing();
+                });
             }
-            watched.expect("slow.jpg", &whole);
-            watched.expect_nothing();
-        }
+        });
     }
 
     #[test]
     fn a_changed_file_is_given_again_and_a_deleted_or_renamed_one_is_not() {
-        for notice in [Notice::Events, POLL] {
-            let folder = new_folder();
-            fs::write(folder.join("a.jpg"), photo(1)).expect("the file");
-            let watched = Watched::new(folder, notice);
-            watched.expect("a.jpg", &photo(1));
-            watched.write("a.jpg", &[&photo(1)[..], b"more"].concat());
-            watched.expect("a.jpg", &[&photo(1)[..], b"more"].concat());
+        thread::scope(|scope| {
+            for notice in [Notice::Events, POLL] {
+                scope.spawn(move || {
+                    let folder = new_folder();
+                    fs::write(folder.join("a.jpg"), photo(1)).expect("the file");
+                    let watched = Watched::new(folder, notice);
+                    watched.expect("a.jpg", &photo(1));
+                    watched.write("a.jpg", &[&photo(1)[..], b"more"].concat());
+                    watched.expect("a.jpg", &[&photo(1)[..], b"more"].concat());
 
-            // Gone before it is read, for whoever moves it elsewhere.
-            watched.write("b.jpg", &photo(2));
-            fs::remove_file(watched.folder.join("b.jpg")).expect("deleted");
-            fs::remove_file(watched.folder.join("a.jpg")).expect("deleted");
-            watched.expect_nothing();
+                    // Gone before it is read, for whoever moves it elsewhere.
+                    watched.write("b.jpg", &photo(2));
+                    fs::remove_file(watched.folder.join("b.jpg")).expect("deleted");
+                    fs::remove_file(watched.folder.join("a.jpg")).expect("deleted");
+                    watched.expect_nothing();
 
-            // As many programs save: whole, under its name at last.
-            watched.write(".c.jpg.part", &photo(3));
-            let [from, to] = [".c.jpg.part", "c.jpg"].map(|name| watched.folder.join(name));
-            fs::rename(from, to).expect("renamed");
-            watched.expect("c.jpg", &photo(3));
-            watched.expect_nothing();
-        }
+                    // As many programs save: whole, under its name at last.
+                    watched.write(".c.jpg.part", &photo(3));
+                    let [from, to] = [".c.jpg.part", "c.jpg"].map(|name| watched.folder.join(name));
+                    fs::rename(from, to).expect("renamed");
+                    watched.expect("c.jpg", &photo(3));
+                    watched.expect_nothing();
+                });
+            }
+        });
     }
 
     #[test]
     fn new_folders_are_followed_only_when_asked() {
-        for notice in [Notice::Events, POLL] {
-            for recursive in [true, false] {
-                let ignore = ["out", "*.edit.jpg"].map(ToOwned::to_owned);
-                let watched = Watched::with(new_folder(), notice, |search| {
-                    search.recursive = recursive;
-                    search.ignore = files::ignoring(&ignore).expect("patterns");
-                });
-                watched.write("top.jpg", &photo(0));
-                watched.expect("top.jpg", &photo(0));
-                for (path, seed) in [
-                    (".hidden/a.jpg", 1),
-                    ("2025/.b.jpg", 2),
-                    ("2025/may/c.edit.jpg", 3),
-                    ("2025/may/d.jpg", 4),
-                    ("out/e.jpg", 5),
-                ] {
-                    watched.write(path, &photo(seed));
+        thread::scope(|scope| {
+            for notice in [Notice::Events, POLL] {
+                for recursive in [true, false] {
+                    scope.spawn(move || {
+                        let ignore = ["out", "*.edit.jpg"].map(ToOwned::to_owned);
+                        let watched = Watched::with(new_folder(), notice, |search| {
+                            search.recursive = recursive;
+                            search.ignore = files::ignoring(&ignore).expect("patterns");
+                        });
+                        watched.write("top.jpg", &photo(0));
+                        watched.expect("top.jpg", &photo(0));
+                        for (path, seed) in [
+                            (".hidden/a.jpg", 1),
+                            ("2025/.b.jpg", 2),
+                            ("2025/may/c.edit.jpg", 3),
+                            ("2025/may/d.jpg", 4),
+                            ("out/e.jpg", 5),
+                        ] {
+                            watched.write(path, &photo(seed));
+                        }
+                        if recursive {
+                            watched.expect("2025/may/d.jpg", &photo(4));
+                            watched.write("2025/may/f.jpg", &photo(6));
+                            watched.expect("2025/may/f.jpg", &photo(6));
+                        }
+                        watched.expect_nothing();
+                    });
                 }
-                if recursive {
-                    watched.expect("2025/may/d.jpg", &photo(4));
-                    watched.write("2025/may/f.jpg", &photo(6));
-                    watched.expect("2025/may/f.jpg", &photo(6));
-                }
-                watched.expect_nothing();
             }
-        }
+        });
     }
 
     #[test]

@@ -410,8 +410,10 @@ mod terminal {
             if !read_until(&mut stdout, &mut shown, prompt) {
                 break;
             }
-            // The terminal stops its echo right after the prompt.
-            thread::sleep(Duration::from_millis(300));
+            // Secret prompts disable echo right after writing the prompt.
+            if *prompt != "User name: " {
+                thread::sleep(Duration::from_millis(300));
+            }
             writeln!(stdin, "{answer}").expect("type");
         }
         stdout.read_to_string(&mut shown).expect("the rest");

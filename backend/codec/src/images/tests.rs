@@ -113,7 +113,7 @@ fn corpus(name: &str) -> PathBuf {
 }
 
 fn plain(width: u32, height: u32) -> Image {
-    Image::new(width, height, |_, _| ORANGE)
+    Image::solid(width, height, ORANGE)
 }
 
 #[test]

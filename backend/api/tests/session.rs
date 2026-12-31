@@ -14,12 +14,12 @@ use std::{
 
 use api::{
     accounts::{
-        failed_sign_ins::FailedSignIns, reauthentication::Reauthentications, setup_code::SetupCode,
-        token::Secret,
+        auth::now_ms, failed_sign_ins::FailedSignIns, reauthentication::Reauthentications,
+        setup_code::SetupCode, token::Secret,
     },
     app::{AppState, Settings, router},
     openapi::ApiDoc,
-    repository::{NewSession, PasswordChange, PasswordChanged, Repository},
+    repository::{NewSession, NewUser, PasswordChange, PasswordChanged, Repository},
 };
 use argon2::{Algorithm, Argon2, Params, Version, password_hash::PasswordHasher};
 use axum::{
@@ -36,7 +36,7 @@ use http::{Method, Request, Response, StatusCode, header};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
-use tokio::sync::oneshot;
+use tokio::sync::{OnceCell, oneshot};
 use tower::ServiceExt;
 use utoipa::OpenApi;
 
@@ -46,8 +46,29 @@ const RETENTION_DAYS: u32 = 7;
 const PASSWORD: &str = "correct horse battery staple";
 const FIREFOX: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0";
 
+async fn owner_password_hash(state: &AppState) -> String {
+    static HASH: OnceCell<String> = OnceCell::const_new();
+    HASH.get_or_init(|| async { state.hasher().hash(PASSWORD).await.expect("hash") })
+        .await
+        .clone()
+}
+
+async fn template_db() -> &'static PathBuf {
+    static DB: OnceCell<PathBuf> = OnceCell::const_new();
+    DB.get_or_init(|| async {
+        let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("session-template-{}", Id::generate()));
+        let repository = Repository::open(&dir).await.expect("open template db");
+        repository.checkpoint().await.expect("checkpoint template");
+        repository.close().await;
+        dir.join("db/kura.sqlite")
+    })
+    .await
+}
+
 struct Instance {
     state: AppState,
+    router: Router,
     data: PathBuf,
     code: String,
 }
@@ -56,6 +77,9 @@ impl Instance {
     async fn new() -> Self {
         let data = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
             .join(format!("session-{}", Id::generate()));
+        let db_dir = data.join("db");
+        fs::create_dir_all(&db_dir).expect("create db dir");
+        fs::copy(template_db().await, db_dir.join("kura.sqlite")).expect("copy template db");
         let repository = Repository::open(&data).await.expect("open the database");
         let settings = Settings {
             public_url: PublicUrl::parse(ORIGIN).expect("public_url"),
@@ -70,29 +94,75 @@ impl Instance {
         };
         let code = SetupCode::generate();
         let text = code.expose();
+        let state = AppState::new(repository, Store::new(data.clone()), settings, Some(code));
+        let router = router(state.clone());
         Self {
-            state: AppState::new(repository, Store::new(data.clone()), settings, Some(code)),
+            state,
+            router,
             data,
             code: text,
         }
     }
 
-    /// An instance whose owner, "Owner", was created through setup.
+    /// An instance whose owner, "Owner", already exists with an initial session
+    /// (as left by setup), reusing a real Argon2id hash of [`PASSWORD`].
     async fn with_owner() -> Self {
-        let instance = Self::new().await;
-        let (response, body) = instance
-            .send(post(
-                "/api/v1/setup",
-                Some(ORIGIN),
-                &instance.setup_body("Owner", PASSWORD),
-            ))
-            .await;
-        assert_eq!(response.status(), StatusCode::NO_CONTENT, "{body}");
-        instance
+        let data = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("session-{}", Id::generate()));
+        let db_dir = data.join("db");
+        fs::create_dir_all(&db_dir).expect("create db dir");
+        fs::copy(template_db().await, db_dir.join("kura.sqlite")).expect("copy template db");
+        let repository = Repository::open(&data).await.expect("open the database");
+        let settings = Settings {
+            public_url: PublicUrl::parse(ORIGIN).expect("public_url"),
+            lan_url: None,
+            trusted_proxies: vec![Ipv4Addr::UNSPECIFIED.into()],
+            upload_limits: UploadLimits::default(),
+            limits: Limits::default(),
+            trash_retention_days: RETENTION_DAYS,
+            web_dir: "no SPA build".into(),
+        };
+        let state = AppState::new(repository, Store::new(data.clone()), settings, None);
+        let router = router(state.clone());
+        let hash = owner_password_hash(&state).await;
+        let owner = Id::generate();
+        let now = now_ms();
+        state
+            .repository()
+            .create_owner(NewUser {
+                id: owner,
+                name: "Owner",
+                name_key: "owner",
+                password_hash: &hash,
+                now,
+            })
+            .await
+            .expect("create the owner");
+        let secret = Secret::generate();
+        state
+            .repository()
+            .create_session(NewSession {
+                id: Id::generate(),
+                user_id: owner,
+                secret_hash: &secret.hash(),
+                name: "Firefox on Linux",
+                now,
+                expires_at: now + 30 * 24 * 60 * 60 * 1000,
+                keep: 10,
+                password_hash: None,
+            })
+            .await
+            .expect("create setup session");
+        Self {
+            state,
+            router,
+            data,
+            code: String::new(),
+        }
     }
 
     fn app(&self) -> Router {
-        router(self.state.clone())
+        self.router.clone()
     }
 
     async fn send(&self, request: Request<Body>) -> (Response<Body>, Value) {
@@ -574,7 +644,11 @@ async fn hanging_up_does_not_stop_a_wrong_password_from_counting() {
         }
     }
 
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    until(|| {
+        !format!("{:?}", state.failed_sign_ins()).contains(CHECKING)
+            && !format!("{:?}", state.reauthentications()).contains(CHECKING)
+    })
+    .await;
     let (response, body) = instance.sign_in("owner", PASSWORD).await;
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS, "{body}");
     let (response, body) = instance

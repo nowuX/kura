@@ -22,12 +22,20 @@ use http::{Method, Request, Response, StatusCode, header};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+use tokio::sync::OnceCell;
 use tower::ServiceExt;
 
 const ORIGIN: &str = "https://photos.example.com";
 const PASSWORD: &str = "correct horse battery staple";
 const WRONG: &str = "wrong password, long enough";
 const HOUR_MS: i64 = 60 * 60 * 1000;
+
+async fn owner_password_hash(state: &AppState) -> String {
+    static HASH: OnceCell<String> = OnceCell::const_new();
+    HASH.get_or_init(|| async { state.hasher().hash(PASSWORD).await.expect("hash") })
+        .await
+        .clone()
+}
 
 struct Instance {
     state: AppState,
@@ -64,7 +72,7 @@ impl Instance {
             web_dir: "no SPA build".into(),
         };
         let state = AppState::new(repository, Store::new(data.clone()), settings, None);
-        let hash = state.hasher().hash(PASSWORD).await.expect("hash");
+        let hash = owner_password_hash(&state).await;
         let owner = Id::generate();
         state
             .repository()
@@ -621,17 +629,9 @@ async fn ending_the_other_sessions_keeps_the_current_one_and_the_keys() {
 
 #[tokio::test]
 async fn a_revocation_ends_the_streams_even_if_who_asked_hangs_up() {
-    let instance = Instance::new().await;
-    let current = instance.session().await;
-    let password = json!({
-        "current_password": PASSWORD,
-        "new": "a brand new owner password",
-        "revoke_keys": false,
-    });
-    for (path, body) in [
-        ("/api/v1/tokens/revoke-sessions", None),
-        ("/api/v1/me/password", Some(&password)),
-    ] {
+    async fn run_case(path: &'static str, body: Option<&Value>) {
+        let instance = Instance::new().await;
+        let current = instance.session().await;
         let other = instance.session().await;
         let mut stream = instance.open_stream(&other.cookie).await;
         // Another connection has the writer, so the request waits.
@@ -647,6 +647,15 @@ async fn a_revocation_ends_the_streams_even_if_who_asked_hangs_up() {
         assert!(ends(&mut stream).await, "{path}");
         assert!(!instance.is_valid(&other.cookie).await, "{path}");
     }
+    let password = json!({
+        "current_password": PASSWORD,
+        "new": "a brand new owner password",
+        "revoke_keys": false,
+    });
+    tokio::join!(
+        run_case("/api/v1/tokens/revoke-sessions", None),
+        run_case("/api/v1/me/password", Some(&password)),
+    );
 }
 
 #[tokio::test]

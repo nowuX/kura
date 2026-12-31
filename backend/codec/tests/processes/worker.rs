@@ -588,12 +588,7 @@ async fn videos_are_processed_and_a_broken_one_fails_alone() {
 /// with its group, its `TMPDIR` gone before the failure is reported.
 #[tokio::test]
 async fn the_deadline_and_the_lease_cover_a_video_s_children() {
-    let paths = env::var_os("PATH").unwrap_or_default();
-    let ffprobe = env::split_paths(&paths)
-        .map(|path| path.join("ffprobe"))
-        .find(|path| path.exists())
-        .expect("ffprobe on the PATH");
-    for (case, hanging) in ["ffprobe", "ffmpeg"].into_iter().enumerate() {
+    async fn run_case(case: usize, hanging: &str, ffprobe: &std::path::Path) {
         let dir = Dir::new();
         let api = FakeApi::default();
         api.serve(&dir);
@@ -605,7 +600,7 @@ async fn the_deadline_and_the_lease_cover_a_video_s_children() {
         fs::write(&program, format!("#!/bin/sh\nsleep {seconds} &\nwait\n")).expect("write");
         fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).expect("chmod");
         if hanging == "ffmpeg" {
-            symlink(&ffprobe, bin.join("ffprobe")).expect("link");
+            symlink(ffprobe, bin.join("ffprobe")).expect("link");
         }
         dir.video("library/u/a.mp4", "h264-utc-date.mp4");
         let mut job = job("library/u/a.mp4");
@@ -627,6 +622,15 @@ async fn the_deadline_and_the_lease_cover_a_video_s_children() {
         .await;
         stop_codec(codec).await;
     }
+    let paths = env::var_os("PATH").unwrap_or_default();
+    let ffprobe = env::split_paths(&paths)
+        .map(|path| path.join("ffprobe"))
+        .find(|path| path.exists())
+        .expect("ffprobe on the PATH");
+    tokio::join!(
+        run_case(0, "ffprobe", &ffprobe),
+        run_case(1, "ffmpeg", &ffprobe),
+    );
 }
 
 /// A WebP's width and height, from its lossy `VP8 ` chunk.
@@ -642,7 +646,7 @@ fn webp_size(webp: &[u8]) -> (u16, u16) {
 
 /// Waits until a content's job has failed once: its attempts and error.
 async fn failed(database: &mut SqliteConnection, content: u8) -> (i64, String) {
-    for _ in 0..400 {
+    for _ in 0..1400 {
         let (attempts, error): (i64, Option<String>) =
             sqlx::query_as("SELECT attempts, error FROM jobs WHERE content_hash = ?")
                 .bind([content; 32].as_slice())
@@ -652,7 +656,7 @@ async fn failed(database: &mut SqliteConnection, content: u8) -> (i64, String) {
         if let Some(error) = error {
             return (attempts, error);
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(15)).await;
     }
     panic!("content {content} has not failed");
 }
@@ -776,7 +780,7 @@ fn serve_real_api(
 /// Waits until a content has its thumbnail: its key and camera.
 async fn processed(database: &mut SqliteConnection, content: u8) -> (String, Option<String>) {
     // Past `codec`'s longest waits between the first tries.
-    for _ in 0..400 {
+    for _ in 0..1400 {
         let (thumb, camera): (Option<String>, Option<String>) =
             sqlx::query_as("SELECT thumb_key, camera FROM contents WHERE hash = ?")
                 .bind([content; 32].as_slice())
@@ -786,7 +790,7 @@ async fn processed(database: &mut SqliteConnection, content: u8) -> (String, Opt
         if let Some(thumb) = thumb {
             return (thumb, camera);
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(15)).await;
     }
     panic!("content {content} is not processed");
 }

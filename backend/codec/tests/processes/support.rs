@@ -110,7 +110,7 @@ pub(crate) async fn eventually<T>(what: &str, mut check: impl FnMut() -> Option<
             if let Some(value) = check() {
                 return value;
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     };
     tokio::time::timeout(SOON, waiting)

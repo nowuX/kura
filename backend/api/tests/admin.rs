@@ -26,11 +26,12 @@ use common::{
     id::Id,
     storage::{DerivedKind, Store},
 };
-use futures_util::{StreamExt, stream};
+use futures_util::{StreamExt, future, stream};
 use http::{Method, Request, Response, StatusCode, header};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+use tokio::sync::OnceCell;
 use tower::ServiceExt;
 use utoipa::OpenApi;
 
@@ -41,14 +42,35 @@ const ANAS: &str = "ana's own long password";
 const WRONG: &str = "wrong password, long enough";
 const HOUR_MS: i64 = 60 * 60 * 1000;
 
+async fn owner_password_hash(state: &AppState) -> String {
+    static HASH: OnceCell<String> = OnceCell::const_new();
+    HASH.get_or_init(|| async { state.hasher().hash(PASSWORD).await.expect("hash") })
+        .await
+        .clone()
+}
+
 struct Instance {
     state: AppState,
+    router: axum::Router,
     data: PathBuf,
     owner: Id,
     /// The owner's stored hash of [`PASSWORD`].
     hash: String,
     /// The owner's session, not a sign-in of theirs.
     cookie: String,
+}
+
+async fn template_db() -> &'static PathBuf {
+    static DB: OnceCell<PathBuf> = OnceCell::const_new();
+    DB.get_or_init(|| async {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("admin-template-{}", Id::generate()));
+        let repository = Repository::open(&dir).await.expect("open template db");
+        repository.checkpoint().await.expect("checkpoint template");
+        repository.close().await;
+        dir.join("db/kura.sqlite")
+    })
+    .await
 }
 
 impl Instance {
@@ -58,9 +80,13 @@ impl Instance {
 
     async fn with(upload_limits: UploadLimits) -> Self {
         let data = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("admin-{}", Id::generate()));
+        let db_dir = data.join("db");
+        std::fs::create_dir_all(&db_dir).expect("create db dir");
+        std::fs::copy(template_db().await, db_dir.join("kura.sqlite")).expect("copy template db");
         let repository = Repository::open(&data).await.expect("open the database");
         let state = app(repository, &data, upload_limits);
-        let hash = state.hasher().hash(PASSWORD).await.expect("hash");
+        let router = router(state.clone());
+        let hash = owner_password_hash(&state).await;
         let owner = Id::generate();
         state
             .repository()
@@ -75,6 +101,7 @@ impl Instance {
             .expect("create the owner");
         let mut instance = Self {
             state,
+            router,
             data,
             owner,
             hash,
@@ -92,6 +119,7 @@ impl Instance {
             .await
             .expect("empty staging, as api does when it starts");
         self.state = app(repository, &self.data, UploadLimits::default());
+        self.router = router(self.state.clone());
     }
 
     /// A session of `user_id` last used `age_ms` ago: its id and cookie.
@@ -201,7 +229,9 @@ impl Instance {
     }
 
     async fn send(&self, request: Request<Body>) -> (Response<Body>, Bytes) {
-        let response = router(self.state.clone())
+        let response = self
+            .router
+            .clone()
             .oneshot(request)
             .await
             .expect("the router never fails");
@@ -1158,32 +1188,30 @@ async fn three_libraries(instance: &Instance) -> [Library; 3] {
     assert_eq!(status, StatusCode::CREATED, "Bea");
     let bea = instance.sign_in("bea", BEAS).await;
     let olga = instance.cookie.clone();
-    let libraries = [
+    let (olga, ana, bea) = tokio::join!(
         Library::fill(
             instance,
             "olga",
             olga,
             PASSWORD,
             ["plain.jpg", "orientation-2.jpg"],
-        )
-        .await,
+        ),
         Library::fill(
             instance,
             "ana",
             ana,
             ANAS,
             ["progressive.jpg", "orientation-3.jpg"],
-        )
-        .await,
+        ),
         Library::fill(
             instance,
             "bea",
             bea,
             BEAS,
             ["orientation-6.jpg", "orientation-4.jpg"],
-        )
-        .await,
-    ];
+        ),
+    );
+    let libraries = [olga, ana, bea];
     // Thumbnails and previews, so that a 404 is not for want of them.
     let mut derived = Vec::new();
     for (kind, extension) in [(DerivedKind::Thumb, "webp"), (DerivedKind::Preview, "avif")] {
@@ -1201,7 +1229,12 @@ async fn three_libraries(instance: &Instance) -> [Library; 3] {
 }
 
 /// Tries every route of the API with what `victim` has, as `caller`.
-async fn attack_every_route(instance: &Instance, caller: &Library, victim: &Library) {
+async fn attack_every_route(
+    instance: &Instance,
+    openapi: &utoipa::openapi::OpenApi,
+    caller: &Library,
+    victim: &Library,
+) {
     let who = format!("{} against {}", caller.who, victim.who);
     let (seen, before) = (caller.seen(instance).await, victim.seen(instance).await);
     for id in victim.ids() {
@@ -1215,7 +1248,7 @@ async fn attack_every_route(instance: &Instance, caller: &Library, victim: &Libr
     assert_eq!(found["items"][0]["state"], "missing", "{who}: {found}");
 
     let mut attacks = 0;
-    for (path, item) in &ApiDoc::openapi().paths.paths {
+    for (path, item) in &openapi.paths.paths {
         // Public, or the owner's alone, which have their own tests.
         if ["/health", "/api/v1/setup", "/api/v1/auth/login"].contains(&path.as_str())
             || path.starts_with("/api/v1/admin/")
@@ -1265,10 +1298,16 @@ async fn attack_every_route(instance: &Instance, caller: &Library, victim: &Libr
 async fn nobody_reaches_anothers_library_through_any_route() {
     let instance = Instance::new().await;
     let libraries = three_libraries(&instance).await;
+    let openapi = ApiDoc::openapi();
     // The owner against a user, a user against the owner, and between users.
-    for (caller, victim) in [(0, 1), (0, 2), (1, 0), (1, 2), (2, 0), (2, 1)] {
-        attack_every_route(&instance, &libraries[caller], &libraries[victim]).await;
-    }
+    future::join_all(
+        [(0, 1), (0, 2), (1, 0), (1, 2), (2, 0), (2, 1)]
+            .into_iter()
+            .map(|(caller, victim)| {
+                attack_every_route(&instance, &openapi, &libraries[caller], &libraries[victim])
+            }),
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -1465,54 +1504,60 @@ async fn disabling_ends_every_access_at_once_and_keeps_the_library() {
 
 #[tokio::test]
 async fn a_sign_in_under_way_does_not_outlive_a_disable_or_a_reset() {
-    let instance = Instance::new().await;
-    instance.ana().await;
     let session = json!({ "user": "ana", "password": ANAS, "kind": "session" });
     let mut key = session.clone();
     key["kind"] = json!("api_key");
     key["name"] = json!("nas");
-    let mut network = 0;
-    for change in [
-        "UPDATE users SET state = 'disabled' WHERE name = 'Ana'",
-        "UPDATE users SET password_hash = 'another' WHERE name = 'Ana'",
-    ] {
-        for body in [&session, &key] {
-            network += 1;
-            let mut database = instance.database().await;
-            let (hash,): (String,) =
-                sqlx::query_as("SELECT password_hash FROM users WHERE name = 'Ana'")
-                    .fetch_one(&mut database)
-                    .await
-                    .expect("Ana's password");
-            // Holds the one writer, as the owner's action would, so the
-            // sign-in has read who Ana was but cannot store its token.
-            let mut writing = database
-                .begin_with("BEGIN IMMEDIATE")
+    let cases = [
+        (
+            1,
+            "UPDATE users SET state = 'disabled' WHERE name = 'Ana'",
+            &session,
+        ),
+        (
+            2,
+            "UPDATE users SET state = 'disabled' WHERE name = 'Ana'",
+            &key,
+        ),
+        (
+            3,
+            "UPDATE users SET password_hash = 'another' WHERE name = 'Ana'",
+            &session,
+        ),
+        (
+            4,
+            "UPDATE users SET password_hash = 'another' WHERE name = 'Ana'",
+            &key,
+        ),
+    ];
+    future::join_all(cases.into_iter().map(|(network, change, body)| async move {
+        let instance = Instance::new().await;
+        instance.ana().await;
+        let mut database = instance.database().await;
+        // Holds the one writer, as the owner's action would, so the
+        // sign-in has read who Ana was but cannot store its token.
+        let mut writing = database
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .expect("take the writer");
+        for sql in [change, "DELETE FROM tokens"] {
+            sqlx::query(sql)
+                .execute(&mut *writing)
                 .await
-                .expect("take the writer");
-            for sql in [change, "DELETE FROM tokens"] {
-                sqlx::query(sql)
-                    .execute(&mut *writing)
-                    .await
-                    .expect("change");
-            }
-            let client = format!("192.0.2.{network}");
-            let sign_in = instance.post_from(&client, "", "/api/v1/auth/login", body);
-            let ((status, answer), ()) = tokio::join!(sign_in, async {
-                // Long enough to check the password.
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                writing.commit().await.expect("commit");
-            });
-            assert_eq!(status, StatusCode::UNAUTHORIZED, "{change}: {answer}");
-            assert_eq!(error(&answer).0, "auth.invalid_credentials", "{change}");
-            assert_eq!(instance.count("tokens").await, 0, "{change}");
-            sqlx::query("UPDATE users SET state = 'active', password_hash = ? WHERE name = 'Ana'")
-                .bind(hash)
-                .execute(&mut database)
-                .await
-                .expect("undo it");
+                .expect("change");
         }
-    }
+        let client = format!("192.0.2.{network}");
+        let sign_in = instance.post_from(&client, "", "/api/v1/auth/login", body);
+        let ((status, answer), ()) = tokio::join!(sign_in, async {
+            // Long enough to check the password, four at a time.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            writing.commit().await.expect("commit");
+        });
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{change}: {answer}");
+        assert_eq!(error(&answer).0, "auth.invalid_credentials", "{change}");
+        assert_eq!(instance.count("tokens").await, 0, "{change}");
+    }))
+    .await;
 }
 
 #[tokio::test]

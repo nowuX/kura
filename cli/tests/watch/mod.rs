@@ -100,7 +100,7 @@ mod watching {
         let start = Instant::now();
         while !is_so() {
             assert!(start.elapsed() < Duration::from_secs(40), "never: {what}");
-            thread::sleep(Duration::from_millis(50));
+            thread::sleep(Duration::from_millis(15));
         }
     }
 
@@ -188,12 +188,14 @@ mod watching {
             kura.albums().iter().any(|album| album.added.len() == 1)
         });
         kura.delete_albums();
-        for (name, seed) in [("b.jpg", 2), ("c.jpg", 3)] {
-            home.photo(&format!("photos/{name}"), seed);
-            wait_until("the next one", || kura.names().iter().any(|it| it == name));
-            // For it to be added.
-            thread::sleep(Duration::from_millis(500));
-        }
+        home.photo("photos/b.jpg", 2);
+        wait_until("b.jpg tried to add to deleted album", || {
+            kura.bulk_requests() >= 2
+        });
+        home.photo("photos/c.jpg", 3);
+        wait_until("c.jpg added to recreated album", || {
+            kura.albums().iter().any(|album| album.added.len() == 1)
+        });
         let albums = kura.albums();
         assert_eq!(albums.len(), 1, "{albums:?}");
         assert_eq!(albums[0].added.len(), 1, "{albums:?}");

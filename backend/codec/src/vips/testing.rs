@@ -11,6 +11,8 @@ use super::{END, Error, Image, c_path, c_size, ffi::VipsImage, start};
 const FORMAT_UCHAR: c_int = 0;
 const FORMAT_USHORT: c_int = 2;
 const JPEG_QUALITY: c_int = 95;
+const PNG_COMPRESSION: c_int = 0;
+const WEBP_EFFORT: c_int = 0;
 const AVIF_QUALITY: c_int = 90;
 const INTERPRETATION_RGB16: c_int = 25;
 const INTERPRETATION_GREY16: c_int = 26;
@@ -71,10 +73,47 @@ impl Image {
         pixel: impl Fn(u32, u32) -> [u8; BANDS],
     ) -> Self {
         start().expect("libvips");
-        let pixels: Vec<u8> = (0..height)
-            .flat_map(|y| (0..width).map(move |x| (x, y)))
-            .flat_map(|(x, y)| pixel(x, y))
-            .collect();
+        let count = usize::try_from(width)
+            .expect("width")
+            .checked_mul(usize::try_from(height).expect("height"))
+            .expect("pixels");
+        let mut pixels = Vec::with_capacity(count.checked_mul(BANDS).expect("bytes"));
+        for y in 0..height {
+            for x in 0..width {
+                pixels.extend_from_slice(&pixel(x, y));
+            }
+        }
+        // SAFETY: the buffer holds the size given, and is copied.
+        Self::created(|| unsafe {
+            vips_image_new_from_memory_copy(
+                pixels.as_ptr().cast(),
+                pixels.len(),
+                c_size(width),
+                c_size(height),
+                c_int::try_from(BANDS).expect("a few"),
+                FORMAT_UCHAR,
+            )
+        })
+    }
+
+    /// An 8-bit image of one solid color.
+    pub(crate) fn solid<const BANDS: usize>(width: u32, height: u32, color: [u8; BANDS]) -> Self {
+        start().expect("libvips");
+        let count = usize::try_from(width)
+            .expect("width")
+            .checked_mul(usize::try_from(height).expect("height"))
+            .expect("pixels");
+        let total = count.checked_mul(BANDS).expect("bytes");
+        let mut pixels = vec![0_u8; total];
+        if total > 0 {
+            pixels[..BANDS].copy_from_slice(&color);
+            let mut filled = BANDS;
+            while filled < total {
+                let copy = filled.min(total - filled);
+                pixels.copy_within(..copy, filled);
+                filled += copy;
+            }
+        }
         // SAFETY: the buffer holds the size given, and is copied.
         Self::created(|| unsafe {
             vips_image_new_from_memory_copy(
@@ -91,10 +130,24 @@ impl Image {
     /// A 16-bit image of one color, grey or RGB.
     pub(crate) fn deep<const BANDS: usize>(width: u32, height: u32, pixel: [u16; BANDS]) -> Self {
         start().expect("libvips");
-        let pixels: Vec<u8> = (0..width * height)
-            .flat_map(|_| pixel)
-            .flat_map(u16::to_ne_bytes)
-            .collect();
+        let count = usize::try_from(width)
+            .expect("width")
+            .checked_mul(usize::try_from(height).expect("height"))
+            .expect("pixels");
+        let stride = BANDS * 2;
+        let total = count.checked_mul(stride).expect("bytes");
+        let mut pixels = vec![0_u8; total];
+        if total > 0 {
+            for (index, channel) in pixel.into_iter().enumerate() {
+                pixels[index * 2..index * 2 + 2].copy_from_slice(&channel.to_ne_bytes());
+            }
+            let mut filled = stride;
+            while filled < total {
+                let copy = filled.min(total - filled);
+                pixels.copy_within(..copy, filled);
+                filled += copy;
+            }
+        }
         // SAFETY: the buffer holds the size given, and is copied.
         let image = Self::created(|| unsafe {
             vips_image_new_from_memory_copy(
@@ -173,16 +226,32 @@ impl Image {
 
     pub(crate) fn save_png(&self, path: &Path) {
         let path = c_path(path).expect("path");
-        // SAFETY: a live image, a nul-terminated path and no options.
-        Error::status(|| unsafe { vips_pngsave(self.ptr(), path.as_ptr(), END) })
-            .expect("saved as PNG");
+        // SAFETY: a live image, a nul-terminated path, and libvips' option types.
+        Error::status(|| unsafe {
+            vips_pngsave(
+                self.ptr(),
+                path.as_ptr(),
+                c"compression".as_ptr(),
+                PNG_COMPRESSION,
+                END,
+            )
+        })
+        .expect("saved as PNG");
     }
 
     pub(crate) fn save_webp(&self, path: &Path) {
         let path = c_path(path).expect("path");
-        // SAFETY: a live image, a nul-terminated path and no options.
-        Error::status(|| unsafe { vips_webpsave(self.ptr(), path.as_ptr(), END) })
-            .expect("saved as WebP");
+        // SAFETY: a live image, a nul-terminated path, and libvips' option types.
+        Error::status(|| unsafe {
+            vips_webpsave(
+                self.ptr(),
+                path.as_ptr(),
+                c"effort".as_ptr(),
+                WEBP_EFFORT,
+                END,
+            )
+        })
+        .expect("saved as WebP");
     }
 
     pub(crate) fn save_avif(&self, path: &Path) {

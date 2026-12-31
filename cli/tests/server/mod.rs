@@ -183,6 +183,7 @@ pub(crate) struct Kura {
 struct State {
     keys: Mutex<Vec<String>>,
     requests: AtomicUsize,
+    bulk_requests: AtomicUsize,
     /// Every key it was sent.
     seen: Mutex<Vec<String>>,
     library: Mutex<HashMap<ContentHash, (Id, ExistenceState)>>,
@@ -193,6 +194,8 @@ struct State {
     scripts: Mutex<HashMap<String, VecDeque<Script>>>,
     /// The file whose next upload gets no answer, though it is taken.
     lost: Mutex<Option<String>>,
+    /// Artificial delay per upload (used when testing upload concurrency).
+    upload_delay: Mutex<Duration>,
     /// The uploads it is answering now, and the most there ever were.
     busy: Mutex<(usize, usize)>,
 }
@@ -224,6 +227,7 @@ impl Kura {
         let state = Arc::new(State {
             keys: Mutex::new(keys.map(ToOwned::to_owned).into()),
             requests: AtomicUsize::new(0),
+            bulk_requests: AtomicUsize::new(0),
             seen: Mutex::default(),
             library: Mutex::default(),
             uploads: Mutex::default(),
@@ -232,6 +236,7 @@ impl Kura {
             albums: Mutex::default(),
             scripts: Mutex::default(),
             lost: Mutex::default(),
+            upload_delay: Mutex::new(Duration::ZERO),
         });
         let server = Server::start({
             let state = Arc::clone(&state);
@@ -329,6 +334,16 @@ impl Kura {
         scripts.push_back(Box::new(script));
     }
 
+    /// Sets an artificial delay on each upload so concurrency tests can observe overlap.
+    pub(crate) fn set_upload_delay(&self, delay: Duration) {
+        *self.state.upload_delay.lock().expect("lock") = delay;
+    }
+
+    /// How many `/api/v1/assets/bulk` requests have been answered.
+    pub(crate) fn bulk_requests(&self) -> usize {
+        self.state.bulk_requests.load(Ordering::Acquire)
+    }
+
     pub(crate) fn requests(&self) -> usize {
         self.state.requests.load(Ordering::Relaxed)
     }
@@ -376,13 +391,15 @@ impl State {
             .collect();
         let mut albums = self.albums.lock().expect("lock");
         let album = albums.iter_mut().find(|album| Some(album.id) == bulk.album);
-        match album {
+        let answer = match album {
             Some(album) if bulk.ids.iter().all(|id| present.contains(id)) => {
                 album.added.push(bulk.ids);
                 Answer::empty(204)
             }
             _ => Answer::empty(404),
-        }
+        };
+        self.bulk_requests.fetch_add(1, Ordering::Release);
+        answer
     }
 
     fn exists(&self, request: &Request) -> Answer {
@@ -438,11 +455,14 @@ impl State {
             *now += 1;
             *most = (*most).max(*now);
         }
-        thread::sleep(if upload.name == "slow.jpg" {
+        let delay = if upload.name == "slow.jpg" {
             Duration::from_secs(60)
         } else {
-            Duration::from_millis(50)
-        });
+            *self.upload_delay.lock().expect("lock")
+        };
+        if !delay.is_zero() {
+            thread::sleep(delay);
+        }
         self.busy.lock().expect("lock").0 -= 1;
         let mut library = self.library.lock().expect("lock");
         if let Some((id, state)) = library.get(&upload.hash) {

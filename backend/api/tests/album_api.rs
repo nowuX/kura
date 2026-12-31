@@ -460,19 +460,15 @@ async fn names_follow_the_rules_and_are_unique_per_owner_ignoring_case() {
 async fn a_user_owns_at_most_a_thousand_albums() {
     let instance = Instance::new().await;
     let mut database = instance.database().await;
-    for n in 0..999 {
-        sqlx::query(
-            "INSERT INTO albums (id, user_id, name, name_key, created_at, changed_at)
-             VALUES (?, ?, ?, ?, 0, 0)",
-        )
-        .bind(Id::generate().as_bytes().as_slice())
-        .bind(instance.owner.as_bytes().as_slice())
-        .bind(format!("album {n}"))
-        .bind(format!("album {n}"))
-        .execute(&mut database)
-        .await
-        .expect("insert an album");
-    }
+    sqlx::query(
+        "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 998)
+         INSERT INTO albums (id, user_id, name, name_key, created_at, changed_at)
+         SELECT unhex(printf('%032x', i + 1)), ?, 'album ' || i, 'album ' || i, 0, 0 FROM n",
+    )
+    .bind(instance.owner.as_bytes().as_slice())
+    .execute(&mut database)
+    .await
+    .expect("insert albums");
     instance.create("the last one").await;
     let (status, body) = instance
         .send(
@@ -1055,12 +1051,69 @@ async fn fill_entries(instance: &Instance, album: Id, count: u32) {
     transaction.commit().await.expect("commit");
 }
 
+/// Fills the owner's albums with `count` entries spread across dummy albums so
+/// only `1000` contents and assets are needed for a 100k-entry cap test.
+async fn fill_user_entries(instance: &Instance, count: u32) {
+    const ASSETS: u32 = 1000;
+    let albums = count.div_ceil(ASSETS);
+    let mut database = instance.database().await;
+    let mut transaction = sqlx::Connection::begin(&mut database).await.expect("begin");
+    sqlx::query(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+         INSERT INTO albums (id, user_id, name, name_key, created_at, changed_at)
+         SELECT unhex(printf('%032x', i)), ?, 'filler ' || i, 'filler ' || i, 0, 0 FROM n",
+    )
+    .bind(albums)
+    .bind(instance.owner.as_bytes().as_slice())
+    .execute(&mut *transaction)
+    .await
+    .expect("albums");
+    sqlx::query(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+         INSERT INTO contents (hash, format) SELECT unhex(printf('%064x', i)), 'jpeg' FROM n",
+    )
+    .bind(ASSETS)
+    .execute(&mut *transaction)
+    .await
+    .expect("contents");
+    sqlx::query(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+         INSERT INTO assets (id, user_id, content_hash, key, file_name, search_text, size,
+                             width, height, uploaded_at, captured_at, captured_at_file)
+         SELECT unhex(printf('%032x', i)), ?, unhex(printf('%064x', i)), 'library/f' || i,
+                'a.jpg', 'a.jpg', 1, 1, 1, 0,
+                '2024-06-15T12:00:00.000', '2024-06-15T12:00:00.000'
+         FROM n",
+    )
+    .bind(ASSETS)
+    .bind(instance.owner.as_bytes().as_slice())
+    .execute(&mut *transaction)
+    .await
+    .expect("assets");
+    sqlx::query(
+        "WITH RECURSIVE
+             a(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM a WHERE i < ?),
+             b(j) AS (SELECT 1 UNION ALL SELECT j + 1 FROM b WHERE j < ?)
+         INSERT INTO album_entries (album_id, asset_id, added_at)
+         SELECT unhex(printf('%032x', a.i)), unhex(printf('%032x', b.j)), 0
+         FROM a, b
+         LIMIT ?",
+    )
+    .bind(albums)
+    .bind(ASSETS)
+    .bind(count)
+    .execute(&mut *transaction)
+    .await
+    .expect("entries");
+    transaction.commit().await.expect("commit");
+}
+
 #[tokio::test]
 async fn a_user_has_at_most_a_hundred_thousand_album_entries() {
     let instance = Instance::new().await;
     let full = instance.create("full").await;
     let album = instance.create("trip").await;
-    fill_entries(&instance, full, 99_998).await;
+    fill_user_entries(&instance, 99_998).await;
     let first = instance.upload("plain.jpg").await;
     let second = instance.upload("plain.png").await;
     let third = instance.upload("progressive.jpg").await;

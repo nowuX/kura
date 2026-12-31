@@ -584,6 +584,7 @@ mod tests {
     use std::{
         io::{Read, Write},
         net::TcpListener,
+        sync::mpsc,
         thread,
         time::Instant,
     };
@@ -592,7 +593,7 @@ mod tests {
 
     const SHORT: Timeouts = Timeouts {
         connect: Duration::from_millis(300),
-        idle: Duration::from_millis(300),
+        idle: Duration::from_millis(250),
     };
 
     fn run<T>(future: impl Future<Output = T>) -> T {
@@ -628,27 +629,32 @@ mod tests {
 
     #[test]
     fn a_server_that_goes_quiet_is_given_up_on() {
-        for pieces in [
-            &[][..],
-            &["HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n{"][..],
-        ] {
-            let start = Instant::now();
-            let error = me_from(slow_server(pieces, Duration::ZERO)).expect_err("no answer");
-            assert!(error.to_string().contains("stopped answering"), "{error}");
-            assert!(start.elapsed() < Duration::from_secs(3), "{pieces:?}");
-        }
+        thread::scope(|scope| {
+            for pieces in [
+                &[][..],
+                &["HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n{"][..],
+            ] {
+                scope.spawn(move || {
+                    let start = Instant::now();
+                    let error =
+                        me_from(slow_server(pieces, Duration::ZERO)).expect_err("no answer");
+                    assert!(error.to_string().contains("stopped answering"), "{error}");
+                    assert!(start.elapsed() < Duration::from_secs(3), "{pieces:?}");
+                });
+            }
+        });
     }
 
     #[test]
     fn a_slow_answer_is_waited_for_while_it_moves() {
-        // 1 s in all, over three times the idle timeout.
+        // 600 ms in all, over twice the idle timeout.
         let pieces = &[
             "HTTP/1.1 200 OK\r\ncontent-length: 31\r\n\r\n",
             "{\"name\":",
             "\"Ana\",",
             "\"is_owner\":false}",
         ];
-        let me = me_from(slow_server(pieces, Duration::from_millis(250))).expect("an answer");
+        let me = me_from(slow_server(pieces, Duration::from_millis(150))).expect("an answer");
         assert_eq!(me.name, "Ana");
     }
 
@@ -658,21 +664,36 @@ mod tests {
         const SIZE: usize = 24 << 20;
         let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
         let url = format!("http://{}", listener.local_addr().expect("an address"));
+        let (done_tx, done_rx) = mpsc::channel::<()>();
         let reader = thread::spawn(move || {
             let (mut connection, _) = listener.accept().expect("a connection");
-            let mut buffer = vec![0; 1 << 20];
-            for _ in 0..pauses {
-                thread::sleep(Duration::from_millis(100));
-                connection.read_exact(&mut buffer).expect("a piece");
-            }
             if pauses == 0 {
-                thread::sleep(Duration::from_secs(3));
+                let _ = done_rx.recv_timeout(Duration::from_secs(10));
                 return;
             }
-            // What is left, until nothing more comes.
-            let quiet = Some(Duration::from_millis(200));
-            connection.set_read_timeout(quiet).expect("a timeout");
-            let _ = io::copy(&mut connection, &mut io::sink());
+            let mut buffer = vec![0; 1 << 20];
+            let mut body_read = 0_usize;
+            for i in 0..pauses {
+                thread::sleep(Duration::from_millis(100));
+                connection.read_exact(&mut buffer).expect("a piece");
+                if i == 0 {
+                    let head_end = buffer
+                        .windows(4)
+                        .position(|window| window == b"\r\n\r\n")
+                        .expect("HTTP headers")
+                        + 4;
+                    body_read += buffer.len() - head_end;
+                } else {
+                    body_read += buffer.len();
+                }
+            }
+            // Drain the exact remaining body bytes, then answer immediately.
+            let remaining = u64::try_from(SIZE - body_read).expect("remaining");
+            io::copy(
+                &mut Read::by_ref(&mut connection).take(remaining),
+                &mut io::sink(),
+            )
+            .expect("drain body");
             let answer = r#"{"id":"1","captured_at":"","width":1,"height":1,"type":"photo","state":"ready"}"#;
             write!(
                 connection,
@@ -692,6 +713,7 @@ mod tests {
         let result = run(client
             .expect("a client")
             .upload(&path, &hash, None, &Arc::default()));
+        drop(done_tx);
         std::fs::remove_file(&path).expect("delete");
         reader.join().expect("the server");
         result
@@ -700,9 +722,14 @@ mod tests {
     #[test]
     fn an_upload_is_given_up_on_only_when_nothing_moves() {
         // 2.3 s in all, over twice the idle timeout, and no answer until then.
-        upload_to_a_slow_reader(23, "slow").expect("an answer");
-        let error = upload_to_a_slow_reader(0, "stopped").expect_err("no answer");
-        assert!(error.to_string().contains("stopped answering"), "{error}");
+        thread::scope(|scope| {
+            let slow = scope.spawn(|| upload_to_a_slow_reader(23, "slow").expect("an answer"));
+            let stopped =
+                scope.spawn(|| upload_to_a_slow_reader(0, "stopped").expect_err("no answer"));
+            slow.join().expect("slow thread");
+            let error = stopped.join().expect("stopped thread");
+            assert!(error.to_string().contains("stopped answering"), "{error}");
+        });
     }
 
     #[test]

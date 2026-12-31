@@ -259,6 +259,7 @@ fn a_dry_run_uploads_nothing() {
 fn as_many_files_at_once_as_asked_and_allowed() {
     for (asked, most) in [("1", 1), ("3", 3), ("50", UPLOADS_PER_USER)] {
         let (kura, home) = signed_in();
+        kura.set_upload_delay(Duration::from_millis(50));
         for seed in 0..20 {
             home.photo(&format!("photos/{seed}.jpg"), seed);
         }

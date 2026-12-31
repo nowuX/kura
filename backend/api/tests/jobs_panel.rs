@@ -28,6 +28,7 @@ use http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+use tokio::sync::OnceCell;
 use tower::ServiceExt;
 
 const ORIGIN: &str = "https://photos.example.com";
@@ -38,6 +39,13 @@ const PASSWORD: &str = "correct horse battery staple";
 const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const SOON: Duration = Duration::from_secs(10);
 const HOUR_MS: i64 = 60 * 60 * 1000;
+
+async fn owner_password_hash(state: &AppState) -> String {
+    static HASH: OnceCell<String> = OnceCell::const_new();
+    HASH.get_or_init(|| async { state.hasher().hash(PASSWORD).await.expect("hash") })
+        .await
+        .clone()
+}
 
 struct Instance {
     state: AppState,
@@ -68,7 +76,7 @@ impl Instance {
             web_dir: "no SPA build".into(),
         };
         let state = AppState::new(repository, Store::new(data.clone()), settings, None);
-        let hash = state.hasher().hash(PASSWORD).await.expect("hash");
+        let hash = owner_password_hash(&state).await;
         let owner = Id::generate();
         let session_id = Id::generate();
         let now = now_ms();
@@ -674,10 +682,44 @@ async fn jobs_whose_every_asset_is_being_purged_are_left_out() {
 async fn only_the_200_that_failed_last_are_listed() {
     let instance = Instance::new().await;
     // They fail in the opposite order of their ids.
-    for content in 0..=204 {
-        let at = 1000 - i64::from(content);
-        instance.photo(content, "bulk", "failed", at).await;
-    }
+    let mut database = instance.database().await;
+    let mut transaction = sqlx::Connection::begin(&mut database).await.expect("begin");
+    sqlx::query(
+        "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 204)
+         INSERT INTO contents (hash, format)
+         SELECT unhex(replace(printf('%064d', 0), '00', printf('%02x', i))), 'jpeg' FROM n",
+    )
+    .execute(&mut *transaction)
+    .await
+    .expect("contents");
+    sqlx::query(
+        "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 204)
+         INSERT INTO assets (id, user_id, content_hash, key, file_name, search_text, size,
+             width, height, uploaded_at, captured_at, captured_at_file)
+         SELECT unhex(printf('%032x', i + 1)), ?1,
+             unhex(replace(printf('%064d', 0), '00', printf('%02x', i))),
+             'library/' || printf('%032X', i + 1), i || '.jpg', i || '.jpg', 1, 2, 3, 0,
+             '2024-06-15T10:30:05.250', '2024-06-15T10:30:05.250'
+         FROM n",
+    )
+    .bind(instance.owner.as_bytes().as_slice())
+    .execute(&mut *transaction)
+    .await
+    .expect("assets");
+    sqlx::query(
+        "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 204)
+         INSERT INTO jobs (id, content_hash, stage, priority, state, attempts, queued_at,
+             run_after, worker_id, lease_hash, leased_at, lease_expires_at, error, failed_at)
+         SELECT unhex(printf('%032x', i + 1000)),
+             unhex(replace(printf('%064d', 0), '00', printf('%02x', i))),
+             'codec', 'bulk', 'failed', 3, 0, 0, NULL, NULL, NULL, NULL,
+             'cannot decode', 1000 - i
+         FROM n",
+    )
+    .execute(&mut *transaction)
+    .await
+    .expect("jobs");
+    transaction.commit().await.expect("commit");
     let panel = instance.panel().await;
     assert_eq!(panel["counts"]["failed"], 205, "the total");
     let expected: Vec<String> = (0..200).map(|content| format!("{content}.jpg")).collect();

@@ -1298,6 +1298,10 @@ mod tests {
             .await
             .expect("write past the snapshot");
         transaction.commit().await.expect("commit");
+        sqlx::query("PRAGMA busy_timeout = 50")
+            .execute(&repository.writer)
+            .await
+            .expect("shorten the busy timeout");
         assert_eq!(
             repository.checkpoint().await.expect("checkpoint"),
             Checkpoint::Blocked
